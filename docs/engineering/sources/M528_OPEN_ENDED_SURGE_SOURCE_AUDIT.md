@@ -42,7 +42,10 @@ Unblocking options, recorded in the canonical backlog:
 
 No paper data are shipped.
 
-## M609 update (2026-10-13) — supersedes the He et al. 2016 row above
+## M609 update (2026-11-29) — supersedes the He et al. 2016 row above
+
+_Date (date corrected in M627: first written as 2026-10-13, the session-context date; the sandbox clock and commit `7f6e321` read 2026-11-29)._
+
 
 The publisher page of He et al. 2016 is now readable ("Complimentary access"; not an open licence). The full §2
 Theory (Eqs 1–10) and §3–§5 were read. Classification changes from ABSTRACT ONLY to **FULL TEXT → EQUATIONS;

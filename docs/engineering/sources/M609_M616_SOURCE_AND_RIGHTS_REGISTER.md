@@ -1,7 +1,8 @@
 # M609–M616 — literature recovery, source and rights register
 
 Status: research record. Nothing in this file approves a method, and no owner gate (P1–P19) is changed.
-`OWNER_APPROVALS` stays empty. Reading date: 2026-10-13. No paper text, figure or table is copied into the code;
+`OWNER_APPROVALS` stays empty. Reading date: 2026-11-29 (date corrected in M627: first written as 2026-10-13,
+the session-context date; the sandbox clock and commit `7f6e321` read 2026-11-29). No paper text, figure or table is copied into the code;
 the equations are restated in DrillMaster notation, and every implementation is re-derived from first principles
 and then checked against these sources.
 

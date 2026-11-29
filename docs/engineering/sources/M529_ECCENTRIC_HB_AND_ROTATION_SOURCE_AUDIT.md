@@ -31,7 +31,9 @@ forbidden.
 * **Eccentricity (M480)** — BLOCKED: no verifiable open-access HB eccentric closed form.
 * **Rotation and combined effects (M481)** — BLOCKED: no source accessed with rotation equations.
 
-## M609 update (2026-10-13)
+## M609 update (2026-11-29)
+
+_Date (date corrected in M627: first written as 2026-10-13, the session-context date; the sandbox clock and commit `7f6e321` read 2026-11-29)._
 
 Krishna et al. 2025 was read in full (CC BY 4.0 confirmed, Appendix 1 and its Mathematica code included) and
 reproduced. All four M529 concerns are confirmed, and two new defects were found: the worked example matches
