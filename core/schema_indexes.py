@@ -47,6 +47,7 @@ REVIEW_QUEUE = "pending review items of one well (M151 review workspace)"
 REVIEW_PARENT = "review parent link (ON DELETE SET NULL, M150): the time-log delete scan on re-save"
 REFERENCE_SET = "reference set child: items of one library version, cascade delete (M157)"
 VIEW_HISTORY = "revisions of one saved trajectory view (M178 reopen / history / optimistic head check)"
+PROGRAM_HISTORY = "events of one W14 v2 procedure program (M665 history / optimistic head check)"
 REFERENCE_TYPE = "reference library search by component type (M159)"
 
 INDEX_PLAN: tuple[tuple[str, tuple[str, ...], str], ...] = (
@@ -110,6 +111,8 @@ INDEX_PLAN: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("planned_activities", ('section_id',), SECTION_SCOPE),
     ("planned_activities", ('well_id',), WELL_SCOPE),
     ("procedure_checklists", ('procedure_id',), HIERARCHY),
+    ("procedure_program_revisions", ('well_id',), WELL_SCOPE),
+    ("procedure_program_revisions", ('program_key',), PROGRAM_HISTORY),
     ("procedure_steps", ('procedure_id',), HIERARCHY),
     ("projects", ('company_id',), HIERARCHY),
     ("report_revisions", ('report_id',), REPORT_CHILD),

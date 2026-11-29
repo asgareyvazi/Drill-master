@@ -277,7 +277,8 @@ APPROVAL_COLUMNS = ("Record", "Id", "Date", "Wellbore", "Workflow status", "Appr
 def _approvals(db, request, scope, folder) -> Part:
     from core.database import ApprovalAction, DailyReport, OperationalProcedure, ReportRevision, User
     part = Part("approvals", "approvals.csv", "Approval records and typed names", scope=_bore_scope(scope),
-                sources=("daily_reports", "approval_actions", "report_revisions", "operational_procedures"),
+                sources=("daily_reports", "approval_actions", "report_revisions", "operational_procedures",
+                         "procedure_program_revisions"),
                 method=PACKAGE_VERSION, note=APPROVAL_NOTE)
     rows: List[List[Any]] = []
     with db.session_scope() as session:
@@ -312,6 +313,17 @@ def _approvals(db, request, scope, folder) -> Part:
                          proc.revision_date.isoformat() if proc.revision_date else "", "well level",
                          proc.status or "", "none (procedures have no approval workflow in DrillMaster)",
                          proc.revision or "", typed or "none typed"])
+    from core import procedure_program                      # M673: W14 v2 programs (named-user workflow)
+    for prog in procedure_program.list_programs(db, request.well_id):
+        approved = procedure_program.approved_revision(db, prog["program_key"])
+        approval = "No approval recorded in DrillMaster"
+        if approved is not None:
+            approval = (f"workflow 'approve' (r{approved['revision']}) by {approved['actor_name']} at "
+                        f"{approved['created_at'][:19]} (a DrillMaster status, not a signature)"
+                        + ("; superseded by a later draft" if approved["superseded_by"] else ""))
+        rows.append([f"Program '{prog['title']}' (W14 v2)", prog["id"], prog["created_at"][:10], "well level",
+                     prog["status"], approval, f"revision {prog['revision']} (content {prog['content_revision']}, "
+                     f"SHA-256 {prog['content_sha256'][:12]})", "none (named-user workflow)"])
     with open(os.path.join(folder, part.file), "w", newline="", encoding="utf-8") as handle:
         out = csv.writer(handle)
         out.writerow(["Approval records", PACKAGE_VERSION])

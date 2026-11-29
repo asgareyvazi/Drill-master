@@ -112,6 +112,10 @@ _NPT_DECISION_FROZEN = ("id", "well_id", "register_ids_json", "time_log_ids_json
 _VIEW_FROZEN = ("id", "well_id", "view_key", "revision", "action", "status", "name", "source_kind",
                 "source_report_id", "source_sha256", "settings_json", "stations_json", "station_count",
                 "stations_sha256", "trajectory_json", "method", "method_version", "note", "created_at")
+#: M665: a W14 v2 procedure program event; only the nullable references may be cleared by their FK SET NULL.
+_PROGRAM_FROZEN = ("id", "well_id", "program_key", "revision", "content_revision", "action", "status",
+                   "schema_version", "title", "content_json", "content_sha256", "comment", "actor_name", "created_at")
+PROGRAM_GUARD_VERSION = 1
 _SURVEY_FROZEN = ("id", "well_id", "revision", "mode", "source_type", "source_ref", "source_unit",
                   "azimuth_reference", "depth_datum", "stations_json", "station_count", "stations_sha256",
                   "results_json", "results_sha256", "warnings_json", "method", "method_version", "note",
@@ -166,6 +170,11 @@ def trigger_statements() -> dict[str, str]:
         _nullable_reference("survey_revision_id", "survey_revisions"),
         _nullable_reference("created_by", "users"),
     ])
+    program_change = " OR ".join([
+        _frozen(_PROGRAM_FROZEN),
+        _nullable_reference("parent_id", "procedure_program_revisions"),
+        _nullable_reference("created_by", "users"),
+    ])
     repair_change = " OR ".join([
         _frozen(_MSE_REPAIR_FROZEN),
         _nullable_reference("wellbore_id", "wellbores"),
@@ -216,6 +225,10 @@ def trigger_statements() -> dict[str, str]:
             f"CREATE TRIGGER trg_trajectory_view_immutable_v{v} BEFORE UPDATE ON trajectory_view_revisions "
             f"WHEN {view_change} BEGIN SELECT RAISE(ABORT, "
             "'trajectory_view_revisions: a saved view revision is immutable'); END"),
+        f"trg_procedure_program_immutable_v{PROGRAM_GUARD_VERSION}": (
+            f"CREATE TRIGGER trg_procedure_program_immutable_v{PROGRAM_GUARD_VERSION} BEFORE UPDATE ON "
+            f"procedure_program_revisions WHEN {program_change} BEGIN SELECT RAISE(ABORT, "
+            "'procedure_program_revisions: a program revision is immutable'); END"),
         **_tubular_guards(),
         f"trg_report_revision_immutable_v{REPORT_REVISION_GUARD_VERSION}": (
             f"CREATE TRIGGER trg_report_revision_immutable_v{REPORT_REVISION_GUARD_VERSION} BEFORE UPDATE ON "
@@ -315,6 +328,9 @@ _OWNED = {
     "trg_trajectory_view": ("trajectory_view_revisions",
                             (("uq_trajectory_view_revision", ("view_key", "revision")),),
                             "NOT EXISTS (SELECT 1 FROM wells WHERE id = OLD.well_id)"),
+    "trg_procedure_program": ("procedure_program_revisions",                    # M665
+                              (("uq_procedure_program_revision", ("program_key", "revision")),),
+                              "NOT EXISTS (SELECT 1 FROM wells WHERE id = OLD.well_id)"),
     "trg_calculation_archive_mark": ("calculation_archive_marks", (),           # M286
                                      "OLD.well_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM wells WHERE id = OLD.well_id)"),
     "trg_ddr_value_state": ("ddr_value_states", (),                              # M272
@@ -355,7 +371,7 @@ _TABLE_OF = {"trg_plan_revision": "directional_plan_revisions", "trg_calculation
              "trg_trajectory_view": "trajectory_view_revisions", "trg_audit_log": "audit_logs",
              "trg_calculation_archive_mark": "calculation_archive_marks", "trg_ddr_value_state": "ddr_value_states",
              "trg_tubular_set": "tubular_reference_sets", "trg_tubular_item": "tubular_reference_items",
-             "trg_report_revision": "report_revisions"}
+             "trg_report_revision": "report_revisions", "trg_procedure_program": "procedure_program_revisions"}
 
 
 def install(raw) -> list[str]:

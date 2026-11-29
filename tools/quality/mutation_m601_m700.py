@@ -24,11 +24,14 @@ WP = "core/witsml_pilot.py"
 
 OE = "core/surge_swab_open_end.py"
 EC = "core/hydraulics_hb_eccentric.py"
+PP = "core/procedure_program.py"
+SG = "core/storage_guards.py"
 
 TWS = ["tests/test_m603_witsml_transport_security.py"]
 TWH = ["tests/test_m655_witsml_hardening.py"]
 TOE = ["tests/test_m617_open_end_surge.py"]
 TEC = ["tests/test_m627_hb_eccentric.py"]
+TPP = ["tests/test_m665_w14_program.py"]
 
 MUTANTS = [
     # ------------------------------------------------------------------ M603 / M656-M657 WITSML transport
@@ -62,6 +65,37 @@ MUTANTS = [
            "        if False:\n", TWH, "the same payload can be imported again"),
     Mutant("WS-ssrf-literals", WP, "    if literal is not None and not literal.is_loopback and (\n",
            "    if False and (\n", TWH, "link-local / unspecified / multicast IP literals are accepted"),
+    # ------------------------------------------------------------------ M665-M674 W14 v2 program
+    Mutant("W14-approve-without-phrase", PP,
+           "    if action == \"approve\" and (confirmation or \"\").strip() != approval_phrase(current):\n",
+           "    if False:\n", TPP, "approval no longer needs the typed phrase for the exact revision and hash"),
+    Mutant("W14-author-may-review", PP,
+           "    if action in NOT_BY_AUTHOR and author_id is not None and user_id == author_id:\n",
+           "    if False:\n", TPP, "the author may review / approve the own content"),
+    Mutant("W14-reviewer-may-approve", PP,
+           "    if action == \"approve\" and reviewer_id is not None and user_id == reviewer_id:\n",
+           "    if False:\n", TPP, "the reviewer may also approve"),
+    Mutant("W14-permission-ignored", PP, "    if not has_permission(permission):\n", "    if False:\n", TPP,
+           "approve no longer needs can_approve_reports"),
+    Mutant("W14-readiness-ignored", PP, "            if ready[\"blocking\"]:\n", "            if False:\n", TPP,
+           "submit / approve ignore unresolved legacy numbers and stale references"),
+    Mutant("W14-legacy-step-flags-ignored", PP,
+           "    for number, step in enumerate(content[\"steps\"], 1):\n        for flag in step[\"legacy_flags\"]:\n",
+           "    for number, step in enumerate(content[\"steps\"], 1):\n        for flag in []:\n", TPP,
+           "unresolved legacy template numbers on steps do not block submission"),
+    Mutant("W14-stale-ignored", PP, "        if reasons:\n            out.update(state=STALE, reasons=reasons)\n",
+           "        if False:\n            out.update(state=STALE, reasons=reasons)\n", TPP,
+           "a superseded calculation case is reported CURRENT"),
+    Mutant("W14-foreign-well-accepted", PP, "        if case.well_id != int(well_id):\n", "        if False:\n", TPP,
+           "a case of another well may be referenced"),
+    Mutant("W14-inactive-user-accepted", PP, "    if user is None or not user.is_active:\n",
+           "    if user is None:\n", TPP, "a deactivated user may act"),
+    Mutant("W14-approve-from-review", PP,
+           "    IN_REVIEW: {\"review\": REVIEWED, \"request_changes\": CHANGES_REQUESTED},\n",
+           "    IN_REVIEW: {\"review\": REVIEWED, \"request_changes\": CHANGES_REQUESTED, \"approve\": APPROVED},\n",
+           TPP, "the review step can be skipped"),
+    Mutant("W14-storage-guard-off", SG, "        _frozen(_PROGRAM_FROZEN),\n", "        \"0\",\n", TPP,
+           "a stored program revision can be rewritten with raw SQL"),
     # ------------------------------------------------------------------ M617-M626 open-ended surge / swab
     Mutant("OE-closed-end-balance", OE, "    displaced = math.pi * (a * a - c * c) * vp\n",
            "    displaced = math.pi * a * a * vp\n", TOE, "the open-ended balance uses the closed-end displacement"),

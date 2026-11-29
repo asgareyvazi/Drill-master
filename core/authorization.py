@@ -137,6 +137,9 @@ TABLE_POLICY: dict[str, TablePolicy] = {
     # M178: saved trajectory views are insert-only (revise / clone / archive / restore add a row); they leave only
     # with their well.
     "trajectory_view_revisions": TablePolicy(write=(NOBODY,), delete=(DELETE_WELL,), insert=(EDIT,)),
+    # M665: W14 v2 program events are insert-only; the workflow service checks the action permission
+    # (approve needs can_approve_reports) before it inserts the row.
+    "procedure_program_revisions": TablePolicy(write=(NOBODY,), delete=(DELETE_WELL,), insert=(EDIT, APPROVE)),
     "well_architecture_revisions": TablePolicy(write=(NOBODY,), delete=(DELETE_WELL,), insert=(EDIT,)),
     # M123 (D6): audited MSE lineage repairs are insert-only; they leave only with their MSE run or well
     # (report/wellbore deletes only unlink the reference, REPORT_DELETE_UNLINK / FK SET NULL).

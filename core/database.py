@@ -2933,6 +2933,39 @@ class TrajectoryViewRevision(Base):
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
 
 
+class ProcedureProgramRevision(Base):
+    """M665-M674 (W14 v2): one immutable event of an operational procedure program.
+
+    ``program_key`` groups the rows of one program; ``revision`` numbers every row (content change or workflow
+    action) and ``content_revision`` only the content changes. ``content_json`` is the canonical structured program
+    (``core.procedure_program.SCHEMA_VERSION``) and ``content_sha256`` its SHA-256. Workflow states: Draft, In
+    Review, Changes Requested, Reviewed, Approved (``core.procedure_program.TRANSITIONS``). An Approved row is a
+    DrillMaster workflow state recorded by a named user's action - not a signature and not field acceptance.
+
+    Insert-only (storage guard ``trg_procedure_program_*``; insert-only policy); only the nullable references may
+    be cleared by their FK ``SET NULL``.
+    """
+    __tablename__ = "procedure_program_revisions"
+    __table_args__ = (UniqueConstraint("program_key", "revision", name="uq_procedure_program_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    program_key = Column(String(36), nullable=False)
+    revision = Column(Integer, nullable=False)
+    content_revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("procedure_program_revisions.id", ondelete="SET NULL"))
+    action = Column(String(30), nullable=False)          # create | revise | submit | request_changes | review | approve
+    status = Column(String(30), nullable=False)          # Draft | In Review | Changes Requested | Reviewed | Approved
+    schema_version = Column(String(40), nullable=False)
+    title = Column(String(300), nullable=False)
+    content_json = Column(Text, nullable=False)
+    content_sha256 = Column(String(64), nullable=False)
+    comment = Column(Text)
+    actor_name = Column(String(100), nullable=False)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class MudVolumeCalculationRecord(Base):
     """A persisted, reproducible Mud Volume balance calculation run (history).
 

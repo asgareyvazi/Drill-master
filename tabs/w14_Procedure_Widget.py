@@ -178,7 +178,29 @@ class ProcedureWidget(DrillTabBase):
         ops_layout.addWidget(export_btn)
         layout.addLayout(ops_layout)
 
+        # M672: W14 v2 - revisioned program with a review workflow (the legacy procedures above are unchanged)
+        self.program_btn = QPushButton("Revisioned program (v2)...")
+        self.program_btn.setObjectName("w14ProgramButton")
+        self.program_btn.setToolTip("Structured, immutable program revisions with Draft / In Review / Changes "
+                                    "Requested / Reviewed / Approved by named users (not a signature)")
+        self.program_btn.clicked.connect(self.open_program_dialog)
+        layout.addWidget(self.program_btn)
+
         return panel
+
+    def open_program_dialog(self):
+        """M672: open the W14 v2 program dialog bound to the current well."""
+        if not self.current_well_id or not self.db:
+            QMessageBox.information(self, "Revisioned program", "Select a well first.")
+            return None
+        from core.permissions import permissions
+        from dialogs.procedure_program_dialog import ProcedureProgramDialog
+
+        dialog = ProcedureProgramDialog(self.db, self.current_well_id, user_id=permissions.user_id,
+                                        has_permission=permissions.has_permission, parent=self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
 
     def _create_welcome_page(self) -> QWidget:
         page = QWidget()
@@ -243,9 +265,10 @@ class ProcedureWidget(DrillTabBase):
             proc_type = proc.get('procedure_type', '')
             type_label = PROCEDURE_TYPES.get(proc_type, proc_type)
             
+            # M672: the legacy status is typed text, not a workflow approval (see "Revisioned program (v2)")
             item.setText(
-                f"{'✅' if status == 'Approved' else '📝'} {proc['title']}\n"
-                f"  {type_label[:30]} | {status}\n"
+                f"📝 {proc['title']}\n"
+                f"  {type_label[:30]} | {status} (typed)\n"
                 f"  Rev: {proc.get('revision', 'Rev 0')}"
             )
             item.setData(Qt.UserRole, proc['id'])
@@ -390,6 +413,8 @@ class ProcedureEditorPage(QWidget):
         # Status combo
         self.status_combo = QComboBox()
         self.status_combo.addItems(["Draft", "Under Review", "Approved", "Superseded"])
+        self.status_combo.setToolTip("Legacy typed status: any user may pick it; it is NOT a workflow approval. "
+                                     "Use 'Revisioned program (v2)' for review and approval by named users.")
         self.status_combo.setStyleSheet("""
             QComboBox { background: #34495e; color: white; padding: 4px 8px; border-radius: 3px; border: 1px solid #555; }
         """)
