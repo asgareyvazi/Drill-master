@@ -23,9 +23,11 @@ from mutation_m46 import Mutant  # noqa: E402
 WP = "core/witsml_pilot.py"
 
 OE = "core/surge_swab_open_end.py"
+EC = "core/hydraulics_hb_eccentric.py"
 
 TWS = ["tests/test_m603_witsml_transport_security.py"]
 TOE = ["tests/test_m617_open_end_surge.py"]
+TEC = ["tests/test_m627_hb_eccentric.py"]
 
 MUTANTS = [
     # ------------------------------------------------------------------ M603 / M656-M657 WITSML transport
@@ -81,6 +83,49 @@ MUTANTS = [
            "    if False:\n", TOE, "the replay skips the SHA-256 check"),
     Mutant("OE-closed-string-accepted", OE, "    if dpi == 0:\n", "    if dpi < 0:\n", TOE,
            "a solid (closed) string is evaluated as open-ended"),
+    # ------------------------------------------------------------------ M627-M636 HB eccentric annulus
+    Mutant("EC-bipolar-focus", EC, "    f = (r2 * r2 - r1 * r1 + e * e) / (2.0 * e)\n",
+           "    f = (r2 * r2 - r1 * r1 - e * e) / (2.0 * e)\n", TEC, "wrong bipolar focus position"),
+    Mutant("EC-scale-factor-rhs", EC, "    unit_rhs = h[:, 1:-1] ** 2\n", "    unit_rhs = h[:, 1:-1]\n", TEC,
+           "source term G h instead of G h^2 (conformal scale factor)"),
+    Mutant("EC-half-domain-flow", EC, "    weight = 2.0 * dx * dy * h ** 2\n", "    weight = dx * dy * h ** 2\n", TEC,
+           "the symmetric half of the annulus is not counted in Q"),
+    Mutant("EC-shear-cross-term", EC,
+           "    gam_x = np.sqrt(((u[:, 1:] - u[:, :-1]) / dx) ** 2 + "
+           "(0.5 * (u_eta[:, 1:] + u_eta[:, :-1])) ** 2) / h_xf\n",
+           "    gam_x = np.sqrt(((u[:, 1:] - u[:, :-1]) / dx) ** 2) / h_xf\n", TEC,
+           "the circumferential velocity gradient is left out of the shear rate"),
+    Mutant("EC-shear-unscaled", EC,
+           "    gam_y = np.sqrt(((u[1:] - u[:-1]) / dy) ** 2 + (0.5 * (u_xi[1:] + u_xi[:-1])) ** 2) / h_yf\n",
+           "    gam_y = np.sqrt(((u[1:] - u[:-1]) / dy) ** 2 + (0.5 * (u_xi[1:] + u_xi[:-1])) ** 2)\n", TEC,
+           "shear rate not divided by the scale factor"),
+    Mutant("EC-yield-halved", EC, "        return k * gamma ** (n - 1.0) + tau0 * (-np.expm1(-m * gamma)) / gamma\n",
+           "        return k * gamma ** (n - 1.0) + 0.5 * tau0 * (-np.expm1(-m * gamma)) / gamma\n", TEC,
+           "the yield-stress term is halved"),
+    Mutant("EC-no-richardson", EC, "    g = fine[\"g\"] + (fine[\"g\"] - coarse[\"g\"]) / (ratio - 1.0)\n",
+           "    g = fine[\"g\"]\n", TEC, "the fine-grid value is shown without extrapolation"),
+    Mutant("EC-error-understated", EC, "\"error_estimate\": abs(fine[\"g\"] - g) / g,",
+           "\"error_estimate\": abs(fine[\"g\"] - g) / g / 100.0,", TEC,
+           "the numerical error estimate is understated"),
+    Mutant("EC-error-gate-off", EC, "    if sol[\"error_estimate\"] > ERROR_LIMIT:\n", "    if False:\n", TEC,
+           "values are shown whatever the numerical error estimate"),
+    Mutant("EC-bingham-gate", EC, "    if bingham > BN_MAX:\n", "    if bingham > 10.0 * BN_MAX:\n", TEC,
+           "plug-dominated flow beyond the qualified Bingham number is evaluated"),
+    Mutant("EC-laminar-concentric-shear", EC, "    tau_w = g * dh / 4.0\n",
+           "    tau_w = concentric[\"wall_shear_mean_lbf_100ft2\"] * PA_PER_HB_UNIT\n", TEC,
+           "the laminar check uses the concentric wall shear instead of the eccentric gradient"),
+    Mutant("EC-concentric-accepted", EC, "    if ecc == 0.0:\n", "    if ecc < 0.0:\n", TEC,
+           "E = 0 is not sent to the exact concentric method"),
+    Mutant("EC-nonconvergence-silent", EC,
+           "    raise EccentricError(f\"the Picard iteration did not converge in {PICARD_ITER} steps\")\n",
+           "    return {\"g\": g, \"iterations\": PICARD_ITER, \"u_max\": float(np.max(u))}\n", TEC,
+           "an unconverged iteration is returned as a result"),
+    Mutant("EC-loss-per-length", EC, "    loss = g * length / PA_PER_PSI\n", "    loss = g * M_PER_FT / PA_PER_PSI\n",
+           TEC,
+           "the loss is not multiplied by the declared length"),
+    Mutant("EC-replay-unchecked", EC,
+           "    if inputs_sha256(freeze(values)) != (inputs.get(\"inputs_sha256\") or {}).get(\"value\"):\n",
+           "    if False:\n", TEC, "the replay skips the SHA-256 check"),
 ]
 
 

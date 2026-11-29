@@ -217,6 +217,17 @@ def surge_swab_dialog(page_values=None, **kwargs) -> EngineeringServiceDialog:
                                     object_prefix="m420", **kwargs)
 
 
+EC_LABELS = {**EX_LABELS, "eccentricity_ratio": "Eccentricity ratio e / (R2 - R1) (0 = concentric, 1 = touching)"}
+
+
+def hb_eccentric_annulus_dialog(page_values=None, **kwargs) -> EngineeringServiceDialog:
+    from core import hydraulics_hb_eccentric as ec
+
+    return EngineeringServiceDialog(ec, title="Annular loss — Herschel-Bulkley ECCENTRIC annulus, laminar, numerical "
+                                              "(M627, SCREENING)", labels=EC_LABELS, page_values=page_values,
+                                    object_prefix="m627", **kwargs)
+
+
 OE_LABELS = {**{k: v for k, v in HB_LABELS.items() if k not in ("roughness_in", "transition_criterion")},
              "trip_speed_ft_min": "Pipe speed (magnitude)", "pipe_od_in": "String OD", "pipe_id_in": "String ID (open bore)",
              "laminar_re_limit": "Declared laminar Reynolds limit", "tvd_ft": "TVD at the bit (optional)"}

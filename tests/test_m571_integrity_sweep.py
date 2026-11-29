@@ -132,7 +132,7 @@ def test_m521_services_are_catalogued_unapproved_and_replay(db):  # noqa: F811
     from core import history_replay as hr
 
     ids = {e.method_id: e for e in mc.catalogue()}
-    assert len(ids) == 69 and dict(mc.OWNER_APPROVALS) == {}          # M617 added m617.surge_swab_open_end
+    assert len(ids) == 70 and dict(mc.OWNER_APPROVALS) == {}          # M617 + M627 methods added
     assert all(e.approval == mc.NOT_APPROVED for e in ids.values())
     for module in (ex, dr):
         assert module.METHOD_ID in ids and hr.handles(module.METHOD_ID)

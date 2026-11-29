@@ -1076,6 +1076,7 @@ class EngineeringCalculatorTab(DrillTabBase):
             ("📊 Budget & Sensitivity", "", "_hy_workflow_dialog", "#16a085"),
             ("🧮 HB Annulus (R-HYD-2)", "", "_hy_hb_slot_dialog", "#2c3e50"),
             ("🧮 HB Annulus exact (laminar)", "", "_hy_hb_exact_dialog", "#34495e"),
+            ("🧮 HB Annulus eccentric (laminar)", "", "_hy_hb_eccentric_dialog", "#3d566e"),
             ("📉 Surge/Swab HB (closed-end)", "", "_hy_surge_hb_dialog", "#8e44ad"),
             ("📉 Surge/Swab HB (open-end)", "", "_hy_surge_open_dialog", "#7d3c98"),
             ("📤 Export", "", "_hy_export", "#3498db"),
@@ -1922,6 +1923,16 @@ class EngineeringCalculatorTab(DrillTabBase):
 
     def _hy_hb_exact_dialog(self, _checked=False):
         self.hy_hb_exact_dialog().exec()
+
+    def hy_hb_eccentric_dialog(self):
+        """M627: laminar HB eccentric annulus, numerical (declared inputs only; M416 and M538 are unchanged)."""
+        from dialogs.engineering_service_dialog import hb_eccentric_annulus_dialog
+
+        return hb_eccentric_annulus_dialog(db=getattr(self, "db", None),
+                                           well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _hy_hb_eccentric_dialog(self, _checked=False):
+        self.hy_hb_eccentric_dialog().exec()
 
     def hy_surge_hb_dialog(self):
         """M421: quasi-steady closed-end surge/swab on the R-HYD-2 HB slot model (declared inputs only)."""
