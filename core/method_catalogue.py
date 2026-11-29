@@ -233,6 +233,7 @@ def _case_services() -> List[CatalogueEntry]:
     from core import mse_drilloff, survey_plan_deviation, torque_drag_sensitivity, well_control_volumetric
     from core import bit_dull_grade, drilloff_fitted, drilloff_robust, hydraulics_hb_slot, surge_swab
     from core import hydraulics_hb_annulus_exact
+    from core import surge_swab_open_end
 
     def entry(module, title, family, reference, limits, blocker=""):
         label = _label(getattr(module, "LABEL", ""))
@@ -283,6 +284,14 @@ def _case_services() -> List[CatalogueEntry]:
               "Burkhardt (1961) effective velocity V + K_c v_p with a declared clinging constant; R-HYD-2 HB slot loss",
               "Quasi-steady only (no fluid inertia, compressibility or pressure waves); closed-end string only - open "
               "end NOT ASSESSED; concentric, no tool-joint detail"),
+        entry(surge_swab_open_end, "Surge and swab pressure, open-ended string, steady laminar (concentric)",
+              "Hydraulics",
+              "He et al. 2016 (J. Pet. Sci. Eng. 145:464, DOI 10.1016/j.petrol.2016.05.039) Eqs 1-10, re-derived in a "
+              "fixed frame: equal gradient in bore and annulus, HB moving-wall annulus and bore, mass balance; "
+              "laminar check He Eqs 13-16 against a declared limit",
+              "One uniform concentric section; free bore (no nozzle/float loss); laminar only; 0.1 <= n <= 1, K_d > 0.3; "
+              "no eccentricity, rotation, transients or compressibility; validated against analytical limits only "
+              "(no open-ended measurements); M420 unchanged"),
         entry(drilloff_fitted, "Drill-off founder, fitted two-segment line", "Drilling performance",
               "Continuous hinge least squares (ROP = a + bW + c max(W - W*, 0)); founder rule as declared",
               "Separate from M372 (unchanged); >= 5 distinct-WOB steps at constant RPM; residuals > 3 s flagged, "

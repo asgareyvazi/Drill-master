@@ -1077,6 +1077,7 @@ class EngineeringCalculatorTab(DrillTabBase):
             ("🧮 HB Annulus (R-HYD-2)", "", "_hy_hb_slot_dialog", "#2c3e50"),
             ("🧮 HB Annulus exact (laminar)", "", "_hy_hb_exact_dialog", "#34495e"),
             ("📉 Surge/Swab HB (closed-end)", "", "_hy_surge_hb_dialog", "#8e44ad"),
+            ("📉 Surge/Swab HB (open-end)", "", "_hy_surge_open_dialog", "#7d3c98"),
             ("📤 Export", "", "_hy_export", "#3498db"),
             ("🖨️ Print", "", "_hy_print", "#e67e22"),
         ]:
@@ -1931,6 +1932,16 @@ class EngineeringCalculatorTab(DrillTabBase):
 
     def _hy_surge_hb_dialog(self, _checked=False):
         self.hy_surge_hb_dialog().exec()
+
+    def hy_surge_open_dialog(self):
+        """M617: steady laminar surge/swab for an open-ended string (declared inputs only; M420 is unchanged)."""
+        from dialogs.engineering_service_dialog import surge_open_end_dialog
+
+        return surge_open_end_dialog(db=getattr(self, "db", None), well_id=getattr(self, "current_well_id", None),
+                                     parent=self)
+
+    def _hy_surge_open_dialog(self, _checked=False):
+        self.hy_surge_open_dialog().exec()
 
     # ========== Surge/Swab Dialog ==========
 

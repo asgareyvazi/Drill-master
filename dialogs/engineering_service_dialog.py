@@ -217,6 +217,19 @@ def surge_swab_dialog(page_values=None, **kwargs) -> EngineeringServiceDialog:
                                     object_prefix="m420", **kwargs)
 
 
+OE_LABELS = {**{k: v for k, v in HB_LABELS.items() if k not in ("roughness_in", "transition_criterion")},
+             "trip_speed_ft_min": "Pipe speed (magnitude)", "pipe_od_in": "String OD", "pipe_id_in": "String ID (open bore)",
+             "laminar_re_limit": "Declared laminar Reynolds limit", "tvd_ft": "TVD at the bit (optional)"}
+
+
+def surge_open_end_dialog(page_values=None, **kwargs) -> EngineeringServiceDialog:
+    from core import surge_swab_open_end as oe
+
+    return EngineeringServiceDialog(oe, title="Surge / swab — open-ended string, steady laminar, concentric (M617, "
+                                              "SCREENING)", labels=OE_LABELS, page_values=page_values,
+                                    object_prefix="m617", **kwargs)
+
+
 DF_LABELS = {"rpm_tolerance_rpm": "RPM tolerance between steps", "slope_ratio": "Founder slope ratio (0-1)",
              "wob_klbf": "WOB", "rpm": "RPM", "rop_ft_hr": "ROP"}
 

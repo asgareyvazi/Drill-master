@@ -366,6 +366,7 @@ SERVICE_MODULES: Dict[str, Tuple[str, str]] = {
     "m427.bit_dull_grade": ("core.bit_dull_grade", "IADC dull grade record"),
     "m475.drilloff_robust": ("core.drilloff_robust", "robust (L1) drill-off"),
     "m538.hb_annulus_exact": ("core.hydraulics_hb_annulus_exact", "Herschel-Bulkley exact concentric annulus"),
+    "m617.surge_swab_open_end": ("core.surge_swab_open_end", "open-ended surge/swab"),
 }
 
 
