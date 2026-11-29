@@ -63,3 +63,15 @@ a datum entered.
 
 Limitations: no real store was tested; trajectory objects only (no logs, mud logs or reports); no ETP or real-time;
 no certificate pinning beyond the platform's default HTTPS verification; no proxy configuration.
+
+
+## M603 correction — redirects (credential leak fixed)
+
+The M566 transport used urllib's default opener. That opener follows HTTP 301 / 302 / 303 after a POST as a GET to
+any `Location`, copying the `Authorization` header. Reproduced against two loopback servers: the other origin
+received the Basic credentials.
+
+Since M603, `witsml_pilot.build_opener()` never follows a redirect: every 3xx is a non-retried TRANSPORT error. It also
+uses an explicit verifying TLS context (`ssl.create_default_context()`: chain and host name). The evidence is
+`tests/test_m603_witsml_transport_security.py` and mutants WS-* (`tools/quality/mutation_m601_m700.py`). The store URL
+must be the final endpoint.

@@ -12,6 +12,11 @@ Import safety:
   User information in the URL is refused. The timeout is user-declared and bounded.
 * auth: HTTP Basic over that transport. The password comes from a callable at request time and is never stored in
   the preview, the revision, ``source_ref``, logs or error text. 401/403 is an AUTH error and is not retried.
+* redirects (M603 / M656): **every HTTP 3xx is refused** and not retried. urllib's default handler follows
+  301/302/303 as a GET to any Location and copies the ``Authorization`` header, which sent the Basic credentials to
+  another origin (reproduced against loopback servers before this fix). The store URL must be the final endpoint.
+* TLS (M657): an explicit ``ssl.create_default_context()``: certificate-chain and host-name verification on, never
+  disabled. Proxies come from the environment (urllib default); HTTPS through a proxy is tunnelled (CONNECT).
 * retry: a timeout, a connection error or HTTP 5xx is retried at most ``max_retries`` times with a stated backoff.
   Auth, other 4xx, a WITSML error code (< 0) and schema problems are not retried.
 * pagination: return code 2 / 1002 (partial success: growing-object nodes not returned) re-queries from the last
@@ -241,20 +246,41 @@ def parse_trajectory(xml_out: str, ref: TrajectoryRef) -> Dict[str, Any]:
                        "aziRef": text("aziRef")}, "stations": stations}
 
 
+def build_opener():
+    """M603 / M656-M657: an opener that never follows a redirect and verifies TLS (chain and host name)."""
+    import ssl
+    import urllib.request
+
+    class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None        # urllib then raises HTTPError(3xx); http_transport reports it as a refused redirect
+
+    context = ssl.create_default_context()
+    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        raise WitsmlError(CONFIG, "TLS verification is not available")
+    return urllib.request.build_opener(_RefuseRedirect(), urllib.request.HTTPSHandler(context=context))
+
+
 def http_transport(spec: ConnectionSpec, password: Callable[[], str]) -> Callable[[bytes], bytes]:
     """The real HTTPS transport (urllib). Returns a callable request(body) -> response body."""
     import socket
     import urllib.error
     import urllib.request
 
+    opener = build_opener()
+
     def request(body: bytes) -> bytes:
         token = base64.b64encode(f"{spec.username}:{password()}".encode("utf-8")).decode("ascii")
         req = urllib.request.Request(spec.url, data=body, method="POST", headers={
             "Content-Type": "text/xml; charset=utf-8", "SOAPAction": SOAP_ACTION, "Authorization": f"Basic {token}"})
         try:
-            with urllib.request.urlopen(req, timeout=float(spec.timeout_s)) as resp:     # noqa: S310 (https checked)
+            with opener.open(req, timeout=float(spec.timeout_s)) as resp:     # noqa: S310 (https checked)
                 data = resp.read(MAX_RESPONSE_BYTES + 1)
         except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                raise WitsmlError(TRANSPORT, f"the store answered HTTP {exc.code} (redirect); redirects are refused so "
+                                             "the credentials are never sent to another address - enter the final "
+                                             "store URL") from None
             if exc.code in (401, 403):
                 raise WitsmlError(AUTH, f"the store refused the credentials (HTTP {exc.code})") from None
             raise WitsmlError(TRANSPORT, f"HTTP {exc.code}", retryable=exc.code >= 500) from None

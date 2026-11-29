@@ -42,3 +42,10 @@ reproduces Lamb's solution. No hydraulic method was changed in M571–M575.
 
 - `tests/test_m571_integrity_sweep.py`: 7 tests, including the History tab button.
 - Mutants IS-*: 6/6 killed.
+
+
+## M603 note — which records a capped sweep skips
+
+`calculation_history.load_history` returns records **newest first**. With the default cap of 500, a well with more
+records is reported as TRUNCATED (`checked` of `total`), and the **oldest** records beyond the cap are the ones not
+re-checked. The sweep never presents a truncated or cancelled run as complete.

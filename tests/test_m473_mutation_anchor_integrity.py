@@ -38,7 +38,8 @@ def test_u3_families_have_the_reported_counts_and_valid_anchors():
 
 @pytest.mark.parametrize("tool", ["mutation_m461_m520", "mutation_m321_m360", "mutation_m361_m400", "mutation_m401_m460",
                                   "mutation_m261_m290",      # M494 R4b: all 89 M261-M290 anchors valid again
-                                  "mutation_m521_m600"])     # M581: the M521-M600 anchors are pinned too
+                                  "mutation_m521_m600",      # M581: the M521-M600 anchors are pinned too
+                                  "mutation_m601_m700"])     # M603: and the M601-M700 anchors
 def test_current_mutation_tools_have_valid_anchors(tool):
     mutants = _load(tool).MUTANTS
     assert len({m.id for m in mutants}) == len(mutants)

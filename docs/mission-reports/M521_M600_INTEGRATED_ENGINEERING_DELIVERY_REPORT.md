@@ -123,3 +123,21 @@ the M600 status table is in `M196_OWNER_DECISION_PACKAGES.md`.
 - Backlog: `docs/engineering/M521_M600_CANONICAL_BACKLOG.md`
 - Owner packages: `docs/engineering/M576_M580_GOVERNANCE_PACKAGES.md` and `M196_OWNER_DECISION_PACKAGES.md`
 - Evidence: `docs/mission-reports/m521-m600-evidence/`
+
+## Addendum (M606–M607, written in M601–M700; the text above is unchanged)
+
+**Exact-SHA CI of the M600 tip `36813e7a99b4a2b423cbed2904dcaac3956dbfcf`** (attempt 1 each; values from the API):
+
+- Source release gate, run `46233143718`: **success**. 3.11 success (54m30s), 3.12-coverage success (52m51s), 3.13
+  success (45m29s).
+- Windows release validation, run `46233143731`: **success** (30m06s).
+
+The M600 tip is green on every required job. This is a separate fact from D88: the timeouts at `be4ad93` (3.13) and
+`8585a0c` (3.12) stay in the record, and D88 remains an active risk.
+
+**Correction found by the M603 audit.** The WITSML pilot (M566) followed HTTP 301/302/303 redirects and sent the Basic
+credentials to the redirect target. This was reproduced against loopback servers and fixed in M603; see
+`docs/mission-reports/m601-m700-evidence/m602_m607_forensic_audit.md`, F-1.
+
+The M600 statement that the pilot's import is safe therefore did not hold for a store that redirects. The
+synthetic-store test set had no redirect case.
