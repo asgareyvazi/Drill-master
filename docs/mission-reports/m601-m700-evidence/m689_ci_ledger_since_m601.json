@@ -1,0 +1,408 @@
+{
+ "all_legs_passed_runs_since_last_recurrence": 1,
+ "closure": "OPEN - closing BL-M408 is the owner's decision (criterion: N clean CI runs); not closed here",
+ "durations": {
+  "source (3.11)": {
+   "headroom_of_max_pct": 9.2,
+   "max_min": 54.5,
+   "median_min": 49.41,
+   "p90_min": 54.5,
+   "success_jobs": 2,
+   "timeouts": 0
+  },
+  "source (3.12)": {
+   "headroom_of_max_pct": 11.9,
+   "max_min": 52.85,
+   "median_min": 52.85,
+   "p90_min": 52.85,
+   "success_jobs": 1,
+   "timeouts": 0
+  },
+  "source (3.13)": {
+   "headroom_of_max_pct": 24.0,
+   "max_min": 45.58,
+   "median_min": 45.53,
+   "p90_min": 45.58,
+   "success_jobs": 2,
+   "timeouts": 0
+  }
+ },
+ "evidence_counts": {
+  "NOT_RUN": 25,
+  "PASSED": 5,
+  "PENDING": 3
+ },
+ "jobs": 33,
+ "last_recurrence": null,
+ "passed_legs_since_last_recurrence": 5,
+ "pattern": "test_m129",
+ "recurrences": [],
+ "rows": [
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T06:21:54Z",
+   "duration_s": 3171.0,
+   "evidence": "PASSED",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46233143718,
+   "sha": "36813e7",
+   "state": "SUCCESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T06:21:54Z",
+   "duration_s": 2729.0,
+   "evidence": "PASSED",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46233143718,
+   "sha": "36813e7",
+   "state": "SUCCESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T06:21:54Z",
+   "duration_s": 3270.0,
+   "evidence": "PASSED",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46233143718,
+   "sha": "36813e7",
+   "state": "SUCCESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:46:01Z",
+   "duration_s": 444.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46239487342,
+   "sha": "7cf0fd5",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:46:01Z",
+   "duration_s": 446.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46239487342,
+   "sha": "7cf0fd5",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:46:01Z",
+   "duration_s": 444.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46239487342,
+   "sha": "7cf0fd5",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:53:13Z",
+   "duration_s": 716.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46240025585,
+   "sha": "7f6e321",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:53:13Z",
+   "duration_s": 716.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46240025585,
+   "sha": "7f6e321",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T07:53:13Z",
+   "duration_s": 716.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46240025585,
+   "sha": "7f6e321",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:05:12Z",
+   "duration_s": 2659.0,
+   "evidence": "PASSED",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46240927156,
+   "sha": "8b7ead2",
+   "state": "SUCCESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:05:12Z",
+   "duration_s": 3217.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46240927156,
+   "sha": "8b7ead2",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:05:12Z",
+   "duration_s": 2735.0,
+   "evidence": "PASSED",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46240927156,
+   "sha": "8b7ead2",
+   "state": "SUCCESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:58:51Z",
+   "duration_s": 36.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46245130049,
+   "sha": "9b3597b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:58:51Z",
+   "duration_s": 44.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46245130049,
+   "sha": "9b3597b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:58:51Z",
+   "duration_s": 41.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46245130049,
+   "sha": "9b3597b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:59:45Z",
+   "duration_s": 231.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46245193187,
+   "sha": "95e167d",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:59:45Z",
+   "duration_s": 232.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46245193187,
+   "sha": "95e167d",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T08:59:45Z",
+   "duration_s": 226.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46245193187,
+   "sha": "95e167d",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:03:34Z",
+   "duration_s": 196.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46245516297,
+   "sha": "bf2665b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:03:34Z",
+   "duration_s": 201.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46245516297,
+   "sha": "bf2665b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:03:34Z",
+   "duration_s": 200.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46245516297,
+   "sha": "bf2665b",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:06:58Z",
+   "duration_s": 1010.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46245793290,
+   "sha": "2947164",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:06:58Z",
+   "duration_s": 1009.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46245793290,
+   "sha": "2947164",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:06:58Z",
+   "duration_s": 1011.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46245793290,
+   "sha": "2947164",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:23:52Z",
+   "duration_s": 2328.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46247199816,
+   "sha": "3a451c8",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:23:52Z",
+   "duration_s": 2327.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46247199816,
+   "sha": "3a451c8",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T09:23:52Z",
+   "duration_s": 2327.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46247199816,
+   "sha": "3a451c8",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:02:42Z",
+   "duration_s": 1389.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46250345745,
+   "sha": "3ab60a4",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:02:42Z",
+   "duration_s": 1389.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46250345745,
+   "sha": "3ab60a4",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:02:42Z",
+   "duration_s": 1386.0,
+   "evidence": "NOT_RUN",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46250345745,
+   "sha": "3ab60a4",
+   "state": "SUPERSEDED"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:25:55Z",
+   "duration_s": null,
+   "evidence": "PENDING",
+   "failed_tests": [],
+   "job": "source (3.13)",
+   "run": 46252286642,
+   "sha": "e8586b5",
+   "state": "IN_PROGRESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:25:55Z",
+   "duration_s": null,
+   "evidence": "PENDING",
+   "failed_tests": [],
+   "job": "source (3.11)",
+   "run": 46252286642,
+   "sha": "e8586b5",
+   "state": "IN_PROGRESS"
+  },
+  {
+   "branch": "arena/72010272-drill-master",
+   "created": "2026-11-29T10:25:55Z",
+   "duration_s": null,
+   "evidence": "PENDING",
+   "failed_tests": [],
+   "job": "source (3.12)",
+   "run": 46252286642,
+   "sha": "e8586b5",
+   "state": "IN_PROGRESS"
+  }
+ ],
+ "runs": 11,
+ "since": "2026-11-29T06:00",
+ "timeout_minutes": 60.0
+}
