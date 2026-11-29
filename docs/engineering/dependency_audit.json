@@ -596,7 +596,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 8,
+    "evidence_tests": 9,
     "licence": "own code (product licence)",
     "method_id": "m416.hb_slot_annulus",
     "status": "IMPLEMENTED",
@@ -608,7 +608,8 @@
      "test_m488_integration_consistency.py",
      "test_m538_hb_annulus_exact.py",
      "test_m541_erge_record.py",
-     "test_m637_rotation_blocked.py"
+     "test_m637_rotation_blocked.py",
+     "test_m647_erge_audit.py"
     ]
    },
    {

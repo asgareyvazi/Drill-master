@@ -104,3 +104,7 @@ formulas" is withdrawn; "BLOCKED for experimental validation" remains.
   - Unblock: read the full text, confirm data rights, and obtain tabulated values (no digitising).
 - **M637 rotation** stays NOT IMPLEMENTED. See `../M637_M646_PIPE_ROTATION_RESEARCH_AND_BLOCKER.md`. New snippet-only
   lead: Kulkarni, AADE-17-NTCE-097 (AADE copyright, correlation), not read.
+- **M647 (EP-2):** S7, "Erge JNGSE 26", is Erge, Karimi Vajargah, Ozbayoglu & van Oort, *Frictional pressure loss
+  of drilling fluids in a fully eccentric annulus*, J. Nat. Gas Sci. Eng. 26 (2015) 1119–1129, DOI
+  10.1016/j.jngse.2015.07.030 (Crossref; Elsevier, paywalled, not read). See
+  `M647_M654_ERGE_BIBLIOGRAPHY_AND_CORRELATION_AUDIT.md`.
