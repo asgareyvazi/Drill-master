@@ -91,6 +91,8 @@ No data migration rewrites user rows.
 - **D88:** the longest completed 3.13 source leg was 45.58 min, with no timeout in the window. The completed 3.12
   sample is small because pushes cancelled runs. D88 stays an **active risk; BLOCKED BY OWNER DECISION**. There is
   no change to the timeout, the workflow split, the matrix or the coverage.
+- **After the ledger window:** at `3026cc7` (run `46254620840`) the 3.12-coverage leg hit the 60 min limit
+  ("exceeded the maximum execution time of 1h0m0s"). 3.11 took 52m35s and 3.13 59m19s. D88 recurred in M601–M700.
 
 ## M690 Security and licences
 

@@ -1297,7 +1297,7 @@ None of P1–P19 is approved, and `OWNER_APPROVALS` is empty.
 | O-3 | **EP-1** (Erge citation wording in `UNVERIFIED_CRITERIA["erge-2015"]`; numbers and replay unchanged) | 49 | **OWNER-PENDING** |
 | O-4 | **EP-3** (lawful full text of Erge SPE 167950-PA / JPSE 128 to verify eqs. 17–18 against M416) | 49 | **OWNER-PENDING** (licence / P-gate) |
 | O-5 | U-1: W13 stylesheets fix font sizes in px, so W13 text does not follow the application font scale (M686) | 2, 34 | OPEN (accessibility) |
-| O-6 | D88: CI source legs close to the 60 min timeout | 48 | ACTIVE RISK |
+| O-6 | D88: CI source legs reach the 60 min timeout (3.12-coverage TIMEOUT at `3026cc7`, run `46254620840`) | 48 | ACTIVE RISK |
 | O-7 | BL-M408 (`test_m129`): 0 recurrences, criterion N not set | 48 | OPEN (owner sets N) |
 | O-8 | Calc History panel minimum width 2076 px at 1.8× font exceeds a 1920 px screen (Linux metrics; budget not raised) | 37 | OPEN |
 
