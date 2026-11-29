@@ -41,3 +41,12 @@ Unblocking options, recorded in the canonical backlog:
   available in this sandbox.
 
 No paper data are shipped.
+
+## M609 update (2026-10-13) — supersedes the He et al. 2016 row above
+
+The publisher page of He et al. 2016 is now readable ("Complimentary access"; not an open licence). The full §2
+Theory (Eqs 1–10) and §3–§5 were read. Classification changes from ABSTRACT ONLY to **FULL TEXT → EQUATIONS;
+IMPLEMENTABLE NARROW SCOPE**, so "BLOCKED for formulas" is withdrawn. Validation against open-ended
+**measurements** stays BLOCKED, because S1 validates its regressions only against its own numerical model.
+Details, defects (sign convention, the §5 plug-thickness inconsistency) and consequences:
+`M609_M616_SOURCE_AND_RIGHTS_REGISTER.md` §3. M420 is still not relabelled; the open-ended method gets its own ID.

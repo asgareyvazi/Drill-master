@@ -30,3 +30,11 @@ forbidden.
   scale law). Laminar only; Re_G ≥ Re1 (Founargiotakis 2008) is refused.
 * **Eccentricity (M480)** — BLOCKED: no verifiable open-access HB eccentric closed form.
 * **Rotation and combined effects (M481)** — BLOCKED: no source accessed with rotation equations.
+
+## M609 update (2026-10-13)
+
+Krishna et al. 2025 was read in full (CC BY 4.0 confirmed, Appendix 1 and its Mathematica code included) and
+reproduced. All four M529 concerns are confirmed, and two new defects were found: the worked example matches
+only the code's `h^3/2` variant, not Eq 11's `/3`; and the profile violates momentum in the Newtonian limit.
+Additionally, the series is the expansion of (1+x)^(−n), not (1+x)^(1/n). Not adopted. See
+`M609_M616_SOURCE_AND_RIGHTS_REGISTER.md` §2 and `tests/test_m609_krishna_audit.py`.
