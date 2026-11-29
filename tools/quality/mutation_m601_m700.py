@@ -32,6 +32,13 @@ TWH = ["tests/test_m655_witsml_hardening.py"]
 TOE = ["tests/test_m617_open_end_surge.py"]
 TEC = ["tests/test_m627_hb_eccentric.py"]
 TPP = ["tests/test_m665_w14_program.py"]
+EOW = "core/eowr_consistency.py"
+ISW = "core/integrity_sweep.py"
+CR2 = "core/citation_record_v2.py"
+KEQ = "core/knowledge_evidence_quality.py"
+RPV = "core/report_provenance.py"
+CHT = "tabs/calculation_history_tab.py"
+T675 = ["tests/test_m675_eowr_sweep_citation_provenance.py"]
 
 MUTANTS = [
     # ------------------------------------------------------------------ M603 / M656-M657 WITSML transport
@@ -96,6 +103,42 @@ MUTANTS = [
            TPP, "the review step can be skipped"),
     Mutant("W14-storage-guard-off", SG, "        _frozen(_PROGRAM_FROZEN),\n", "        \"0\",\n", TPP,
            "a stored program revision can be rewritten with raw SQL"),
+    # ------------------------------------------------------------------ M675-M684 EOWR / sweep / citation / KA
+    Mutant("E1-negative-duration-silent", EOW, "        for r, d in negative:", "        for r, d in []:", T675,
+           "a negative stored duration is no longer reported"),
+    Mutant("E1-negative-hides-long-day", EOW, "        total = sum(d for d in durations if d >= 0)",
+           "        total = sum(durations)", T675, "a negative row again hides an over-long day"),
+    Mutant("E2-daily-failed-insufficient", EOW,
+           "    if _failed(data, \"daily_reports\"):\n        return _result(\"depth_continuity\", NOT_ASSESSED",
+           "    if False:\n        return _result(\"depth_continuity\", NOT_ASSESSED", T675,
+           "a failed daily-report source reads as INSUFFICIENT_DATA"),
+    Mutant("E2-survey-failed-insufficient", EOW,
+           "    if _failed(data, \"daily_reports\") or _failed(data, \"surveys\"):",
+           "    if _failed(data, \"daily_reports\"):", T675, "a failed survey source reads as INSUFFICIENT_DATA"),
+    Mutant("SW-offset-ignored", ISW, "limit=int(limit), offset=int(offset))", "limit=int(limit))", T675,
+           "a later page re-checks the newest records again"),
+    Mutant("SW-older-not-stated", ISW,
+           "    if report.get(\"unchecked_older\"):\n", "    if False:\n", T675,
+           "the coverage statement omits the unchecked older records (finding F-2)"),
+    Mutant("SW-all-stops-after-one-page", ISW, "        if part[\"cancelled\"] or not part[\"rows\"]:",
+           "        if True:", T675, "sweep_all checks only the first page"),
+    Mutant("SW-change-not-detected", ISW, "    report[\"changed_during_sweep\"] = end_total != start_total",
+           "    report[\"changed_during_sweep\"] = False", T675,
+           "a history that changed during the sweep is not flagged"),
+    Mutant("SW-tab-keeps-old-sweep", CHT, "            self.last_sweep = None            # M678",
+           "            pass            # M678", T675, "the sweep of the previous well stays exportable"),
+    Mutant("C1-unverified-hash-accepted", CR2, "    if state == NOT_VERIFIED and entry.get(\"document_sha256\"):",
+           "    if False:", T675, "an unverified v2 entry may carry a document hash"),
+    Mutant("KA-single-document-unflagged", KEQ, "        if len({p[\"document_id\"] for p in passages}) == 1:",
+           "        if False:", T675, "evidence from one document is not flagged"),
+    Mutant("KA-conflict-side-unmarked", KEQ, "\" in conflict_ids:\n        flags.append(\"IN_CONFLICT\")",
+           "\" in set():\n        flags.append(\"IN_CONFLICT\")", T675, "conflicting passages are not marked"),
+    Mutant("KA-all-flagged-not-weak", KEQ, " or flagged == len(passages):", ":", T675,
+           "every passage flagged no longer makes the evidence WEAK"),
+    Mutant("PV-program-superseded-hidden", RPV, "approved[\"superseded_by\"] else",
+           "False else", T675, "provenance hides that the approved program was superseded"),
+    Mutant("PV-programs-omitted", RPV, "        revisions.extend(_program_lines(db, well_id))",
+           "        pass", T675, "plan / EOWR provenance no longer names the operational programs"),
     # ------------------------------------------------------------------ M617-M626 open-ended surge / swab
     Mutant("OE-closed-end-balance", OE, "    displaced = math.pi * (a * a - c * c) * vp\n",
            "    displaced = math.pi * a * a * vp\n", TOE, "the open-ended balance uses the closed-end displacement"),

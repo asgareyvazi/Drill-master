@@ -24,6 +24,9 @@ the page-text SHA-256 and a character span. v2 adds, per citation:
 * a ``null`` document hash → the v1 result, with the reason saying the content hash was not recorded.
 
 v1 records stay readable and are verified exactly as before. ``upgrade`` writes nothing to the library.
+
+M679 audit: the Knowledge Assistant still WRITES v1 records (scope decision, unchanged); v2 is produced only by the
+Documents tab upgrade. ``integrity_problem`` now also refuses a NOT_VERIFIED entry that carries a document hash.
 """
 from __future__ import annotations
 
@@ -115,6 +118,10 @@ def integrity_problem(entry: Dict[str, Any]) -> str:
         return "verification_state is unknown"
     if state == VERIFIED_EXACT and not entry.get("document_sha256"):
         return "VERIFIED_EXACT without a document content hash"
+    if state == NOT_VERIFIED and entry.get("document_sha256"):
+        # M679 C-1: ``upgrade`` records the library hash ONLY for VERIFIED_EXACT; a hash on an unverified entry was
+        # added afterwards and is refused (the record is not signed - P16 - so this is consistency, not security)
+        return "NOT_VERIFIED with a document content hash (upgrade records one only for VERIFIED_EXACT)"
     return ""
 
 

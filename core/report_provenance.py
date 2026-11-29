@@ -76,6 +76,25 @@ def _latest(session, model, **filters):
     return query.order_by(order.desc(), model.id.desc()).first()
 
 
+def _program_lines(db, well_id: int) -> List[str]:
+    """M681: W14 v2 operational programs of the well (head revision, state, SHA; the last Approved revision and
+    whether later content superseded it). "Approved" is a DrillMaster workflow state, not a signature."""
+    from core import procedure_program as pp
+
+    heads = pp.list_programs(db, well_id)
+    if not heads:
+        return ["Operational program (W14 v2): none recorded"]
+    lines = []
+    for head in heads:
+        approved = pp.approved_revision(db, head["program_key"])
+        state = ("never approved" if approved is None else
+                 f"approved r{approved['revision']} SUPERSEDED by later content" if approved["superseded_by"] else
+                 f"approved r{approved['revision']} (workflow state, not a signature)")
+        lines.append(f"Operational program '{head['title']}' r{head['revision']} ({head['status']}, SHA-256 "
+                     f"{head['content_sha256'][:12]}…; {state})")
+    return lines
+
+
 def build(db, kind: str, target_id: int, *, direction: str = "ltr") -> Dict[str, Any]:
     from core import method_catalogue as mc
     from core.database import (DailyReport, DirectionalPlanRevision, ReportRevision, SurveyRevision, Well,
@@ -122,6 +141,8 @@ def build(db, kind: str, target_id: int, *, direction: str = "ltr") -> Dict[str,
             plan = _latest(session, DirectionalPlanRevision, **bore_filter)
             revisions.append(f"Directional plan '{plan.name}' revision {plan.revision} ({plan.status})"
                              if plan is not None else "Directional plan revision: none recorded")
+    if kind in ("plan", "eowr"):
+        revisions.extend(_program_lines(db, well_id))
     catalogue = {e.method_id: e for e in mc.catalogue()}
     methods = [f"{mid} — {catalogue[mid].version} ({catalogue[mid].label or 'no product label'}; "
                f"{catalogue[mid].approval})" for mid in METHODS[kind]]

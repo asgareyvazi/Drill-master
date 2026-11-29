@@ -135,6 +135,8 @@ def render_diagnostics_html(answer, scope_text: str = "", refinement=None) -> st
         row("Conflicts", "<span style=\"color:#b71c1c\">" + esc("; ".join(described)) + "</span>")
     else:
         row("Conflicts", esc("none detected among the retrieved passages"))
+    from core import knowledge_evidence_quality as keq        # M680: how weak the evidence is as a whole
+    row("Evidence quality", esc(keq.summary_text(keq.assess(answer))))
     if answer.mode == "none":
         missing = ka.display_terms(retrieval.missing_terms) if retrieval is not None else []
         row("Refusal", esc(answer.text + (f" Missing: {', '.join(missing)}." if missing else "")))

@@ -29,6 +29,13 @@ as stored, never converted; durations are the stored hours)
 * R8 ``survey_within_depth``   — no survey station is deeper (MD) than the deepest reported daily depth (whole-well
                                  reports only: surveys are not period-filtered, so a period report is NOT_APPLICABLE).
 
+M675 review corrections (v1 rule set unchanged in scope):
+* E-1: R3 accepted a NEGATIVE stored duration, so -5 h could hide a 28 h day; a negative duration is now a listed
+  contradiction and the positive rows alone are also checked against 24 h.
+* E-2: R1/R2/R6 (daily reports) and R8 (daily reports, surveys) read a failed / absent source (``None``) as
+  INSUFFICIENT_DATA; they are now NOT_ASSESSED like R3-R5 and R7. The EOWR collector loads these two tables
+  unguarded (a failure there fails the whole report), so this hardens direct callers of ``analyze``.
+
 SCREENING data-quality aid for review; not a signed or approved report.
 """
 from __future__ import annotations
@@ -110,6 +117,8 @@ def _reports_by_bore(data) -> Dict[Any, List[Any]]:
 
 # ---- rules ---------------------------------------------------------------------------------------------------------
 def _depth_continuity(data):
+    if _failed(data, "daily_reports"):
+        return _result("depth_continuity", NOT_ASSESSED, "the daily-report query failed")
     findings, checked, lineage = [], 0, []
     for bore, rows in _reports_by_bore(data).items():
         for prev, cur in zip(rows, rows[1:]):
@@ -128,6 +137,8 @@ def _depth_continuity(data):
 
 
 def _depth_within_day(data):
+    if _failed(data, "daily_reports"):
+        return _result("depth_within_day", NOT_ASSESSED, "the daily-report query failed")
     findings, checked, lineage = [], 0, []
     for r in data.get("daily_reports") or []:
         start, end = _num(getattr(r, "depth_0000", None)), _num(getattr(r, "depth_2400", None))
@@ -160,7 +171,12 @@ def _time_log_day_total(data):
         checked += 1
         src = [_src("time_logs_24h", r, "duration", d) for r, d in zip(rows, durations)]
         lineage.extend(src)
-        total = sum(durations)
+        negative = [(r, d) for r, d in zip(rows, durations) if d < 0]
+        for r, d in negative:                        # M675 E-1: a negative duration is itself a contradiction
+            findings.append({"message": f"daily report {report_id}: time log {getattr(r, 'id', None)} stores a "
+                                        f"negative duration {d:g} h", "sources": [_src("time_logs_24h", r,
+                                                                                        "duration", d)]})
+        total = sum(d for d in durations if d >= 0)  # a negative row must not hide an over-long day
         if total > 24.0 + HOURS_TOL:
             findings.append({"message": f"daily report {report_id}: time logs sum to {total:g} h (> 24 h)",
                              "sources": src})
@@ -233,6 +249,8 @@ def _npt_summary(data):
 
 
 def _report_identity(data):
+    if _failed(data, "daily_reports"):
+        return _result("report_identity", NOT_ASSESSED, "the daily-report query failed")
     findings, checked, lineage = [], 0, []
     for bore, rows in _reports_by_bore(data).items():
         seen: Dict[Tuple[Any, Any], Any] = {}
@@ -286,6 +304,8 @@ def _survey_within_depth(data):
         return _result("survey_within_depth", NOT_APPLICABLE,
                        "period report: surveys are not period-filtered, so they cannot be compared with the "
                        "period's daily depths")
+    if _failed(data, "daily_reports") or _failed(data, "surveys"):
+        return _result("survey_within_depth", NOT_ASSESSED, "the daily-report or survey query failed")
     depths = [(r, _num(getattr(r, "depth_2400", None))) for r in data.get("daily_reports") or []]
     depths = [(r, d) for r, d in depths if d is not None]
     stations = [s for s in data.get("surveys") or [] if _num(_get(s, "md")) is not None]

@@ -127,6 +127,15 @@ class CalculationHistoryTab(QWidget):
         self.sweep_btn.setToolTip("Re-run every record of the selected well with the current methods and list the "
                                   "verdicts; nothing is stored or changed.")
         self.sweep_btn.clicked.connect(lambda _checked=False: self.run_integrity_sweep())
+        # M678: write the last sweep (coverage statement first) for manual review
+        self.sweep_export_btn = QPushButton("Export sweep…")
+        self.sweep_export_btn.setObjectName("historySweepExport")
+        self.sweep_export_btn.setToolTip("Save the last integrity sweep as CSV or HTML; the file states which "
+                                         "records were and were not re-checked.")
+        self.sweep_export_btn.setEnabled(False)
+        self.sweep_export_btn.clicked.connect(lambda _checked=False: self.export_integrity_sweep())
+        self.ask_sweep_path = lambda: QFileDialog.getSaveFileName(
+            self, "Export integrity sweep", "integrity_sweep.csv", "CSV (*.csv);;HTML (*.html)")[0]
         self.last_sweep: Optional[dict] = None
         self.last_bulk: Optional[dict] = None
         self.clone_dialog = None
@@ -144,6 +153,7 @@ class CalculationHistoryTab(QWidget):
         lineage.addWidget(self.lineage_combo, 1)
         lineage.addWidget(self.open_linked_btn)
         lineage.addWidget(self.sweep_btn)     # M571: on this row so the actions row keeps its M352 width budget
+        lineage.addWidget(self.sweep_export_btn)
         layout.addLayout(lineage)
         self.status = QLabel("")
         self.status.setWordWrap(True)
@@ -156,6 +166,8 @@ class CalculationHistoryTab(QWidget):
         shown (M70.7); a stand-alone widget loads at once."""
         if (well_id or None) != getattr(self, "well_id", None):
             self.page = 0                     # another well starts at its newest page
+            self.last_sweep = None            # M678: a sweep of the previous well is not exported for this one
+            self.sweep_export_btn.setEnabled(False)
         self.well_id = well_id or None
         self._stale = True
         if self.isVisible() or self.parentWidget() is None:
@@ -304,15 +316,31 @@ class CalculationHistoryTab(QWidget):
         if not (self.well_id and self.db):
             return None
         try:
-            report = isw.sweep(self.db, self.well_id)
+            report = isw.sweep_all(self.db, self.well_id)       # M677: every record, paged (finding F-2)
         except Exception as exc:  # shown and logged; the history list keeps working
             logger.error("Integrity sweep failed: %s", exc, exc_info=True)
             self.status.setText(f"Integrity sweep failed: {exc}")
             return None
         self.last_sweep = report
+        self.sweep_export_btn.setEnabled(True)
         self.detail.setHtml(isw.render_html(report, well_label=ch.well_label(self.db, self.well_id)))
-        self.status.setText(isw.summary_line(report))
+        self.status.setText(isw.summary_line(report) + " " + isw.coverage_statement(report))
         return report
+
+    def export_integrity_sweep(self) -> Optional[str]:
+        """M678: save the last sweep; the coverage statement is the first content line."""
+        from core import integrity_sweep as isw
+
+        if not self.last_sweep:
+            return None
+        path = self.ask_sweep_path()
+        if not path:
+            return None
+        label = ch.well_label(self.db, self.last_sweep["well_id"])
+        writer = isw.export_html if path.lower().endswith((".html", ".htm")) else isw.export_csv
+        writer(self.last_sweep, path, well_label=label)
+        self.status.setText(f"Integrity sweep written: {path}")
+        return path
 
     def save_recalculation(self) -> Optional[dict]:
         chosen = self.selected()
