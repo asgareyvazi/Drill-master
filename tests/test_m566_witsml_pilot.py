@@ -187,3 +187,20 @@ def test_the_client_is_read_only():
     for verb in ("WMLS_AddToStore", "WMLS_UpdateInStore", "WMLS_DeleteFromStore"):
         assert verb not in body and f"<{verb}" not in src
     assert "not real-time" in wp.LABEL
+
+
+def test_m688_byte_gate_refuses_doctype_before_any_parser_runs(monkeypatch):
+    """M688 regression: after M658 added the expat pre-scan, nothing tested the byte-level DOCTYPE / ENTITY gate (mutant
+    WP-doctype-allowed survived). The gate is defence in depth: it must refuse BEFORE any XML parser sees the bytes,
+    including a declaration hidden in a comment that a parser would skip."""
+    def parser_must_not_run(*_args, **_kwargs):
+        raise AssertionError("an XML parser ran on a document the byte gate must refuse")
+
+    monkeypatch.setattr(wp, "_prescan", parser_must_not_run)
+    monkeypatch.setattr(wp.ET, "fromstring", parser_must_not_run)
+    for body in (b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x "9">]><r>&x;</r>',
+                 b"<r><!-- <!doctype hidden> --></r>",
+                 "<r><!ENTITY  x 'y'></r>"):
+        with pytest.raises(wp.WitsmlError) as err:
+            wp._safe_xml(body, "the SOAP response")
+        assert err.value.category == wp.SCHEMA and "DOCTYPE / ENTITY declaration" in str(err.value)

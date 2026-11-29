@@ -1,0 +1,75 @@
+baseline exit=0 157 passed, 14 warnings in 33.52s
+EX-plug-edges-swapped    KILLED    the plug has zero width (yield stress ignored in the plug edges)
+EX-flow-weight           KILLED    the flow-rate integral loses one power of r
+EX-inner-region-dropped  KILLED    the flow inside the zero-shear radius is ignored
+EX-laminar-check-dropped KILLED    turbulent flow is reported with the laminar solution
+EX-kappa-range-widened   KILLED    diameter ratios outside the validated range are computed
+EX-n-range-widened       KILLED    shear-thickening / extreme n is extrapolated
+EX-wall-shear-factor     KILLED    the mean wall shear stress is doubled
+EX-onset-as-loss         KILLED    zero flow reports the yield onset as a friction loss
+EX-onset-factor          KILLED    the yield onset is halved
+EX-unknown-input-accepted KILLED    an undeclared input (e.g. eccentricity) is silently ignored
+EX-negative-flow-accepted KILLED    negative flow rate or yield stress is accepted
+EX-replay-sha-skipped    KILLED    tampered stored inputs replay without an integrity error
+EX-not-assessed-saved    KILLED    a NOT ASSESSED result is stored as a case
+EX-unit-conversion       KILLED    lbf/100 ft2 converted with ft, not ft2
+HR-m538-adapter-missing  KILLED    the new case service has no replay adapter
+HR-m538-tolerance-missing KILLED    a stored M538 unit has no replay tolerance
+ESD-m538-prefix          KILLED    the dialog widgets lose their M538 object names
+W13-m538-well-dropped    KILLED    the W13 entry point drops the selected well
+HB-erge-jpse-dropped     KILLED    the Erge record forgets the distinct JPSE paper
+HB-erge-claimed-verified KILLED    Erge 2015 is claimed verified
+CP-symlink-followed      KILLED    a symbolic link is followed instead of refused
+CP-v2-bare-name-skipped  KILLED    a v2 file name with directory parts is accepted
+CP-v2-integrity-skipped  KILLED    an edited v2 citation (passage id / hashes) is accepted
+CP-v2-content-check-skipped KILLED    the library document content hash is never compared
+CR2-hash-for-non-exact   KILLED    a citation that did not verify EXACT receives a document content hash
+CR2-passage-id-check-dropped KILLED    a passage id that does not match its fields is accepted
+CR2-quote-hash-check-dropped KILLED    a quote that does not match its hash is accepted
+CR2-content-compare-dropped KILLED    a changed library file is still reported EXACT
+CR2-verified-without-hash KILLED    VERIFIED_EXACT is accepted without a content hash
+CR2-unreadable-carried   KILLED    an unreadable v1 citation is carried into v2
+DT-v2-save-always-enabled KILLED    a v2 record is offered for re-upgrade
+EC-continuity-ignored    KILLED    a depth gap between consecutive reports is not reported
+EC-decrease-ignored      KILLED    a depth decrease within a day is not reported
+EC-24h-limit             KILLED    more than 24 h of time logs in one day is accepted
+EC-midnight-wrap         KILLED    an interval ending at 24:00 is misread
+EC-failed-query-assessed KILLED    a failed query is assessed as if it were empty
+EC-unclassified-npt-counted KILLED    an unclassified time log is counted as productive
+EC-duplicate-report-missed KILLED    two reports with the same date and number are not reported
+EC-drilled-check-dropped KILLED    metres drilled that contradict depth in/out are accepted
+EC-survey-period-compared KILLED    unfiltered surveys are compared with a period's depths
+EC-empty-is-consistent   KILLED    nothing checked is reported CONSISTENT
+RE-review-not-rendered   KILLED    the EOWR body omits the consistency review
+RP-review-not-in-manifest KILLED    the provenance manifest omits the consistency statuses
+DD-tie-hidden            KILLED    a non-unique L1 optimum is not warned
+DD-tie-collapsed         KILLED    tied fits are collapsed to one, so a non-unique optimum reads UNIQUE
+DD-loo-shift-silent      KILLED    a breakpoint that moves on removing one step is not warned
+DD-leverage-threshold    KILLED    an isolated WOB step is not flagged as high leverage
+DD-surface-silent        KILLED    a surface WOB founder is not warned as surface WOB
+DD-edge-silent           KILLED    a breakpoint at the search edge is not warned
+DD-flat-narrowed         KILLED    the weakly identified breakpoint interval is not reported
+DD-not-shown             KILLED    the W13 summary omits the diagnostics
+WP-http-allowed          KILLED    plain http to a remote store is accepted
+WP-url-credentials       KILLED    credentials embedded in the URL are accepted
+WP-auth-retried          KILLED    a refused password is retried as a transient error
+WP-retry-unbounded       KILLED    retries ignore the declared bound
+WP-no-retry              KILLED    a transient 503 is not retried
+WP-doctype-allowed       KILLED    a DOCTYPE / ENTITY declaration is parsed
+WP-version-unchecked     KILLED    another data schema version is accepted
+WP-wrong-well-accepted   KILLED    a trajectory of another well is accepted
+WP-stall-loops           KILLED    a store that never advances is paged until the bound
+WP-mixed-units           KILLED    m and ft stations are mixed in one trajectory
+WP-dup-conflict-kept     KILLED    conflicting stations at one MD are silently resolved
+WP-unreviewed-import     KILLED    an unreviewed preview is imported
+WP-other-well-import     KILLED    a preview fetched for one well is imported into another
+WP-azimuth-assumed       KILLED    a declared azimuth reference that contradicts the store is accepted
+WP-rad-unconverted       KILLED    radians are read as degrees
+IS-isolation-ignored     KILLED    a record of another well is re-checked and counted for this well
+IS-well-filter-dropped   KILLED    the sweep loads every well's records
+IS-status-assumed        KILLED    every record is reported MATCH
+IS-truncation-hidden     KILLED    a capped sweep is reported as complete
+IS-cancel-ignored        KILLED    a cancel request is ignored
+IS-html-unescaped        KILLED    stored text is rendered as HTML in the sweep report
+
+mutants=72 killed=72 survived_non_equivalent=0 declared_equivalent=0 invalid=0 complete=True seconds=235
