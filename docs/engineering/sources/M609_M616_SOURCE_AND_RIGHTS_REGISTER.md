@@ -92,3 +92,15 @@ formulas" is withdrawn; "BLOCKED for experimental validation" remains.
 | Eccentric HB — data validation | Only figure data (S4) or paywalled datasets (S7) | Tabulated eccentric-annulus Δp–Q data with rheology and geometry under a permissive licence |
 | Rotation (M637–M646) | S8 not read; S6 paywalled; S4 excludes rotation | Full text of a rotation model with complete equations, plus a dataset |
 | Erge verification (M647–M654) | S5, S6 paywalled | Lawful full text of S5 and S6 |
+
+## §5 M627 / M637 addendum (2026-11-29)
+
+- **M627 implemented** the eccentric HB engine as `m627.hb_annulus_eccentric` (SCREENING), first-principles and
+  numerical, with Krishna 2025 still NOT ADOPTED. See `../M627_M636_HB_ECCENTRIC_ANNULUS.md`.
+- **New M627 validation lead (not a source):** Kelessidis et al., Elsevier journal article (author copy on a TUC
+  server, Elsevier copyright, not open licence). It reports bentonite–water HB loop data for concentric and 100 %
+  eccentric annuli; the 100 % eccentric data are 55–70 % of the concentric loss. Known only from a search snippet:
+  not read in full, data in figures, and E = 1 is outside the M627 qualified range (E ≤ 0.95). It is NOT used.
+  - Unblock: read the full text, confirm data rights, and obtain tabulated values (no digitising).
+- **M637 rotation** stays NOT IMPLEMENTED. See `../M637_M646_PIPE_ROTATION_RESEARCH_AND_BLOCKER.md`. New snippet-only
+  lead: Kulkarni, AADE-17-NTCE-097 (AADE copyright, correlation), not read.

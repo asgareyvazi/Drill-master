@@ -298,8 +298,8 @@ def _case_services() -> List[CatalogueEntry]:
               "Generalised-Newtonian momentum balance in bipolar coordinates, finite volumes, Papanastasiou-"
               "regularised HB, Richardson error estimate; Krishna et al. 2025 reproduced and NOT adopted (M609)",
               "Laminar only (Re_G >= Re1 refused); 0.01 <= E <= 0.95, 0.2 <= kappa <= 0.9, 0.2 <= n <= 1, Bn <= 30; "
-              "stationary pipe; yield surface regularised; analytical/cross-engine qualification only, no measured "
-              "data; M416 and M538 unchanged"),
+              "stationary pipe (no rotation); yield surface regularised; analytical/cross-engine qualification only, "
+              "no measured data; M416 and M538 unchanged"),
         entry(drilloff_fitted, "Drill-off founder, fitted two-segment line", "Drilling performance",
               "Continuous hinge least squares (ROP = a + bW + c max(W - W*, 0)); founder rule as declared",
               "Separate from M372 (unchanged); >= 5 distinct-WOB steps at constant RPM; residuals > 3 s flagged, "

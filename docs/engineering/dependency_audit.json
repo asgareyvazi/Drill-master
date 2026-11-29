@@ -596,7 +596,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 7,
+    "evidence_tests": 8,
     "licence": "own code (product licence)",
     "method_id": "m416.hb_slot_annulus",
     "status": "IMPLEMENTED",
@@ -607,12 +607,13 @@
      "test_m482_erge_secondary_consistency.py",
      "test_m488_integration_consistency.py",
      "test_m538_hb_annulus_exact.py",
-     "test_m541_erge_record.py"
+     "test_m541_erge_record.py",
+     "test_m637_rotation_blocked.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 6,
+    "evidence_tests": 7,
     "licence": "own code (product licence)",
     "method_id": "m420.surge_swab",
     "status": "IMPLEMENTED",
@@ -622,12 +623,13 @@
      "test_m388_units_contract.py",
      "test_m415_m427_engineering_services.py",
      "test_m475_drilloff_robust.py",
-     "test_m617_open_end_surge.py"
+     "test_m617_open_end_surge.py",
+     "test_m637_rotation_blocked.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 5,
+    "evidence_tests": 6,
     "licence": "own code (product licence)",
     "method_id": "m538.hb_annulus_exact",
     "status": "IMPLEMENTED",
@@ -636,27 +638,30 @@
      "test_m540_hb_exact_mainwindow_journey.py",
      "test_m571_integrity_sweep.py",
      "test_m617_open_end_surge.py",
-     "test_m627_hb_eccentric.py"
+     "test_m627_hb_eccentric.py",
+     "test_m637_rotation_blocked.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 1,
+    "evidence_tests": 2,
     "licence": "own code (product licence)",
     "method_id": "m617.surge_swab_open_end",
     "status": "IMPLEMENTED",
     "tests": [
-     "test_m617_open_end_surge.py"
+     "test_m617_open_end_surge.py",
+     "test_m637_rotation_blocked.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 1,
+    "evidence_tests": 2,
     "licence": "own code (product licence)",
     "method_id": "m627.hb_annulus_eccentric",
     "status": "IMPLEMENTED",
     "tests": [
-     "test_m627_hb_eccentric.py"
+     "test_m627_hb_eccentric.py",
+     "test_m637_rotation_blocked.py"
     ]
    },
    {
