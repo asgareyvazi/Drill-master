@@ -60,7 +60,8 @@ def test_declared_input_services_share_one_contract(method):
 
 # ---- M489: well context in the W13 entry points ----------------------------------------------------------------------
 @pytest.mark.parametrize("name", ["hy_hb_slot_dialog", "hy_surge_hb_dialog", "drilloff_fitted_dialog",
-                                  "drilloff_robust_dialog", "dull_grade_dialog", "mse_drilloff_dialog"])
+                                  "drilloff_robust_dialog", "dull_grade_dialog", "mse_drilloff_dialog",
+                                  "hy_hb_exact_dialog"])
 def test_w13_service_dialogs_take_the_selected_well(name):
     from tabs.w13_Engineering_Calculator import EngineeringCalculatorTab
 

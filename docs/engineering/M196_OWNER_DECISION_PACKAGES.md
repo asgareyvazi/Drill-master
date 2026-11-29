@@ -369,3 +369,22 @@ the 67-entry method catalogue shows "NOT APPROVED — OWNER REVIEW REQUIRED".
 | `BL-SS-CONSOLIDATE` (E11) | OPEN | Package M484. No behaviour change. |
 | `BL-BIT-DEFAULTS` (E12) | OPEN | Package M485. No behaviour change. |
 | `BL-M408` | OPEN | `test_m129` passed 20/20 repeats and passed in the full sharded run (M486). Not reproduced. |
+
+## M600 status (M521–M600)
+
+**No decision P1–P19 is recorded as approved.** `core/method_catalogue.OWNER_APPROVALS` is still empty. Every row of
+the 68-entry method catalogue shows "NOT APPROVED — OWNER REVIEW REQUIRED". The matrix and the new owner items are in
+`M576_M580_GOVERNANCE_PACKAGES.md`.
+
+| Package / decision | State | M521–M600 evidence / consequence |
+|---|---|---|
+| P2 PySide6 | OPEN | The pin stays at 6.8.1.1. The lock and packaging are unchanged, and `core.qt_gc` is kept. |
+| P3 LGPL | OPEN | No LGPL code was adopted. |
+| P10 datum / CRS | OPEN | The WITSML pilot (M566) never infers a datum and refuses an azimuth reference that differs from the store's. |
+| P11 kill sheet | OPEN | Unchanged (TRAINING AID). |
+| P12 method approvals | OPEN | One catalogue entry was added (`m538.hb_annulus_exact`); it is NOT APPROVED. |
+| P12 / P18 ratings, P19 | OPEN | No ratings or separation-factor claims were added. |
+| P13 / P16 / P17 | OPEN | No encryption, signing or field-acceptance claim is made. The WITSML pilot is not field-accepted. |
+| D88 CI timeout | **BLOCKED BY OWNER DECISION — active risk** | M564 ledger: 3.12 coverage leg 6 TIMEOUT of 28 completed jobs since 2026-11-15. No qualifying safe optimisation was found. |
+| E1c / E11 / E12 | OPEN | Unchanged; E12 untouched by the M556 drill-off diagnostics (wording only). |
+| `BL-M408` | OPEN | M561 ledger: 0 recurrences in 658 passing CI legs over 374 runs, with the detector positive-controlled. Closure (N clean runs) is the owner's. |
