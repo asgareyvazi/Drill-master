@@ -1,0 +1,965 @@
+{
+  "baseline": {
+    "tests": [
+      "tests/test_m482_erge_secondary_consistency.py",
+      "tests/test_m538_hb_annulus_exact.py",
+      "tests/test_m541_erge_record.py",
+      "tests/test_m546_citation_record_v2.py",
+      "tests/test_m551_eowr_consistency.py",
+      "tests/test_m555_eowr_consistency_mainwindow_journey.py",
+      "tests/test_m556_drilloff_diagnostics.py",
+      "tests/test_m566_witsml_pilot.py",
+      "tests/test_m571_integrity_sweep.py"
+    ],
+    "exit": 0,
+    "summary": "156 passed, 14 warnings in 31.84s"
+  },
+  "complete": true,
+  "python": "3.11.2",
+  "mutants": [
+    {
+      "id": "EX-plug-edges-swapped",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "the plug has zero width (yield stress ignored in the plug edges)",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 6 passed in 0.26s"
+    },
+    {
+      "id": "EX-flow-weight",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "the flow-rate integral loses one power of r",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.26s"
+    },
+    {
+      "id": "EX-inner-region-dropped",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "the flow inside the zero-shear radius is ignored",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.24s"
+    },
+    {
+      "id": "EX-laminar-check-dropped",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "turbulent flow is reported with the laminar solution",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 20 passed in 0.91s"
+    },
+    {
+      "id": "EX-kappa-range-widened",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "diameter ratios outside the validated range are computed",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 23 passed in 0.93s"
+    },
+    {
+      "id": "EX-n-range-widened",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "shear-thickening / extreme n is extrapolated",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 21 passed in 0.95s"
+    },
+    {
+      "id": "EX-wall-shear-factor",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "the mean wall shear stress is doubled",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 19 passed in 0.79s"
+    },
+    {
+      "id": "EX-onset-as-loss",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "zero flow reports the yield onset as a friction loss",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 36 passed in 0.85s"
+    },
+    {
+      "id": "EX-onset-factor",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "the yield onset is halved",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 36 passed in 0.97s"
+    },
+    {
+      "id": "EX-unknown-input-accepted",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "an undeclared input (e.g. eccentricity) is silently ignored",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 35 passed in 0.98s"
+    },
+    {
+      "id": "EX-negative-flow-accepted",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "negative flow rate or yield stress is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 29 passed in 0.91s"
+    },
+    {
+      "id": "EX-replay-sha-skipped",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "tampered stored inputs replay without an integrity error",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 38 passed in 2.51s"
+    },
+    {
+      "id": "EX-not-assessed-saved",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "a NOT ASSESSED result is stored as a case",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 39 passed in 3.23s"
+    },
+    {
+      "id": "EX-unit-conversion",
+      "path": "core/hydraulics_hb_annulus_exact.py",
+      "note": "lbf/100 ft2 converted with ft, not ft2",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 18 passed in 0.69s"
+    },
+    {
+      "id": "HR-m538-adapter-missing",
+      "path": "core/history_replay.py",
+      "note": "the new case service has no replay adapter",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py",
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 37 passed in 1.02s"
+    },
+    {
+      "id": "HR-m538-tolerance-missing",
+      "path": "core/history_replay.py",
+      "note": "a stored M538 unit has no replay tolerance",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 37 passed in 1.32s"
+    },
+    {
+      "id": "ESD-m538-prefix",
+      "path": "dialogs/engineering_service_dialog.py",
+      "note": "the dialog widgets lose their M538 object names",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 40 passed in 4.44s"
+    },
+    {
+      "id": "W13-m538-well-dropped",
+      "path": "tabs/w13_Engineering_Calculator.py",
+      "note": "the W13 entry point drops the selected well",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m538_hb_annulus_exact.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 41 passed in 4.57s"
+    },
+    {
+      "id": "HB-erge-jpse-dropped",
+      "path": "core/hydraulics_hb_slot.py",
+      "note": "the Erge record forgets the distinct JPSE paper",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m541_erge_record.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.04s"
+    },
+    {
+      "id": "HB-erge-claimed-verified",
+      "path": "core/hydraulics_hb_slot.py",
+      "note": "Erge 2015 is claimed verified",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m541_erge_record.py",
+        "tests/test_m482_erge_secondary_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.07s"
+    },
+    {
+      "id": "CP-symlink-followed",
+      "path": "core/citation_passage.py",
+      "note": "a symbolic link is followed instead of refused",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 14 passed in 2.93s"
+    },
+    {
+      "id": "CP-v2-bare-name-skipped",
+      "path": "core/citation_passage.py",
+      "note": "a v2 file name with directory parts is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 11 passed in 2.41s"
+    },
+    {
+      "id": "CP-v2-integrity-skipped",
+      "path": "core/citation_passage.py",
+      "note": "an edited v2 citation (passage id / hashes) is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 1.27s"
+    },
+    {
+      "id": "CP-v2-content-check-skipped",
+      "path": "core/citation_passage.py",
+      "note": "the library document content hash is never compared",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.85s"
+    },
+    {
+      "id": "CR2-hash-for-non-exact",
+      "path": "core/citation_record_v2.py",
+      "note": "a citation that did not verify EXACT receives a document content hash",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 0.99s"
+    },
+    {
+      "id": "CR2-passage-id-check-dropped",
+      "path": "core/citation_record_v2.py",
+      "note": "a passage id that does not match its fields is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 1.35s"
+    },
+    {
+      "id": "CR2-quote-hash-check-dropped",
+      "path": "core/citation_record_v2.py",
+      "note": "a quote that does not match its hash is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 4 passed in 1.45s"
+    },
+    {
+      "id": "CR2-content-compare-dropped",
+      "path": "core/citation_record_v2.py",
+      "note": "a changed library file is still reported EXACT",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 2 passed in 1.14s"
+    },
+    {
+      "id": "CR2-verified-without-hash",
+      "path": "core/citation_record_v2.py",
+      "note": "VERIFIED_EXACT is accepted without a content hash",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 13 passed in 2.70s"
+    },
+    {
+      "id": "CR2-unreadable-carried",
+      "path": "core/citation_record_v2.py",
+      "note": "an unreadable v1 citation is carried into v2",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 16 passed in 3.12s"
+    },
+    {
+      "id": "DT-v2-save-always-enabled",
+      "path": "tabs/documents_tab.py",
+      "note": "a v2 record is offered for re-upgrade",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m546_citation_record_v2.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 17 passed in 3.26s"
+    },
+    {
+      "id": "EC-continuity-ignored",
+      "path": "core/eowr_consistency.py",
+      "note": "a depth gap between consecutive reports is not reported",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 2 passed in 0.54s"
+    },
+    {
+      "id": "EC-decrease-ignored",
+      "path": "core/eowr_consistency.py",
+      "note": "a depth decrease within a day is not reported",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 0.55s"
+    },
+    {
+      "id": "EC-24h-limit",
+      "path": "core/eowr_consistency.py",
+      "note": "more than 24 h of time logs in one day is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 4 passed in 0.58s"
+    },
+    {
+      "id": "EC-midnight-wrap",
+      "path": "core/eowr_consistency.py",
+      "note": "an interval ending at 24:00 is misread",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.55s"
+    },
+    {
+      "id": "EC-failed-query-assessed",
+      "path": "core/eowr_consistency.py",
+      "note": "a failed query is assessed as if it were empty",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 11 passed in 0.56s"
+    },
+    {
+      "id": "EC-unclassified-npt-counted",
+      "path": "core/eowr_consistency.py",
+      "note": "an unclassified time log is counted as productive",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 12 passed in 0.56s"
+    },
+    {
+      "id": "EC-duplicate-report-missed",
+      "path": "core/eowr_consistency.py",
+      "note": "two reports with the same date and number are not reported",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 7 passed in 0.56s"
+    },
+    {
+      "id": "EC-drilled-check-dropped",
+      "path": "core/eowr_consistency.py",
+      "note": "metres drilled that contradict depth in/out are accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 9 passed in 0.55s"
+    },
+    {
+      "id": "EC-survey-period-compared",
+      "path": "core/eowr_consistency.py",
+      "note": "unfiltered surveys are compared with a period's depths",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 14 passed in 0.59s"
+    },
+    {
+      "id": "EC-empty-is-consistent",
+      "path": "core/eowr_consistency.py",
+      "note": "nothing checked is reported CONSISTENT",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 12 passed in 0.58s"
+    },
+    {
+      "id": "RE-review-not-rendered",
+      "path": "core/report_engine.py",
+      "note": "the EOWR body omits the consistency review",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py",
+        "tests/test_m555_eowr_consistency_mainwindow_journey.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 18 passed in 1.79s"
+    },
+    {
+      "id": "RP-review-not-in-manifest",
+      "path": "core/report_provenance.py",
+      "note": "the provenance manifest omits the consistency statuses",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m551_eowr_consistency.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 18 passed in 1.73s"
+    },
+    {
+      "id": "DD-tie-hidden",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "a non-unique L1 optimum is not warned",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 0.53s"
+    },
+    {
+      "id": "DD-tie-collapsed",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "tied fits are collapsed to one, so a non-unique optimum reads UNIQUE",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 0.53s"
+    },
+    {
+      "id": "DD-loo-shift-silent",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "a breakpoint that moves on removing one step is not warned",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 5 passed in 1.29s"
+    },
+    {
+      "id": "DD-leverage-threshold",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "an isolated WOB step is not flagged as high leverage",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 4 passed in 1.32s"
+    },
+    {
+      "id": "DD-surface-silent",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "a surface WOB founder is not warned as surface WOB",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 0.41s"
+    },
+    {
+      "id": "DD-edge-silent",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "a breakpoint at the search edge is not warned",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 6 passed in 1.50s"
+    },
+    {
+      "id": "DD-flat-narrowed",
+      "path": "core/drilloff_diagnostics.py",
+      "note": "the weakly identified breakpoint interval is not reported",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 0.57s"
+    },
+    {
+      "id": "DD-not-shown",
+      "path": "core/drilloff_robust.py",
+      "note": "the W13 summary omits the diagnostics",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m556_drilloff_diagnostics.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 2 passed in 0.75s"
+    },
+    {
+      "id": "WP-http-allowed",
+      "path": "core/witsml_pilot.py",
+      "note": "plain http to a remote store is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 12 passed in 6.09s"
+    },
+    {
+      "id": "WP-url-credentials",
+      "path": "core/witsml_pilot.py",
+      "note": "credentials embedded in the URL are accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 14 passed in 6.13s"
+    },
+    {
+      "id": "WP-auth-retried",
+      "path": "core/witsml_pilot.py",
+      "note": "a refused password is retried as a transient error",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 1.24s"
+    },
+    {
+      "id": "WP-retry-unbounded",
+      "path": "core/witsml_pilot.py",
+      "note": "retries ignore the declared bound",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 2.25s"
+    },
+    {
+      "id": "WP-no-retry",
+      "path": "core/witsml_pilot.py",
+      "note": "a transient 503 is not retried",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 2 passed in 1.74s"
+    },
+    {
+      "id": "WP-doctype-allowed",
+      "path": "core/witsml_pilot.py",
+      "note": "a DOCTYPE / ENTITY declaration is parsed",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 7 passed in 4.07s"
+    },
+    {
+      "id": "WP-version-unchecked",
+      "path": "core/witsml_pilot.py",
+      "note": "another data schema version is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 10 passed in 5.15s"
+    },
+    {
+      "id": "WP-wrong-well-accepted",
+      "path": "core/witsml_pilot.py",
+      "note": "a trajectory of another well is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 6 passed in 4.09s"
+    },
+    {
+      "id": "WP-stall-loops",
+      "path": "core/witsml_pilot.py",
+      "note": "a store that never advances is paged until the bound",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 8 passed in 5.15s"
+    },
+    {
+      "id": "WP-mixed-units",
+      "path": "core/witsml_pilot.py",
+      "note": "m and ft stations are mixed in one trajectory",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 9 passed in 5.10s"
+    },
+    {
+      "id": "WP-dup-conflict-kept",
+      "path": "core/witsml_pilot.py",
+      "note": "conflicting stations at one MD are silently resolved",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 11 passed in 6.09s"
+    },
+    {
+      "id": "WP-unreviewed-import",
+      "path": "core/witsml_pilot.py",
+      "note": "an unreviewed preview is imported",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 17 passed in 7.73s"
+    },
+    {
+      "id": "WP-other-well-import",
+      "path": "core/witsml_pilot.py",
+      "note": "a preview fetched for one well is imported into another",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 17 passed in 7.76s"
+    },
+    {
+      "id": "WP-azimuth-assumed",
+      "path": "core/witsml_pilot.py",
+      "note": "a declared azimuth reference that contradicts the store is accepted",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 17 passed in 7.81s"
+    },
+    {
+      "id": "WP-rad-unconverted",
+      "path": "core/witsml_pilot.py",
+      "note": "radians are read as degrees",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m566_witsml_pilot.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 11 passed in 5.60s"
+    },
+    {
+      "id": "IS-isolation-ignored",
+      "path": "core/integrity_sweep.py",
+      "note": "a record of another well is re-checked and counted for this well",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 2 passed in 4.49s"
+    },
+    {
+      "id": "IS-well-filter-dropped",
+      "path": "core/integrity_sweep.py",
+      "note": "the sweep loads every well's records",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed in 1.87s"
+    },
+    {
+      "id": "IS-status-assumed",
+      "path": "core/integrity_sweep.py",
+      "note": "every record is reported MATCH",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 1 passed in 3.01s"
+    },
+    {
+      "id": "IS-truncation-hidden",
+      "path": "core/integrity_sweep.py",
+      "note": "a capped sweep is reported as complete",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 6.48s"
+    },
+    {
+      "id": "IS-cancel-ignored",
+      "path": "core/integrity_sweep.py",
+      "note": "a cancel request is ignored",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 5.51s"
+    },
+    {
+      "id": "IS-html-unescaped",
+      "path": "core/integrity_sweep.py",
+      "note": "stored text is rendered as HTML in the sweep report",
+      "equivalent": "",
+      "tests": [
+        "tests/test_m571_integrity_sweep.py"
+      ],
+      "status": "KILLED",
+      "exit": 1,
+      "summary": "1 failed, 3 passed in 5.30s"
+    }
+  ],
+  "killed": [
+    "EX-plug-edges-swapped",
+    "EX-flow-weight",
+    "EX-inner-region-dropped",
+    "EX-laminar-check-dropped",
+    "EX-kappa-range-widened",
+    "EX-n-range-widened",
+    "EX-wall-shear-factor",
+    "EX-onset-as-loss",
+    "EX-onset-factor",
+    "EX-unknown-input-accepted",
+    "EX-negative-flow-accepted",
+    "EX-replay-sha-skipped",
+    "EX-not-assessed-saved",
+    "EX-unit-conversion",
+    "HR-m538-adapter-missing",
+    "HR-m538-tolerance-missing",
+    "ESD-m538-prefix",
+    "W13-m538-well-dropped",
+    "HB-erge-jpse-dropped",
+    "HB-erge-claimed-verified",
+    "CP-symlink-followed",
+    "CP-v2-bare-name-skipped",
+    "CP-v2-integrity-skipped",
+    "CP-v2-content-check-skipped",
+    "CR2-hash-for-non-exact",
+    "CR2-passage-id-check-dropped",
+    "CR2-quote-hash-check-dropped",
+    "CR2-content-compare-dropped",
+    "CR2-verified-without-hash",
+    "CR2-unreadable-carried",
+    "DT-v2-save-always-enabled",
+    "EC-continuity-ignored",
+    "EC-decrease-ignored",
+    "EC-24h-limit",
+    "EC-midnight-wrap",
+    "EC-failed-query-assessed",
+    "EC-unclassified-npt-counted",
+    "EC-duplicate-report-missed",
+    "EC-drilled-check-dropped",
+    "EC-survey-period-compared",
+    "EC-empty-is-consistent",
+    "RE-review-not-rendered",
+    "RP-review-not-in-manifest",
+    "DD-tie-hidden",
+    "DD-tie-collapsed",
+    "DD-loo-shift-silent",
+    "DD-leverage-threshold",
+    "DD-surface-silent",
+    "DD-edge-silent",
+    "DD-flat-narrowed",
+    "DD-not-shown",
+    "WP-http-allowed",
+    "WP-url-credentials",
+    "WP-auth-retried",
+    "WP-retry-unbounded",
+    "WP-no-retry",
+    "WP-doctype-allowed",
+    "WP-version-unchecked",
+    "WP-wrong-well-accepted",
+    "WP-stall-loops",
+    "WP-mixed-units",
+    "WP-dup-conflict-kept",
+    "WP-unreviewed-import",
+    "WP-other-well-import",
+    "WP-azimuth-assumed",
+    "WP-rad-unconverted",
+    "IS-isolation-ignored",
+    "IS-well-filter-dropped",
+    "IS-status-assumed",
+    "IS-truncation-hidden",
+    "IS-cancel-ignored",
+    "IS-html-unescaped"
+  ],
+  "survived_non_equivalent": [],
+  "declared_equivalent": [],
+  "invalid": []
+}
