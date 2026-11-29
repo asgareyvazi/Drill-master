@@ -26,6 +26,7 @@ OE = "core/surge_swab_open_end.py"
 EC = "core/hydraulics_hb_eccentric.py"
 
 TWS = ["tests/test_m603_witsml_transport_security.py"]
+TWH = ["tests/test_m655_witsml_hardening.py"]
 TOE = ["tests/test_m617_open_end_surge.py"]
 TEC = ["tests/test_m627_hb_eccentric.py"]
 
@@ -46,6 +47,21 @@ MUTANTS = [
            "    context = ssl._create_unverified_context()\n    context.verify_mode = ssl.CERT_REQUIRED\n"
            "    context.check_hostname = True\n    context = ssl._create_unverified_context()\n", TWS,
            "certificate verification is switched off"),
+    # ------------------------------------------------------------------ M655-M664 WITSML hardening
+    Mutant("WS-prescan-off", WP, "    _prescan(raw, what)\n", "    pass\n", TWH,
+           "the encoding-independent DOCTYPE / ENTITY / depth pass is skipped"),
+    Mutant("WS-depth-unbounded", WP, "        if depth[0] > MAX_XML_DEPTH:\n", "        if False:\n", TWH,
+           "element nesting is not bounded"),
+    Mutant("WS-namespace-skipped", WP, "        if local in DATA_ELEMENTS and namespace != NS:\n",
+           "        if False:\n", TWH, "a data element in a foreign namespace is skipped instead of refused"),
+    Mutant("WS-integrity-off", WP, "            if row[\"md\"] < 0 or not 0.0 <= row[\"inc\"] <= 180.0:\n",
+           "            if False:\n", TWH, "an impossible inclination reaches the preview"),
+    Mutant("WS-replay-allowed", WP,
+           "        if rev.get(\"source_type\") == \"witsml\" and "
+           "str(rev.get(\"source_ref\") or \"\").endswith(marker):\n",
+           "        if False:\n", TWH, "the same payload can be imported again"),
+    Mutant("WS-ssrf-literals", WP, "    if literal is not None and not literal.is_loopback and (\n",
+           "    if False and (\n", TWH, "link-local / unspecified / multicast IP literals are accepted"),
     # ------------------------------------------------------------------ M617-M626 open-ended surge / swab
     Mutant("OE-closed-end-balance", OE, "    displaced = math.pi * (a * a - c * c) * vp\n",
            "    displaced = math.pi * a * a * vp\n", TOE, "the open-ended balance uses the closed-end displacement"),

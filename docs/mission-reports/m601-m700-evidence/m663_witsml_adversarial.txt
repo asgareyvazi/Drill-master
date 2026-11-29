@@ -1,0 +1,20 @@
+M663 adversarial WITSML mock-store comparison (SYNTHETIC loopback store; no real store contacted)
+OLD = core/witsml_pilot.py at 2947164 (before M655); NEW = working tree M655-M664
+Command: PYTHONPATH=. python /home/user/scratch/witsml_adv.py (old module loaded from git show 2947164:core/witsml_pilot.py)
+Date (UTC): 2026-11-29
+
+OLD {'utf16_entity': True, 'page_size': 50} ACCEPTED 25 rows; inc[0..2] [77.0, 0.0, 0.0] max inc 77.0
+NEW {'utf16_entity': True, 'page_size': 50} refused SCHEMA: the SOAP response contains a DOCTYPE / ENTITY declaration (refused)
+OLD {'utf16_entity': True} refused SCHEMA: MD 270 m appears twice with different angles
+NEW {'utf16_entity': True} refused SCHEMA: the SOAP response contains a DOCTYPE / ENTITY declaration (refused)
+OLD {'foreign_station': True} ACCEPTED 22 rows; inc[0..2] [0.0, 0.0, 0.0] max inc 42.0
+NEW {'foreign_station': True} refused SCHEMA: element 'trajectoryStation' in namespace 'urn:syn-foreign', not the 1.4.1.1 data namespace (refused, n
+OLD {'deep_nesting': 5000} ACCEPTED 25 rows; inc[0..2] [0.0, 0.0, 0.0] max inc 42.0
+NEW {'deep_nesting': 5000} refused SCHEMA: XMLout nests elements deeper than 64 levels (refused)
+OLD {'bad_incl': 3} ACCEPTED 25 rows; inc[0..2] [0.0, 0.0, 0.0] max inc 200.0
+NEW {'bad_incl': 3} refused INTEGRITY: station MD 90 m: negative MD or inclination 200 deg outside 0-180 (refused before review)
+OLD {'error_on_page': 2} refused SERVER: WITSML error code -999: SYNTHETIC failure in the middle of a paged read
+NEW {'error_on_page': 2} refused SERVER: WITSML error code -999: SYNTHETIC failure in the middle of a paged read
+
+Replay probe on OLD code (same payload imported 3x into one well): revisions [(3, 'replace'), (2, 'initial'), (1, 'initial')]
+NEW: the 2nd and 3rd imports are refused with REPLAY; nothing written (test_m655 test_a_replayed_import_is_refused...)

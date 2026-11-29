@@ -23,9 +23,19 @@ Import safety:
   MD received (``mdMn``). A page with no deeper station is refused (no progress). The page count is bounded.
 * dedup: a station repeated with the same MD and angles is kept once (counted). The same MD with different values
   is refused.
-* schema: DOCTYPE / ENTITY declarations are refused (no entity expansion); the response size is bounded; the data
-  namespace and ``version="1.4.1.1"`` are required; there must be exactly one trajectory, and each station needs
-  ``md``, ``incl`` and ``azi`` with ``uom``.
+* schema: DOCTYPE / ENTITY declarations are refused (no entity expansion) in any encoding: an expat pass runs
+  before the tree is built (M658: a UTF-16 document slipped past the byte pattern and an internal entity changed a
+  station value); element nesting is bounded (``MAX_XML_DEPTH``); the response size is bounded; the data
+  namespace and ``version="1.4.1.1"`` are required, and a data element (``trajectoryStation``, ``md``, ...) in another
+  or no namespace is refused, never skipped (M658: such a station was silently dropped); there must be exactly one
+  trajectory, and each station needs ``md``, ``incl`` and ``azi`` with ``uom``.
+* integrity (M662): negative MD or inclination outside 0-180 deg is refused before review; an azimuth outside
+  0-360 is a preview warning (normalised by the survey import).
+* SSRF (M659): IP-literal hosts that are link-local (e.g. cloud metadata), unspecified, multicast or reserved are
+  refused. Host names are not resolved here (no DNS-rebinding defence); private addresses stay allowed for
+  on-premises stores.
+* replay (M661): an import whose payload SHA-256 is already a ``witsml`` revision of the well is refused (nothing
+  written); a failed or partial read never reaches the database (the preview is built only after the last page).
 * units: MD in ``m`` or ``ft`` (one unit per trajectory, passed to the survey revision as the declared source
   unit; 1 ft = 0.3048 m exactly, done by ``core.survey_revisions``). Angles in ``dega``, or ``rad`` converted
   exactly. Anything else is refused.
@@ -60,6 +70,7 @@ STORE_NS = "http://www.witsml.org/wsdl/120"
 SOAP_ACTION = "http://www.witsml.org/action/120/Store.WMLS_GetFromStore"
 DATA_VERSION = "1.4.1.1"
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MAX_XML_DEPTH = 64          # M658: element nesting bound (a 1.4.1.1 trajectory response needs about 8)
 MAX_PAGES = 50
 MAX_TIMEOUT_S = 120.0
 COMPLETE, PARTIAL = (1, 1001), (2, 1002)
@@ -70,6 +81,10 @@ DUP_TOL = 1e-9
 
 AUTH, TIMEOUT, TRANSPORT, SERVER, SCHEMA, UNITS, WRONG_WELL, PAGINATION, CONFIG, REVIEW = (
     "AUTH", "TIMEOUT", "TRANSPORT", "SERVER", "SCHEMA", "UNITS", "WRONG_WELL", "PAGINATION", "CONFIG", "REVIEW")
+INTEGRITY, REPLAY = "INTEGRITY", "REPLAY"
+#: M658: 1.4.1.1 element names this client reads; one of them in another (or no) namespace is refused, never skipped
+DATA_ELEMENTS = frozenset({"trajectorys", "trajectory", "trajectoryStation", "md", "incl", "azi", "aziRef",
+                           "nameWell", "nameWellbore", "name", "mdMn", "mdMx"})
 RETRYABLE = (TIMEOUT, TRANSPORT)
 
 
@@ -119,19 +134,29 @@ class PilotPreview:
                 f"trajectory={self.ref.uid}|sha256={self.payload_sha256}")
 
 
+def _ip_literal(host: str):
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None  # silent-ok: a host name, not an IP literal (names are not resolved here; see M659)
+
+
 def _loopback(host: str) -> bool:
     if host == "localhost":
         return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False  # silent-ok: not an IP literal and not "localhost" -> not loopback (https then required)
+    literal = _ip_literal(host)
+    return literal is not None and literal.is_loopback       # a host name that is not "localhost" -> https required
 
 
 def validate_spec(spec: ConnectionSpec) -> None:
     parts = urlsplit(spec.url or "")
     if parts.username is not None or parts.password is not None or "@" in (parts.netloc or ""):
         raise WitsmlError(CONFIG, "credentials in the URL are refused; enter the user name and password separately")
+    literal = _ip_literal(parts.hostname or "")
+    if literal is not None and not literal.is_loopback and (
+            literal.is_link_local or literal.is_unspecified or literal.is_multicast or literal.is_reserved):
+        raise WitsmlError(CONFIG, f"the address {parts.hostname} (link-local, unspecified, multicast or reserved) is "
+                                  "refused as a store URL")
     if parts.scheme == "https" and parts.hostname:
         pass
     elif parts.scheme == "http" and parts.hostname and _loopback(parts.hostname):
@@ -169,12 +194,41 @@ def soap_request(query: str) -> bytes:
             '<CapabilitiesIn></CapabilitiesIn></WMLS_GetFromStore></soap:Body></soap:Envelope>').encode("utf-8")
 
 
+def _prescan(raw: bytes, what: str) -> None:
+    """M658: expat pass before the tree is built: refuses DOCTYPE / ENTITY in ANY encoding and bounds the depth."""
+    from xml.parsers import expat
+
+    parser = expat.ParserCreate()
+    depth = [0]
+
+    def doctype(*_args):
+        raise WitsmlError(SCHEMA, f"{what} contains a DOCTYPE / ENTITY declaration (refused)")
+
+    def start(*_args):
+        depth[0] += 1
+        if depth[0] > MAX_XML_DEPTH:
+            raise WitsmlError(SCHEMA, f"{what} nests elements deeper than {MAX_XML_DEPTH} levels (refused)")
+
+    def end(*_args):
+        depth[0] -= 1
+
+    parser.StartDoctypeDeclHandler = doctype
+    parser.EntityDeclHandler = doctype
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError as exc:
+        raise WitsmlError(SCHEMA, f"{what} is not well-formed XML ({exc})") from exc
+
+
 def _safe_xml(text: Any, what: str) -> ET.Element:
     raw = text.encode("utf-8") if isinstance(text, str) else bytes(text or b"")
     if len(raw) > MAX_RESPONSE_BYTES:
         raise WitsmlError(SCHEMA, f"{what} exceeds {MAX_RESPONSE_BYTES} bytes")
     if re.search(rb"<!\s*(DOCTYPE|ENTITY)", raw, re.IGNORECASE):
         raise WitsmlError(SCHEMA, f"{what} contains a DOCTYPE / ENTITY declaration (refused)")
+    _prescan(raw, what)
     try:
         return ET.fromstring(raw)
     except ET.ParseError as exc:
@@ -215,6 +269,11 @@ def _num(el: Optional[ET.Element], what: str) -> float:
 
 def parse_trajectory(xml_out: str, ref: TrajectoryRef) -> Dict[str, Any]:
     root = _safe_xml(xml_out, "XMLout")
+    for el in root.iter():
+        namespace, _sep, local = el.tag[1:].partition("}") if el.tag.startswith("{") else ("", "", el.tag)
+        if local in DATA_ELEMENTS and namespace != NS:
+            raise WitsmlError(SCHEMA, f"element {local!r} in namespace {namespace or 'none'!r}, not the 1.4.1.1 data "
+                                      "namespace (refused, not skipped)")
     if root.tag != f"{{{NS}}}trajectorys":
         raise WitsmlError(SCHEMA, f"the root element is {root.tag!r}, not the 1.4.1.1 'trajectorys'")
     if root.get("version") != DATA_VERSION:
@@ -356,6 +415,12 @@ def fetch(spec: ConnectionSpec, password: Callable[[], str], ref: TrajectoryRef,
                     raise WitsmlError(UNITS, f"angle unit {st[key + '_uom']!r} is not supported (dega or rad)")
                 angles[key] = st[key] * ANGLE_UNITS[st[key + "_uom"]]
             row = {"md": st["md"], "inc": angles["incl"], "azi": angles["azi"]}
+            if row["md"] < 0 or not 0.0 <= row["inc"] <= 180.0:
+                raise WitsmlError(INTEGRITY, f"station MD {st['md']:g} {md_unit}: negative MD or inclination "
+                                             f"{row['inc']:g} deg outside 0-180 (refused before review)")
+            if not 0.0 <= row["azi"] < 360.0:
+                preview.warnings.append(f"MD {st['md']:g} {md_unit}: azimuth {row['azi']:g} deg is outside 0-360 "
+                                        "and will be normalised by the survey import")
             same = next((k for k in by_md if abs(k - st["md"]) <= DUP_TOL), None)
             if same is not None:
                 old = by_md[same]
@@ -391,6 +456,13 @@ def import_preview(db, preview: PilotPreview, *, well_id: int, reviewed: bool, a
 
     if not reviewed:
         raise WitsmlError(REVIEW, "confirm that the preview was reviewed before importing")
+    if not preview.payload_sha256:
+        raise WitsmlError(REPLAY, "the preview has no payload SHA-256; fetch it again")
+    marker = f"|sha256={preview.payload_sha256}"
+    for rev in sr.list_revisions(db, int(well_id)):
+        if rev.get("source_type") == "witsml" and str(rev.get("source_ref") or "").endswith(marker):
+            raise WitsmlError(REPLAY, f"this WITSML payload is already imported as revision {rev.get('id')}; "
+                                      "nothing was written (a replayed import never creates a second revision)")
     if int(well_id) != int(preview.well_id):
         raise WitsmlError(WRONG_WELL, "this preview was fetched for another well; fetch it again for this well")
     stated = AZI_REF.get(preview.header.get("aziRef", "").strip().lower())

@@ -15,6 +15,14 @@ is checked against the configured user/password. Faults for safety tests:
     azi_ref         the aziRef text (default "grid north")
     version         the data version attribute (default 1.4.1.1)
 
+Adversarial modes (M663):
+
+    utf16_entity    the whole SOAP response in UTF-16 with a DOCTYPE whose internal entity rewrites a station value
+    foreign_station the second station of each page is moved to a foreign namespace
+    deep_nesting    XMLout carries an element nested this many levels deep
+    bad_incl        the station at this index reports an inclination of 200 deg
+    error_on_page   answer WITSML error -999 on this (1-based) page, after earlier pages succeeded
+
 Usage (demo)::
 
     PYTHONPATH=. python tools/witsml/mock_store.py --port 8765      # http://127.0.0.1:8765/store, user syn / syn
@@ -86,6 +94,8 @@ class MockStore:
             return 401, b"unauthorised"
         if n < int(self.faults.get("fail_first", 0)):
             return 503, b"busy"
+        if self.faults.get("error_on_page") and n + 1 >= int(self.faults["error_on_page"]):
+            return 200, wp.mock_soap_response(-999, "", "SYNTHETIC failure in the middle of a paged read")
         if self.faults.get("error_code"):
             return 200, wp.mock_soap_response(int(self.faults["error_code"]), "", "SYNTHETIC store error")
         ref = {k: req[k] for k in ("uid_well", "uid_wellbore", "uid")}
@@ -96,6 +106,11 @@ class MockStore:
         if self.faults.get("stall"):
             remaining = self.stations
         page = [dict(s) for s in remaining[: self.page_size]]
+        if self.faults.get("bad_incl") is not None:
+            bad = self.stations[int(self.faults["bad_incl"])]["md"]
+            for s in page:
+                if s["md"] == bad:
+                    s["incl"] = 200.0
         more = len(remaining) > self.page_size or bool(self.faults.get("stall"))
         if self.faults.get("mixed_units") and md_min is not None:
             for s in page:
@@ -107,6 +122,21 @@ class MockStore:
                                      version=self.faults.get("version", wp.DATA_VERSION))
         if self.faults.get("doctype"):
             xml = '<!DOCTYPE t [<!ENTITY a "aaaaaaaaaa">]>' + xml
+        if self.faults.get("foreign_station"):
+            parts = xml.split("<trajectoryStation", 2)
+            if len(parts) == 3:
+                tail = parts[2].replace("</trajectoryStation>", "</x:trajectoryStation>", 1)
+                xml = (parts[0] + "<trajectoryStation" + parts[1] + '<x:trajectoryStation xmlns:x="urn:syn-foreign"'
+                       + tail)
+        if self.faults.get("deep_nesting"):
+            depth = int(self.faults["deep_nesting"])
+            xml = xml.replace("</trajectory>", "<n>" * depth + "</n>" * depth + "</trajectory>", 1)
+        if self.faults.get("utf16_entity"):
+            soap = wp.mock_soap_response(2 if more else 1, xml).decode("utf-8")
+            soap = soap.replace("&gt;0.0&lt;/incl&gt;", "&gt;&evil;&lt;/incl&gt;", 1)
+            body = soap.split("?>", 1)[1] if soap.startswith("<?xml") else soap
+            doc = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE e [<!ENTITY evil "77.0">]>' + body
+            return 200, doc.encode("utf-16")
         return 200, wp.mock_soap_response(2 if more else 1, xml)
 
     # ---- server ----------------------------------------------------------------------------------------------------
