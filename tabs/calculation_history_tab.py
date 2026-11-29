@@ -121,6 +121,13 @@ class CalculationHistoryTab(QWidget):
         self.clone_compare_btn = QPushButton("Clone vs source…")
         self.clone_compare_btn.setToolTip("Show a cloned case next to the record it was copied from.")
         self.clone_compare_btn.clicked.connect(self._clone_compare_clicked)
+        # M571: re-check every stored record of the selected well (read-only, well-isolated)
+        self.sweep_btn = QPushButton("Re-check all records of this well")
+        self.sweep_btn.setObjectName("historyIntegritySweep")
+        self.sweep_btn.setToolTip("Re-run every record of the selected well with the current methods and list the "
+                                  "verdicts; nothing is stored or changed.")
+        self.sweep_btn.clicked.connect(lambda _checked=False: self.run_integrity_sweep())
+        self.last_sweep: Optional[dict] = None
         self.last_bulk: Optional[dict] = None
         self.clone_dialog = None
         for button in (self.compare_btn, self.recalc_btn, self.save_recalc_btn, self.clone_btn, self.archive_btn,
@@ -136,6 +143,7 @@ class CalculationHistoryTab(QWidget):
         self.open_linked_btn.clicked.connect(self._open_linked_clicked)
         lineage.addWidget(self.lineage_combo, 1)
         lineage.addWidget(self.open_linked_btn)
+        lineage.addWidget(self.sweep_btn)     # M571: on this row so the actions row keeps its M352 width budget
         layout.addLayout(lineage)
         self.status = QLabel("")
         self.status.setWordWrap(True)
@@ -234,6 +242,7 @@ class CalculationHistoryTab(QWidget):
         self.report_btn.setEnabled(len(chosen) in (1, 2))
         self.save_recalc_btn.setEnabled(bool(self.last_outcome and self.last_outcome.get("values")))
         self.export_btn.setEnabled(bool(self.entries))
+        self.sweep_btn.setEnabled(bool(self.well_id and self.db))
         one = chosen[0] if len(chosen) == 1 else None
         refusal = ccc.explain(one) if one is not None else None        # M303: the adapter matrix decides
         self.clone_btn.setEnabled(one is not None and refusal is None)
@@ -287,6 +296,23 @@ class CalculationHistoryTab(QWidget):
                                + ("; ".join(rows) if rows else "no field differs"))
         self._update_actions()
         return outcome
+
+    def run_integrity_sweep(self) -> Optional[dict]:
+        """M571: verdicts for every record of the selected well; the report is shown, nothing is written."""
+        from core import integrity_sweep as isw
+
+        if not (self.well_id and self.db):
+            return None
+        try:
+            report = isw.sweep(self.db, self.well_id)
+        except Exception as exc:  # shown and logged; the history list keeps working
+            logger.error("Integrity sweep failed: %s", exc, exc_info=True)
+            self.status.setText(f"Integrity sweep failed: {exc}")
+            return None
+        self.last_sweep = report
+        self.detail.setHtml(isw.render_html(report, well_label=ch.well_label(self.db, self.well_id)))
+        self.status.setText(isw.summary_line(report))
+        return report
 
     def save_recalculation(self) -> Optional[dict]:
         chosen = self.selected()

@@ -60,7 +60,10 @@ class SurveyRevisionPanel(QWidget):
         self.confirm_btn.clicked.connect(self.confirm_import)
         self.compare_btn = QPushButton("Compare with parent")
         self.compare_btn.clicked.connect(self.compare_selected)
-        for button in (self.freeze_btn, self.import_btn, self.confirm_btn, self.compare_btn):
+        self.witsml_btn = QPushButton("Import from WITSML (read-only pilot)…")       # M569
+        self.witsml_btn.setObjectName("surveyWitsmlImport")
+        self.witsml_btn.clicked.connect(self.open_witsml_import)
+        for button in (self.freeze_btn, self.import_btn, self.confirm_btn, self.compare_btn, self.witsml_btn):
             buttons.addWidget(button)
         buttons.addStretch(1)
         layout.addLayout(buttons)
@@ -159,6 +162,7 @@ class SurveyRevisionPanel(QWidget):
         ready = self._available() and bool(self.well_id)
         self.freeze_btn.setEnabled(ready)
         self.import_btn.setEnabled(ready)
+        self.witsml_btn.setEnabled(ready)
         self.confirm_btn.setEnabled(ready and self.pending is not None)
         selected = self.selected()
         self.compare_btn.setEnabled(bool(selected and selected.get("parent_id")))
@@ -186,6 +190,22 @@ class SurveyRevisionPanel(QWidget):
         return rev
 
     # ---- actions -----------------------------------------------------------------------------
+    def witsml_dialog(self, transport_factory=None):
+        """M569: the read-only WITSML pilot for the selected well (bound to it; refresh after an import)."""
+        from dialogs.witsml_import_dialog import WitsmlImportDialog
+
+        dialog = WitsmlImportDialog(self.db_manager, self.well_id, wellbore_id=self._wellbore(),
+                                    user_id=self._user_id(), transport_factory=transport_factory, parent=self)
+        dialog.finished.connect(lambda _code: self.refresh())
+        return dialog
+
+    def open_witsml_import(self):
+        if not (self._available() and self.well_id):
+            return None
+        dialog = self.witsml_dialog()
+        dialog.open()
+        return dialog
+
     def freeze_current(self) -> Optional[dict]:
         try:
             rev = sr.snapshot_survey_points(self.db_manager, self.well_id, depth_datum=self.datum_edit.text(),

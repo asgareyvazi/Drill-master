@@ -33,6 +33,8 @@ RE = "core/report_engine.py"
 RP = "core/report_provenance.py"
 DD = "core/drilloff_diagnostics.py"
 DRB = "core/drilloff_robust.py"
+WP = "core/witsml_pilot.py"
+IS = "core/integrity_sweep.py"
 
 TX = ["tests/test_m538_hb_annulus_exact.py"]
 TE = ["tests/test_m541_erge_record.py"]
@@ -40,6 +42,8 @@ TI = ["tests/test_m488_integration_consistency.py"]
 TU = ["tests/test_m546_citation_record_v2.py"]
 TC5 = ["tests/test_m551_eowr_consistency.py"]
 TG = ["tests/test_m556_drilloff_diagnostics.py"]
+TW = ["tests/test_m566_witsml_pilot.py"]
+TI = ["tests/test_m571_integrity_sweep.py"]
 
 MUTANTS = [
     # ------------------------------------------------------------------ M536-M540 exact HB concentric annulus
@@ -166,6 +170,53 @@ MUTANTS = [
            "the weakly identified breakpoint interval is not reported"),
     Mutant("DD-not-shown", DRB, "    lines.extend(drilloff_diagnostics.summary_lines(result))\n", "", TG,
            "the W13 summary omits the diagnostics"),
+    # ------------------------------------------------------------------ M566-M570 WITSML read-only pilot
+    Mutant("WP-http-allowed", WP, "    elif parts.scheme == \"http\" and parts.hostname and _loopback(parts.hostname):\n",
+           "    elif parts.scheme == \"http\" and parts.hostname:\n", TW, "plain http to a remote store is accepted"),
+    Mutant("WP-url-credentials", WP, "    if parts.username is not None or parts.password is not None or \"@\" in",
+           "    if False and \"@\" in", TW, "credentials embedded in the URL are accepted"),
+    Mutant("WP-auth-retried", WP, "                raise WitsmlError(AUTH, f\"the store refused the credentials (HTTP {exc.code})\") from None",
+           "                raise WitsmlError(TRANSPORT, f\"HTTP {exc.code}\", retryable=True) from None", TW,
+           "a refused password is retried as a transient error"),
+    Mutant("WP-retry-unbounded", WP, " or attempt >= int(spec.max_retries):\n", " or attempt >= 99:\n", TW,
+           "retries ignore the declared bound"),
+    Mutant("WP-no-retry", WP, "            if not (exc.retryable and exc.category in RETRYABLE)",
+           "            if True or not (exc.retryable and exc.category in RETRYABLE)", TW,
+           "a transient 503 is not retried"),
+    Mutant("WP-doctype-allowed", WP, "    if re.search(rb\"<!\\s*(DOCTYPE|ENTITY)\", raw, re.IGNORECASE):\n",
+           "    if False:\n", TW, "a DOCTYPE / ENTITY declaration is parsed"),
+    Mutant("WP-version-unchecked", WP, "    if root.get(\"version\") != DATA_VERSION:\n", "    if False:\n", TW,
+           "another data schema version is accepted"),
+    Mutant("WP-wrong-well-accepted", WP, "    if got != (ref.uid_well, ref.uid_wellbore, ref.uid):\n", "    if False:\n",
+           TW, "a trajectory of another well is accepted"),
+    Mutant("WP-stall-loops", WP, "        if deepest is None or (deepest_before is not None and deepest <= deepest_before):\n",
+           "        if deepest is None:\n", TW, "a store that never advances is paged until the bound"),
+    Mutant("WP-mixed-units", WP, "            if md_unit and st[\"md_uom\"] != md_unit:\n", "            if False:\n", TW,
+           "m and ft stations are mixed in one trajectory"),
+    Mutant("WP-dup-conflict-kept", WP, "                raise WitsmlError(SCHEMA, f\"MD {st['md']:g} {md_unit} appears twice",
+           "                continue\n                raise WitsmlError(SCHEMA, f\"MD {st['md']:g} {md_unit} appears twice",
+           TW, "conflicting stations at one MD are silently resolved"),
+    Mutant("WP-unreviewed-import", WP, "    if not reviewed:\n        raise WitsmlError(REVIEW",
+           "    if False:\n        raise WitsmlError(REVIEW", TW, "an unreviewed preview is imported"),
+    Mutant("WP-other-well-import", WP, "    if int(well_id) != int(preview.well_id):\n", "    if False:\n", TW,
+           "a preview fetched for one well is imported into another"),
+    Mutant("WP-azimuth-assumed", WP, "    if azimuth_reference != stated:\n", "    if False:\n", TW,
+           "a declared azimuth reference that contradicts the store is accepted"),
+    Mutant("WP-rad-unconverted", WP, "ANGLE_UNITS = {\"dega\": 1.0, \"rad\": 180.0 / math.pi}\n",
+           "ANGLE_UNITS = {\"dega\": 1.0, \"rad\": 1.0}\n", TW, "radians are read as degrees"),
+    # ------------------------------------------------------------------ M571-M575 integrity sweep
+    Mutant("IS-isolation-ignored", IS, "        if entry.well_id != int(well_id):\n", "        if False:\n", TI,
+           "a record of another well is re-checked and counted for this well"),
+    Mutant("IS-well-filter-dropped", IS, "    entries = ch.load_history(db, well_id=int(well_id), sources=sources,",
+           "    entries = ch.load_history(db, sources=sources,", TI, "the sweep loads every well's records"),
+    Mutant("IS-status-assumed", IS, "            rows.append({**base, \"status\": str(outcome.get(\"status\") or \"UNREADABLE\"),",
+           "            rows.append({**base, \"status\": \"MATCH\",", TI, "every record is reported MATCH"),
+    Mutant("IS-truncation-hidden", IS, "            \"truncated\": total > len(entries),", "            \"truncated\": False,",
+           TI, "a capped sweep is reported as complete"),
+    Mutant("IS-cancel-ignored", IS, "        if progress is not None and progress(i, len(entries)) is False:\n",
+           "        if False:\n", TI, "a cancel request is ignored"),
+    Mutant("IS-html-unescaped", IS, "    esc = html.escape\n", "    esc = str\n", TI,
+           "stored text is rendered as HTML in the sweep report"),
 ]
 
 
