@@ -31,7 +31,7 @@
 | R1 | PySide6 pin | **BLOCKED BY OWNER DECISION**, 6.8.1.1 | owner approval, then the M378 checklist |
 | R2 | D88 source legs against the 60 min limit | **Active risk; BLOCKED BY OWNER DECISION.** M600 legs took 45.5–54.5 min. At `3026cc7`, 3.12-coverage TIMED OUT (60 min) and 3.13 took 59m19s | owner picks a matrix split, a limit change or a test-only timeout injection |
 | R3 | `BL-M408` | OPEN; 0 recurrences (M561 ledger plus the M689 ledger) | owner sets N |
-| R4 | Mutation catalogue | `mutation_m601_m700.py`: 65 mutants, all KILLED. `test_m473` pins the anchors of seven tools | a mutant for every new invariant |
+| R4 | Mutation catalogue | `mutation_m601_m700.py`: 67 mutants, all KILLED (2 re-cover M102 invariants whose m101_m120 anchors went INVALID in M263; finding M-2). `test_m473` pins the anchors of seven tools | a mutant for every new invariant |
 | R5 | UI accessibility U-1 | W13 stylesheets use px font sizes and ignore the app font scale (M686) | move the W13 stylesheet font sizes to pt / relative units, then re-run the M686 audit and the M352 guard |
 | R6 | Calc History width at 1.8× (O-8) | 2076 px; the budget is not raised | split the action rows; the budget may only go down |
 

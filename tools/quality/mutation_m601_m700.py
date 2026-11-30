@@ -39,6 +39,9 @@ KEQ = "core/knowledge_evidence_quality.py"
 RPV = "core/report_provenance.py"
 CHT = "tabs/calculation_history_tab.py"
 T675 = ["tests/test_m675_eowr_sweep_citation_provenance.py"]
+BTB = "core/base_tab.py"
+MWN = "main_window.py"
+T102 = ["tests/test_m102_selection_context.py", "tests/test_m102_context_probes.py"]
 
 MUTANTS = [
     # ------------------------------------------------------------------ M603 / M656-M657 WITSML transport
@@ -219,6 +222,15 @@ MUTANTS = [
     Mutant("EC-replay-unchecked", EC,
            "    if inputs_sha256(freeze(values)) != (inputs.get(\"inputs_sha256\") or {}).get(\"value\"):\n",
            "    if False:\n", TEC, "the replay skips the SHA-256 check"),
+    # ------------------------------------------------------------------ M688 finding M-2: re-cover two M102
+    # invariants whose m101_m120 anchors (BT-context-hook-not-connected, MW-status-path-not-connected) became
+    # INVALID when M263-M265 moved the connections to ``routes.connect``. The old anchors are left untouched.
+    Mutant("CT-tab-context-not-routed", BTB,
+           "        routes.connect(self.sel_manager.context_changed, self._on_context_changed_internal)\n",
+           "        pass\n", T102, "tabs never receive the full context"),
+    Mutant("CT-status-path-not-routed", MWN,
+           "        routes.connect(self.sel_manager.context_changed, self._show_context_path)\n",
+           "        pass\n", T102, "the status bar never shows the context path"),
 ]
 
 

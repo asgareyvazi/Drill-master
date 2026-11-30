@@ -46,21 +46,35 @@ The result "ACCEPTED FOR STATED SYNTHETIC SCOPE" is **not** claimed.
 - **Scope of the evidence:** synthetic data, offscreen Qt on Linux and GitHub-hosted runners. This is not Windows
   desktop acceptance, real-DDR acceptance or field acceptance (P17 NOT RUN). The WITSML pilot never contacted a real
   store.
-- **No sandbox reset** happened during M601–M700, and no destructive git command was used.
+- **Sandbox resets (2026-11-30).** Two resets happened after `cf91c13` was pushed. Each reset local `HEAD` to the
+  base `4336ea3` and wiped the venv, the Qt stub libraries and every file outside the repository. Recovery:
+  1. Stop work; tar the working tree and copy `.git` outside the repository.
+  2. Fetch. Remote `cf91c13` and protected `e3fa42a` are unchanged.
+  3. Compare the working tree against `cf91c13` through a temporary index. Result: byte-identical, except the four
+     uncommitted M-2 files; no extra files.
+  4. **With the owner's explicit approval** (this is mechanically a mixed reset, which the standing rule otherwise
+     forbids), move the branch ref with a guarded `update-ref` from `4336ea3` to the already-pushed `cf91c13`, then
+     rebuild the index from that commit. No working-tree file changed (md5 checked), and no commit was re-created.
+  5. Rebuild the venv from `requirements-lock.txt`; rebuild the no-op Qt stub libraries (sandbox only, never
+     shipped).
+  6. Re-run the checks: M352 guard 1275 / 1333 / 2076; privacy 0; registry and inventories current; exception scan
+     unchanged; 90 gate tests passed; `mutation_m601_m700` 67/67 with the same verdicts.
+- No other destructive git command was used.
 
 ## 1. SHAs, CI, suite, mutation, benchmarks
 
 | Item | Value |
 |---|---|
-| Commits | `7cf0fd5` (M601–M608) → `7f6e321` (M609–M616) → `8b7ead2` (M617–M626) → `95e167d` (date correction) → `9b3597b` (M627–M636) → `bf2665b` (M637–M646) → `2947164` (M647–M654) → `3a451c8` (M655–M664) → `3ab60a4` (M665–M674) → `e8586b5` (M675–M684) → `1a9a7fc` (M685–M694) → `3026cc7` (M688 mutant regression) → this report |
+| Commits | `7cf0fd5` (M601–M608) → `7f6e321` (M609–M616) → `8b7ead2` (M617–M626) → `95e167d` (date correction) → `9b3597b` (M627–M636) → `bf2665b` (M637–M646) → `2947164` (M647–M654) → `3a451c8` (M655–M664) → `3ab60a4` (M665–M674) → `e8586b5` (M675–M684) → `1a9a7fc` (M685–M694) → `3026cc7` (M688 mutant regression) → `cf91c13` (this report) → the M-2 commit |
 | CI with a full result | `8b7ead2` Windows `46240926758` **SUCCESS** (34.4 min). `3a451c8` Windows `46247199840` **SUCCESS** (37.0 min). **`3026cc7`** (same code as this report's tip; only documentation differs): Windows `46254620870` **SUCCESS** (30m44s). Source `46254620840`: 3.11 **SUCCESS** (52m35s), 3.13 **SUCCESS** (59m19s), 3.12-coverage **TIMEOUT** ("The job has exceeded the maximum execution time of 1h0m0s", 60m16s; D88). TIMEOUT ≠ SUCCESS. |
 | CI cancelled by a later push | `3a451c8` Source `46247199816`; `2947164` both; `3ab60a4` `46250345728` / `46250345745`; `e8586b5` `46252286646` / `46252286642`; `1a9a7fc` `46254017551` / `46254017566`. A cancelled run is **NOT RUN**, not a pass. |
-| CI on the pushed tip (this report) | Not knowable inside this file; reported in the hand-over message. |
+| CI `cf91c13` (the report commit) | Windows `46259917799` **SUCCESS** (33m53s). Source `46259917752`: 3.11 **SUCCESS** (58m56s), 3.13 **SUCCESS** (56m08s), 3.12-coverage **TIMEOUT** on attempt 1 (60m16s) and on attempt 2 (re-run of the failed job only, 60m17s): "The job has exceeded the maximum execution time of 1h0m0s" (D88). |
+| CI on the final tip (the M-2 commit) | Not knowable inside this file; reported in the hand-over message. |
 | Full local suite at `e8586b5` | **6585 collected, 6581 passed, 0 failed, 0 error, 4 skipped, 0 xfail. 8/8 shards OK; 2495 s** (clean clone of `e8586b5`; `m688_full_suite_e8586b5.txt`). The 4 skips stay **NOT RUN**: they need real DDR files, real MinerU or a real Windows bundle. |
 | Tests added after `e8586b5` | `test_m685`, `test_m686`, `test_m687`, `test_m692` and `test_m694` (11 tests) plus the gate tests (`test_m112`, `m113`, `m119`, `m192`, `m473`, `m75`, `m571`): all passed on the `1a9a7fc` tree. The final-tip CI runs them all. |
-| Mutation M601–M700 | **65 mutants, 65 KILLED, 0 invalid, complete=True** (`m688_mutation_m601_m700.txt`). Families: WS 10, OE 14, EC 15, W14 11, E1 2, E2 2, C1 1, KA 3, PV 2, SW 5. |
+| Mutation M601–M700 | **67 mutants, 67 KILLED, 0 invalid, complete=True** (`m688_mutation_m601_m700.txt`). Families: WS 10, OE 14, EC 15, W14 11, E1 2, E2 2, C1 1, KA 3, PV 2, SW 5, CT 2 (finding M-2). The 65-mutant run before M-2 was also 65/65. |
 | Mutation M521–M600 (re-run) | First re-run: 72 mutants, **71 KILLED, 1 SURVIVED** (`WP-doctype-allowed`). Regression test added (§2, finding M-1). Re-run: **72/72 KILLED, complete=True** (`m688_mutation_m521_m600.txt`). |
-| Older mutation tools re-run (they target modules changed since M600) | m461_m520 55/55; m401_m460 30/30; m321_m360 119 killed + 2 declared equivalent (declarations from M461), complete; m261_m290 89/89; m201_m230 55/55; m171_m200 103/103. All complete=True, 0 survivors. The remaining older tools (m141_m170, m121_m140, m101_m120, m83_m96, m70_m76, m61_m67, m47, m49–m52) were still running when this file was committed; their results are in the hand-over message. |
+| Older mutation tools re-run (17 tools that target modules changed since M600; logs outside the repository, summary here) | m461_m520 55/55; m401_m460 30/30; m321_m360 119 + 2 declared equivalent (declarations from M461); m261_m290 89/89; m201_m230 55/55; m171_m200 103/103; m141_m170 28/28; m121_m140 329 + 1 declared equivalent (from M136); **m101_m120 182 KILLED + 2 INVALID** (finding M-2); m83_m96 20/20; m70_m76 18/18; m61_m67 19/19; m47 26/26; m49 38/38; **m50 52 KILLED + 3 SURVIVED**, the known M52 survivors (`R-file-name-context-dropped`, `R-absent-ignores-context`, `A-sentence-inherits-any-size`), recorded as such in the M201–M230 report (M210) and killed by `m52`; m51 29/29; m52 70/70. Every run complete=True. |
 | Mutation anchors | `test_m473_mutation_anchor_integrity` pins seven tools, including `mutation_m601_m700`. |
 | Benchmarks | M617 open end 10/10 (`m622_benchmark_m617.txt`); M627 eccentric 11/11 (`m632_benchmark_m627.txt`); Erge transcription audit (`m649_erge_correlation_audit.txt`); WITSML adversarial set (`m663_witsml_adversarial.txt`); cross-engine R-1 to R-5 all PASS (`m692_cross_engine_consistency.json`). |
 | Inventories and privacy | `engine_inventory`, `constant_inventory` and `dependency_audit`: `--check` clean. Catalogue **70 method entries, 0 approved**. Privacy check: 2052 files, 0 findings. Exception scan unchanged (core silent-unexplained 81). M352 guard: 1275 / 1333 / 2076 (no budget raised). |
@@ -99,6 +113,7 @@ The result "ACCEPTED FOR STATED SYNTHETIC SCOPE" is **not** claimed.
 | F-5 | M609 | He 2016 status stays SCREENING |
 | E-1, E-2 | M551 | EOWR rules (`e8586b5`) |
 | C-1 | M546 | citation v2 (`e8586b5`) |
+| M-2 | M102 / M263 | `m101_m120` anchors `BT-context-hook-not-connected` and `MW-status-path-not-connected` have been INVALID since M263–M265 (`7fe52ff`) moved the connections to `routes.connect`. Nothing had mutated those lines since. The old anchors are left unchanged; two new mutants `CT-*` in `mutation_m601_m700` on the current lines, using the same M102 tests, are KILLED |
 | M-1 | M655 (M658) | the expat pre-scan made the M521–M600 byte-level DOCTYPE gate untested (mutant survived); regression test `test_m688_byte_gate_refuses_doctype_before_any_parser_runs` (`3026cc7`) |
 | date | M609 register | reading dates corrected (`95e167d`) |
 

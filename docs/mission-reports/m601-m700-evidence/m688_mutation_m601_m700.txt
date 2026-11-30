@@ -1,4 +1,4 @@
-baseline exit=0 159 passed in 51.59s
+baseline exit=0 177 passed, 14 warnings in 115.20s (0:01:55)
 WS-redirect-followed     KILLED    a 301/302/303 is followed and the Basic credentials are sent to the redirect target
 WS-redirect-retried      KILLED    a refused redirect is retried
 WS-default-opener        KILLED    the default urllib opener (redirect follower) is used again
@@ -64,5 +64,7 @@ EC-concentric-accepted   KILLED    E = 0 is not sent to the exact concentric met
 EC-nonconvergence-silent KILLED    an unconverged iteration is returned as a result
 EC-loss-per-length       KILLED    the loss is not multiplied by the declared length
 EC-replay-unchecked      KILLED    the replay skips the SHA-256 check
+CT-tab-context-not-routed KILLED    tabs never receive the full context
+CT-status-path-not-routed KILLED    the status bar never shows the context path
 
-mutants=65 killed=65 survived_non_equivalent=0 declared_equivalent=0 invalid=0 complete=True seconds=332
+mutants=67 killed=67 survived_non_equivalent=0 declared_equivalent=0 invalid=0 complete=True seconds=478
