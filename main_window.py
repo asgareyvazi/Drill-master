@@ -1216,6 +1216,11 @@ class MainWindow(QMainWindow):
         # and is reset when the selection is cleared (e.g. the current report
         # or well was deleted), so it never shows a stale well.
         routes.connect(self.sel_manager.well_changed, self._show_selected_well)
+        # Phase 1 defect: current_well (used by the ribbon actions Data Quality, Import Review, Well Plan) followed
+        # only imports and session restore; after a tree / dashboard / picker selection those actions said "Select
+        # a well first" while the context bar named the well. It now follows every selection path.
+        routes.connect(self.sel_manager.well_changed, self._follow_selected_well)
+        routes.connect(self.sel_manager.selection_cleared, self.clear_current_well)
         routes.connect(self.sel_manager.selection_cleared, self._show_no_selected_well)
         routes.connect(self.sel_manager.context_changed, self._show_context_path)
         routes.connect(self.sel_manager.selection_cleared, self._refresh_context_bar)
@@ -2115,6 +2120,16 @@ class MainWindow(QMainWindow):
         self._data_quality_dialog = dialog
         dialog.show()
         return dialog
+
+    def open_workspace_target(self, target: str) -> bool:
+        """Phase 2: Well Info > Well workspace "Open": show the tab that owns the area (or the DQ workspace)."""
+        if target == "data_quality":
+            return self.open_data_quality() is not None
+        tab = getattr(self, target, None)
+        if tab is None or self.tab_widget.indexOf(tab) < 0:
+            return False
+        self.tab_widget.setCurrentWidget(tab)
+        return True
 
     def open_data_quality_target(self, target):
         """Resolve a data-quality navigation target to the screen that owns the record."""
@@ -3053,6 +3068,17 @@ class MainWindow(QMainWindow):
         """The Export tab follows the selected well (connected in ``create_tabs``)."""
         if hasattr(self, 'export_widget'):
             self.export_widget.set_current_well(well_id, well_data)
+
+    def _follow_selected_well(self, well_id, well_data):
+        """Keep ``current_well`` equal to the shared selection (no tab refresh, no selection change)."""
+        if not well_id:
+            self.current_well = None
+            return
+        if isinstance(well_data, dict) and well_data.get("id") == well_id:
+            self.current_well = well_data
+        else:
+            record = self.db_manager.get_well_by_id(well_id) if self.db_manager is not None else None
+            self.current_well = record or {"id": well_id, "name": (well_data or {}).get("name") or str(well_id)}
 
     def _show_selected_well(self, well_id, well_data):
         """Update only the status-bar well label (no selection state changes)."""

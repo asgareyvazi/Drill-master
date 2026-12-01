@@ -110,7 +110,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 25,
+    "evidence_tests": 26,
     "licence": "own code (product licence)",
     "method_id": "architecture.casing_inputs",
     "status": "IMPLEMENTED",
@@ -139,7 +139,8 @@
      "test_m89_architecture_casing_cement.py",
      "test_m94_e2e_journeys.py",
      "test_m96_persistence_audit.py",
-     "test_source_freshness_p2.py"
+     "test_source_freshness_p2.py",
+     "test_well_workspace_p2.py"
     ]
    },
    {
@@ -249,7 +250,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 25,
+    "evidence_tests": 26,
     "licence": "own code (product licence)",
     "method_id": "architecture.cement_annulus",
     "status": "IMPLEMENTED",
@@ -278,7 +279,8 @@
      "test_m89_architecture_casing_cement.py",
      "test_m94_e2e_journeys.py",
      "test_m96_persistence_audit.py",
-     "test_source_freshness_p2.py"
+     "test_source_freshness_p2.py",
+     "test_well_workspace_p2.py"
     ]
    },
    {
@@ -805,7 +807,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 37,
+    "evidence_tests": 38,
     "licence": "own code (product licence)",
     "method_id": "survey.azimuth_transform",
     "status": "IMPLEMENTED",
@@ -846,12 +848,13 @@
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
      "test_m96_persistence_audit.py",
-     "test_source_freshness_p2.py"
+     "test_source_freshness_p2.py",
+     "test_well_workspace_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 37,
+    "evidence_tests": 38,
     "licence": "own code (product licence)",
     "method_id": "survey.datum_transform",
     "status": "IMPLEMENTED",
@@ -892,12 +895,13 @@
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
      "test_m96_persistence_audit.py",
-     "test_source_freshness_p2.py"
+     "test_source_freshness_p2.py",
+     "test_well_workspace_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 37,
+    "evidence_tests": 38,
     "licence": "own code (product licence)",
     "method_id": "survey.revision",
     "status": "IMPLEMENTED",
@@ -938,7 +942,8 @@
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
      "test_m96_persistence_audit.py",
-     "test_source_freshness_p2.py"
+     "test_source_freshness_p2.py",
+     "test_well_workspace_p2.py"
     ]
    },
    {
@@ -2397,7 +2402,7 @@
     23,
     24,
     25,
-    2839
+    2854
    ],
    "module": "PySide6"
   },
@@ -2849,6 +2854,15 @@
    "lines": [
     18,
     19
+   ],
+   "module": "PySide6"
+  },
+  {
+   "file": "tabs/well_workspace_panel.py",
+   "guarded": false,
+   "lines": [
+    12,
+    13
    ],
    "module": "PySide6"
   },

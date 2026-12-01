@@ -64,6 +64,12 @@ class WellInfoTab(DrillTabBase):
         container = QWidget()
         layout = QVBoxLayout(container)
 
+        # Phase 2: read-only overview of everything the selected well holds, with status and navigation.
+        from tabs.well_workspace_panel import WellWorkspacePanel
+        navigate = getattr(self.main_window, "open_workspace_target", None)
+        self.workspace_panel = WellWorkspacePanel(self.db, navigate, container)
+        layout.addWidget(self.workspace_panel)
+
         # Well Type
         well_type_group = QGroupBox("Well Type")
         type_layout = QHBoxLayout()
@@ -643,6 +649,7 @@ class WellInfoTab(DrillTabBase):
             fields.extend([(key, self.estimated_depth) for key in ("target_depth", "estimated_final_depth")])
             reset_form_edit_tracking(self, fields)
             self.related_documents.set_well(well_id)
+            self.workspace_panel.set_well(well_id)
             logger.info(f"Well data loaded successfully for well ID: {well_id}")
             
         except Exception as e:
@@ -909,6 +916,7 @@ class WellInfoTab(DrillTabBase):
     def clear_form_fields(self):
         self.is_loading = True
         self.related_documents.set_well(None)
+        self.workspace_panel.set_well(None)
         self.well_type_onshore.setChecked(True)
         self.well_name.clear()
         self.well_code.clear()
