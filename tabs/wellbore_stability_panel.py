@@ -12,8 +12,8 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
-    QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QApplication, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton,
+    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core import wellbore_stability as ws
@@ -65,8 +65,14 @@ class WellboreStabilityPanel(QWidget):
         self.method_label.setWordWrap(True)
         self.method_label.setObjectName("wsMethodLabel")
         root.addWidget(self.method_label)
-        body = QHBoxLayout()
-        root.addLayout(body, 1)
+        self.mode_tabs = QTabWidget()
+        self.mode_tabs.setObjectName("wsModes")
+        root.addWidget(self.mode_tabs, 1)
+        single = QWidget()
+        body = QHBoxLayout(single)
+        self.mode_tabs.addTab(single, "Single depth")
+        self.profile = WellboreStabilityProfileView(self)
+        self.mode_tabs.addTab(self.profile, "Depth profile")
 
         left = QVBoxLayout()
         body.addLayout(left, 0)
@@ -145,6 +151,7 @@ class WellboreStabilityPanel(QWidget):
         """A different well invalidates the shown result (it was evaluated for the previous well)."""
         changed = well_id != self.current_well_id
         self.current_well_id, self.current_well_name = well_id, name or ""
+        self.profile.well_changed(changed)
         if changed and self.result is not None:
             self.result = None
             self.saved_case = None
@@ -297,5 +304,226 @@ class WellboreStabilityPanel(QWidget):
         ax2.legend(fontsize=7)
         if not math.isfinite(top):
             return
+        fig.tight_layout()
+        self.canvas.draw()
+
+
+PROFILE_FIELDS = ws.INPUT_FIELDS + ws.OPTIONAL_FIELDS
+PROFILE_HEADERS = ["TVD (m)", "Sv (MPa)", "SHmax (MPa)", "Shmin (MPa)", "Pp (MPa)", "UCS (MPa)", "φ (deg)",
+                   "T0 (MPa)", "ν (-)", "Planned MW (SG, optional)"]
+
+
+def parse_pasted_rows(text: str):
+    """Rows of a pasted block (tab, semicolon or comma separated; decimal comma accepted only with tab / semicolon
+    separators). A first line without any number is a header and skipped. Cells stay text: '' is missing."""
+    rows = []
+    for number, line in enumerate((text or "").splitlines()):
+        if not line.strip():
+            continue
+        sep = "\t" if "\t" in line else ";" if ";" in line else ","
+        cells = [c.strip() for c in line.split(sep)]
+        if sep != ",":
+            cells = [c.replace(",", ".") for c in cells]
+        if number == 0 and not any(_is_number(c) for c in cells):
+            continue
+        rows.append(cells[:len(PROFILE_FIELDS)] + [""] * (len(PROFILE_FIELDS) - len(cells)))
+    return rows
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:      # silent-ok: "not a number" is the answer (header-line detection), not an error
+        return False
+    return True
+
+
+class WellboreStabilityProfileView(QWidget):
+    """Depth profile: one row per depth; the engine evaluates each row (nothing interpolated or filled in)."""
+
+    def __init__(self, panel: "WellboreStabilityPanel"):
+        super().__init__(panel)
+        self.panel = panel
+        self.setObjectName("wsProfile")
+        self.result = None
+        self.saved_case: Optional[Dict[str, Any]] = None
+        root = QVBoxLayout(self)
+        self.table = QTableWidget(0, len(PROFILE_FIELDS))
+        self.table.setObjectName("wsProfileRows")
+        self.table.setHorizontalHeaderLabels(PROFILE_HEADERS)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        root.addWidget(self.table, 1)
+        buttons = QHBoxLayout()
+        self.add_btn = QPushButton("Add depth")
+        self.add_btn.clicked.connect(self._add_clicked)
+        self.remove_btn = QPushButton("Remove depth")
+        self.remove_btn.clicked.connect(self._remove_clicked)
+        self.paste_btn = QPushButton("Paste rows")
+        self.paste_btn.setToolTip("Paste rows copied from a spreadsheet, in the column order shown.")
+        self.paste_btn.clicked.connect(self._paste_clicked)
+        self.evaluate_btn = QPushButton("Evaluate profile")
+        self.evaluate_btn.setObjectName("wsProfileEvaluate")
+        self.evaluate_btn.clicked.connect(self.evaluate)
+        self.save_btn = QPushButton("Save profile to well…")
+        self.save_btn.setObjectName("wsProfileSave")
+        self.save_btn.clicked.connect(self._save_clicked)
+        for b in (self.add_btn, self.remove_btn, self.paste_btn, self.evaluate_btn, self.save_btn):
+            buttons.addWidget(b)
+        buttons.addStretch(1)
+        root.addLayout(buttons)
+        self.status = QLabel("Add depths (or paste rows) and press Evaluate profile.")
+        self.status.setObjectName("wsProfileStatus")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        self.figure = self.canvas = None
+        try:
+            from matplotlib.figure import Figure
+
+            from core.matplotlib_widgets import select_figure_canvas
+
+            canvas_cls, _interactive = select_figure_canvas()
+            if canvas_cls is not None:
+                self.figure = Figure(figsize=(5.0, 4.0), dpi=90)
+                self.canvas = canvas_cls(self.figure)
+                self.canvas.setMinimumHeight(240)
+                root.addWidget(self.canvas, 1)
+        except ImportError:                    # silent-ok: the chart is optional; the status lists every depth
+            self.figure = None
+        self._update_buttons()
+
+    # ------------------------------------------------------------------------------------------- rows
+    def set_rows(self, rows) -> None:
+        self.table.setRowCount(0)
+        for cells in rows:
+            self._append(cells)
+        self._invalidate()
+
+    def _append(self, cells) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        for col in range(len(PROFILE_FIELDS)):
+            value = cells[col] if col < len(cells) else ""
+            self.table.setItem(row, col, QTableWidgetItem("" if value is None else str(value)))
+
+    def rows(self):
+        out = []
+        for row in range(self.table.rowCount()):
+            cells = {}
+            for col, (key, _label, _unit) in enumerate(PROFILE_FIELDS):
+                item = self.table.item(row, col)
+                cells[key] = (item.text() if item else "").strip().replace(",", ".")
+            out.append(cells)
+        return out
+
+    def _add_clicked(self, _checked: bool = False) -> None:
+        self._append([])
+        self._invalidate()
+
+    def _remove_clicked(self, _checked: bool = False) -> None:
+        for row in sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True):
+            self.table.removeRow(row)
+        self._invalidate()
+
+    def _paste_clicked(self, _checked: bool = False) -> None:
+        self.paste_text(QApplication.clipboard().text())
+
+    def paste_text(self, text: str) -> int:
+        rows = parse_pasted_rows(text)
+        for cells in rows:
+            self._append(cells)
+        self._invalidate()
+        self.status.setText(f"{len(rows)} row(s) pasted." if rows else "The clipboard holds no rows.")
+        return len(rows)
+
+    # ------------------------------------------------------------------------------------------- evaluate / save
+    def well_changed(self, changed: bool) -> None:
+        if changed and self.result is not None:
+            self._invalidate()
+            self.status.setText("The selected well changed: evaluate the profile again before saving it.")
+        self._update_buttons()
+
+    def _invalidate(self) -> None:
+        self.result = None
+        self.saved_case = None
+        if self.figure is not None:
+            self.figure.clear()
+            self.canvas.draw()
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        has_rows = self.table.rowCount() > 0
+        self.evaluate_btn.setEnabled(has_rows)
+        self.remove_btn.setEnabled(has_rows)
+        self.save_btn.setEnabled(bool(self.result is not None and self.result.success and self.panel.current_well_id
+                                      and self.panel.db is not None))
+
+    def evaluate(self, _checked: bool = False):
+        self.saved_case = None
+        self.result = ws.evaluate_profile(self.rows())
+        r = self.result
+        if not r.success:
+            detail = r.error.split(":", 1)[1].strip()
+            extra = "".join(f"\n{w}" for w in r.warnings)
+            self.status.setText(f"NOT EVALUATED — {detail}{extra}")
+        else:
+            v = r.values
+            lines = [f"{v['evaluated']} of {v['rows']} depth(s) evaluated — SCREENING ({ws.METHOD_VERSION})."]
+            if v["narrowest"]:
+                n = v["narrowest"]
+                lines.append(f"Narrowest window at TVD {n['tvd_m']:g} m: {n['lower_sg']:.3f}–{n['upper_sg']:.3f} SG "
+                             f"(width {n['width_sg']:.3f} SG).")
+            lines += [f"⚠ {w}" for w in r.warnings]
+            self.status.setText("\n".join(lines))
+            self._draw()
+        self._update_buttons()
+        return r
+
+    def _save_clicked(self, _checked: bool = False) -> None:
+        name, accepted = QInputDialog.getText(self, "Save wellbore stability profile", "Case name:",
+                                              text=f"MW window profile {self.panel.current_well_name}".strip())
+        if accepted and name.strip():
+            self.save_case(name.strip())
+
+    def save_case(self, name: str) -> Optional[Dict[str, Any]]:
+        p = self.panel
+        if self.result is None or not self.result.success or not p.current_well_id or p.db is None:
+            return None
+        from core.selection_manager import SelectionManager
+
+        try:
+            self.saved_case = ws.save_profile_case(p.db, self.result, name=name, well_id=p.current_well_id,
+                                                   wellbore_id=SelectionManager().wellbore_for(p.current_well_id))
+        except (ValueError, PermissionError) as exc:
+            self.status.setText(f"Not saved: {exc}")
+            return None
+        self.status.setText(self.status.text() + f"\nSaved as case #{self.saved_case['id']} (Calc History).")
+        return self.saved_case
+
+    def _draw(self) -> None:
+        if self.figure is None:
+            return
+        pts = self.result.values["points"]
+        fig = self.figure
+        fig.clear()
+        ax = fig.add_subplot(1, 1, 1)
+        tvd = [p["tvd_m"] for p in pts]
+
+        def series(key):
+            return [p[key] if p[key] is not None else float("nan") for p in pts]
+
+        ax.plot(series("pore_pressure_sg"), tvd, "o-", color="#d9534f", label="pore pressure")
+        ax.plot(series("collapse_sg"), tvd, "s-", color="#f0ad4e", label="shear collapse")
+        ax.plot(series("tensile_initiation_sg"), tvd, "^-", color="#5bc0de", label="tensile initiation")
+        ax.plot(series("shmin_sg"), tvd, "v-", color="#337ab7", label="Shmin")
+        lower = [p["window_lower_sg"] if p["window_open"] else float("nan") for p in pts]
+        upper = [p["window_upper_sg"] if p["window_open"] else float("nan") for p in pts]
+        ax.fill_betweenx(tvd, lower, upper, color="#5cb85c", alpha=0.25, label="window (evaluated depths)")
+        if any(p.get("mud_weight_sg") is not None for p in pts):
+            ax.plot(series("mud_weight_sg"), tvd, "k--", label="planned MW")
+        ax.invert_yaxis()
+        ax.set_xlabel("EMW (SG)")
+        ax.set_ylabel("TVD (m)")
+        ax.set_title("Mud-weight window vs depth (points = evaluated rows; lines join them only)", fontsize=8)
+        ax.legend(fontsize=7)
         fig.tight_layout()
         self.canvas.draw()

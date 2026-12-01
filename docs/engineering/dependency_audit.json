@@ -3026,7 +3026,8 @@
    "file": "tabs/wellbore_stability_panel.py",
    "guarded": true,
    "lines": [
-    128
+    134,
+    380
    ],
    "module": "matplotlib"
   },

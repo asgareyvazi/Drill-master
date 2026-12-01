@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import random
 
@@ -228,3 +229,63 @@ def test_hoop_profile_peaks_at_the_shmin_azimuth():
     low = min(profile, key=lambda row: row[1])
     assert peak[0] == pytest.approx(90.0) and peak[1] == pytest.approx(102 - 38)
     assert low[0] in (0.0, 180.0) and low[1] == pytest.approx(144 - 60 - 38 - 30)
+
+
+# ----------------------------------------------------------------------------------------- depth profile
+def _profile_rows():
+    return [dict(BASE),                                                       # 3000 m: collapse 38, upper 48
+            {**BASE, "tvd_m": 3500.0},                                        # same stresses, deeper
+            {**BASE, "tvd_m": 3800.0, "ucs_mpa": ""},                         # MISSING UCS
+            {**BASE, "tvd_m": 4000.0, "ucs_mpa": 0.0, "friction_angle_deg": 20.0}]   # no window (53.6873 > 48)
+
+
+def test_profile_against_hand_calculation_per_depth():
+    r = ws.evaluate_profile(_profile_rows())
+    assert r.success and r.scope == "SCREENING" and r.validation_status == "warning"
+    v = r.values
+    assert v["rows"] == 4 and v["evaluated"] == 3
+    assert [p["tvd_m"] for p in v["points"]] == [3000.0, 3500.0, 4000.0]          # row 3 not plotted
+    per_sg_3500 = 1000.0 * 9.80665 * 3500.0 / 1e6                                 # 34.323275 MPa per SG
+    p1, p2, p4 = v["points"]
+    assert p1["collapse_sg"] == pytest.approx(38.0 / RHO_G_TVD, rel=1e-6)
+    assert p2["collapse_sg"] == pytest.approx(38.0 / per_sg_3500, rel=1e-6)          # 1.10712
+    assert p2["window_upper_sg"] == pytest.approx(48.0 / per_sg_3500, rel=1e-6)
+    assert p4["window_open"] is False and p4["collapse_sg"] == pytest.approx(
+        53.6873 / (1000.0 * 9.80665 * 4000.0 / 1e6), rel=1e-5)
+    assert v["row_status"][2] == {"row": 3, "status": "MISSING", "message": "ucs_mpa"}
+    assert v["no_window_tvd"] == [4000.0]
+    # narrowest open window: (48 - 38) / 34.323275 at 3500 m < (48 - 38) / 29.41995 at 3000 m
+    assert v["narrowest"]["tvd_m"] == 3500.0
+    assert v["narrowest"]["width_sg"] == pytest.approx(10.0 / per_sg_3500, rel=1e-6)
+    assert any("Row 3: MISSING ucs_mpa - not evaluated, not plotted." == w for w in r.warnings)
+    assert any("NO MUD-WEIGHT WINDOW at TVD 4000 m." == w for w in r.warnings)
+
+
+def test_profile_refuses_unordered_depths_and_empty_input_and_keeps_a_zero_pore_pressure_depth():
+    bad = ws.evaluate_profile([{**BASE, "tvd_m": 3000.0}, {**BASE, "tvd_m": 2500.0}])
+    assert not bad.success and "TVD must increase strictly" in bad.error
+    assert ws.evaluate_profile([]).validation_status == "missing_input"
+    none_ok = ws.evaluate_profile([{**BASE, "ucs_mpa": ""}])
+    assert not none_ok.success and "no row could be evaluated" in none_ok.error
+    # regression (found in review): a valid row with Pp = 0 must keep its TVD
+    zero = ws.evaluate_profile([{**BASE, "tvd_m": 500.0, "pp_mpa": 0.0}])
+    assert zero.success and zero.values["points"][0]["tvd_m"] == 500.0
+
+
+def test_profile_planned_mud_weight_outside_is_listed_per_depth():
+    rows = [{**BASE, "mud_weight_sg": 1.45}, {**BASE, "tvd_m": 3500.0, "mud_weight_sg": 1.45}]
+    # 1.45 SG at 3500 m = 49.77 MPa > Shmin 48 (< tensile 59) -> above Shmin
+    r = ws.evaluate_profile(rows)
+    assert r.values["mud_weight_outside"] == [{"tvd_m": 3500.0, "check": "above Shmin (loss / fracture propagation "
+                                                                           "risk)"}]
+
+
+def test_profile_case_recheck_matches_and_detects_tampering():
+    r = ws.evaluate_profile(_profile_rows())
+    inputs, results = ws.profile_case_payload(r)
+    stored = json.loads(json.dumps(results))
+    assert ws.verify_case(inputs, stored, ws.METHOD_VERSION)["status"] == "MATCH"
+    stored["points"]["value"][1]["collapse_sg"] += 0.01
+    out = ws.verify_case(inputs, stored, ws.METHOD_VERSION)
+    assert out["status"] == "DIFFERENT" and out["differences"][0]["field_id"] == "TVD 3500.0: collapse_sg"
+    assert ws.verify_case(inputs, stored, "v0")["status"] == "NOT_REPRODUCIBLE"

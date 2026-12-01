@@ -109,3 +109,41 @@ def test_each_missing_field_is_named(window, missing):  # noqa: F811
     panel.edits[missing].clear()
     panel.evaluate()
     assert panel.state == "missing" and panel.result.validation_status == "missing_input"
+
+
+PASTE = ("TVD\tSv\tSHmax\tShmin\tPp\tUCS\tphi\tT0\tnu\tMW\n"
+         "3000\t69\t60\t48\t30\t40\t30\t5\t0,25\t1,45\n"
+         "3500\t69\t60\t48\t30\t40\t30\t5\t0,25\t1,45\n")
+
+
+def test_depth_profile_journey(window):  # noqa: F811
+    from core import calculation_history as ch
+    from core import wellbore_stability as ws
+
+    win, db, ids = window
+    panel = _open_panel(win, ids["twin_1"])
+    panel.mode_tabs.setCurrentWidget(panel.profile)
+    _pump(0.05)
+    view = panel.profile
+    assert not view.evaluate_btn.isEnabled()                 # no depth yet: nothing to evaluate
+    assert view.paste_text(PASTE) == 2                       # header skipped, decimal comma accepted
+    view.evaluate_btn.click()
+    _pump(0.05)
+    assert view.result.success, view.status.text()
+    text = view.status.text()
+    assert "2 of 2 depth(s) evaluated" in text and "Narrowest window at TVD 3500 m" in text
+    assert "Planned mud weight at TVD 3500 m: above Shmin" in text
+    if view.figure is not None:
+        assert len(view.figure.axes) == 1
+    case = view.save_case("SYN profile")
+    assert case is not None and case["calculator"] == ws.PROFILE_CALCULATOR and case["well_id"] == ids["twin_1"]
+    entry = next(e for e in ch.load_history(db, well_id=ids["twin_1"]) if e.name == "SYN profile")
+    outcome = ch.recalculate_entry(entry, db=db)
+    assert outcome["status"] == "MATCH" and "2 depth(s) repeated" in outcome["detail"]
+    rerun = ch.save_recalculation(db, entry, outcome)
+    assert rerun["calculator"] == ws.PROFILE_CALCULATOR and rerun["name"] == "SYN profile (re-run)"
+    view.table.item(1, 0).setText("")                         # a row without TVD: MISSING, not plotted
+    view.evaluate()
+    assert "1 of 2 depth(s) evaluated" in view.status.text() and "Row 2: MISSING tvd_m" in view.status.text()
+    panel.set_current_well(ids["alpha"], "SYN-ALPHA-01")      # another well invalidates the profile result
+    assert view.result is None and not view.save_btn.isEnabled()

@@ -374,10 +374,11 @@ def save_rerun(db, source_case_id: int, inputs: Mapping[str, Any], outcome: Mapp
     if outcome.get("status") not in ("MATCH", "DIFFERENT"):
         raise ValueError(f"Nothing to store: re-run status {outcome.get('status')}.")
     version = outcome.get("replayed_version") or METHOD_VERSION
-    fresh = evaluate(inputs)
-    _inputs, results = case_payload(fresh)
+    profile = is_profile_case(inputs)
+    fresh = evaluate_profile(_profile_rows(inputs)) if profile else evaluate(inputs)
+    _inputs, results = profile_case_payload(fresh) if profile else case_payload(fresh)
     return cc.save_case(
-        db, calculator=CALCULATOR, name=f"{name} (re-run)", inputs=dict(inputs), results=results, method=METHOD_ID,
+        db, calculator=PROFILE_CALCULATOR if profile else CALCULATOR, name=f"{name} (re-run)", inputs=dict(inputs), results=results, method=METHOD_ID,
         method_version=version, well_id=well_id, wellbore_id=wellbore_id, user_id=user_id,
         note=f"{LABEL}; re-run of case #{source_case_id}: {outcome['status']}",
         source_link={"link_type": "rerun_of", "source_table": "calculation_cases", "source_id": source_case_id,
@@ -388,6 +389,8 @@ def save_rerun(db, source_case_id: int, inputs: Mapping[str, Any], outcome: Mapp
 
 def verify_case(inputs: Mapping[str, Any], results: Mapping[str, Any], version: str) -> Dict[str, Any]:
     """Calc History re-check: repeat the evaluation from the frozen inputs and compare (nothing is written)."""
+    if is_profile_case(inputs):
+        return verify_profile_case(inputs, results, version)
     blank = {"method_matches": None, "current_method": f"{METHOD_ID} {METHOD_VERSION}", "values": {},
              "differences": [], "not_compared": []}
     if version not in SUPPORTED_VERSIONS:
@@ -418,3 +421,145 @@ def verify_case(inputs: Mapping[str, Any], results: Mapping[str, Any], version: 
             "current_method": f"{METHOD_ID} {METHOD_VERSION}", "detail": f"{detail}. {LABEL}.",
             "values": {k: v for k, v in fresh.values.items() if isinstance(v, (int, float)) and v is not None},
             "differences": differences, "not_compared": not_compared, "replayed_version": version}
+
+
+# ------------------------------------------------------------------------------------------- depth profile
+PROFILE_CALCULATOR = "Planning › Wellbore Stability (depth profile)"
+PROFILE_KEY = "profile_rows"
+MAX_PROFILE_ROWS = 500
+PROFILE_POINT_KEYS = ("tvd_m", "pore_pressure_sg", "collapse_sg", "tensile_initiation_sg", "shmin_sg",
+                      "window_lower_sg", "window_upper_sg", "mud_weight_sg")
+
+
+def evaluate_profile(rows) -> EngineeringResult:
+    """The same single-depth method at every row (one depth each), in increasing TVD.
+
+    Each row is evaluated on its own; a row with a missing or invalid input is reported by number with its reason
+    and is NOT plotted or interpolated (nothing is filled in). The profile succeeds when at least one row does.
+    Values: ``points`` (per evaluated row: TVD and the SG limits), ``row_status`` (every row: OK / MISSING /
+    INVALID with the message), ``no_window_tvd`` (depths without a window), ``narrowest`` (the evaluated depth with
+    the smallest open window, upper - lower in SG) and ``mud_weight_outside`` (depths where the planned mud weight
+    is outside the window, with the classification).
+    """
+    from core.engineering.result import EngineeringResult as _Result
+
+    rows = [dict(r) for r in (rows or [])]
+    meta = {"method_id": METHOD_ID, "method_version": METHOD_VERSION, "label": LABEL, "inputs": {PROFILE_KEY: rows},
+            "units": {k: u for k, _l, u in INPUT_FIELDS + OPTIONAL_FIELDS}}
+    if not rows:
+        return _Result(success=False, error="MISSING_INPUT: profile_rows", validation_status="missing_input",
+                       scope="PARTIAL", method=METHOD_ID, metadata=meta)
+    if len(rows) > MAX_PROFILE_ROWS:
+        return _Result(success=False, error=f"INVALID_INPUT: at most {MAX_PROFILE_ROWS} depths per profile",
+                       validation_status="error", scope=SCOPE, method=METHOD_ID, metadata=meta)
+    results = [evaluate(r) for r in rows]
+    tvds = [parse_inputs(raw).tvd_m if r.success else None for r, raw in zip(results, rows)]
+    known = [t for t in tvds if t is not None]
+    if any(b <= a for a, b in zip(known, known[1:])):
+        return _Result(success=False, error="INVALID_INPUT: TVD must increase strictly from row to row",
+                       validation_status="error", scope=SCOPE, method=METHOD_ID, metadata=meta)
+    status, points, warnings = [], [], []
+    for number, (res, tvd) in enumerate(zip(results, tvds), 1):
+        if not res.success:
+            kind = "MISSING" if res.validation_status == "missing_input" else "INVALID"
+            message = res.error.split(":", 1)[1].strip()
+            status.append({"row": number, "status": kind, "message": message})
+            warnings.append(f"Row {number}: {kind} {message} - not evaluated, not plotted.")
+            continue
+        status.append({"row": number, "status": "OK", "message": ""})
+        point = {k: res.values.get(k) for k in PROFILE_POINT_KEYS if k != "tvd_m"}
+        point.update(tvd_m=tvd, window_open=res.values["window_open"], row=number,
+                     lower_governed_by=res.values["lower_governed_by"],
+                     upper_governed_by=res.values["upper_governed_by"],
+                     mud_weight_check=res.values.get("mud_weight_check"))
+        points.append(point)
+    if not points:
+        return _Result(success=False, error="INVALID_INPUT: no row could be evaluated", validation_status="error",
+                       scope=SCOPE, method=METHOD_ID, metadata=meta, values={"row_status": status},
+                       warnings=warnings)
+    no_window = [p["tvd_m"] for p in points if not p["window_open"]]
+    if no_window:
+        warnings.append("NO MUD-WEIGHT WINDOW at TVD " + ", ".join(f"{t:g}" for t in no_window) + " m.")
+    open_points = [p for p in points if p["window_open"]]
+    narrowest = min(open_points, key=lambda p: p["window_upper_sg"] - p["window_lower_sg"], default=None)
+    outside = [{"tvd_m": p["tvd_m"], "check": p["mud_weight_check"]} for p in points
+               if p.get("mud_weight_check") not in (None, "inside the window")]
+    for item in outside:
+        warnings.append(f"Planned mud weight at TVD {item['tvd_m']:g} m: {item['check']}.")
+    values = {"points": points, "row_status": status, "no_window_tvd": no_window, "mud_weight_outside": outside,
+              "narrowest": None if narrowest is None else
+              {"tvd_m": narrowest["tvd_m"], "lower_sg": narrowest["window_lower_sg"],
+               "upper_sg": narrowest["window_upper_sg"],
+               "width_sg": narrowest["window_upper_sg"] - narrowest["window_lower_sg"]},
+              "evaluated": len(points), "rows": len(rows)}
+    return ok(values=values, unit="SG", method=METHOD_ID, assumptions=list(ASSUMPTIONS) + [
+        "Profile: each depth is evaluated independently; nothing is interpolated between or filled in for rows."],
+        warnings=warnings, metadata=meta, scope=SCOPE,
+        formula="single-depth method applied at each row (see evaluate)")
+
+
+def profile_case_payload(result: EngineeringResult) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    if not result.success:
+        raise ValueError("only a successful evaluation can be saved")
+    rows = result.metadata["inputs"][PROFILE_KEY]
+    inputs = {PROFILE_KEY: {"label": "Depth profile rows", "value": rows}}
+    results = {"points": {"value": result.values["points"]}, "row_status": {"value": result.values["row_status"]},
+               "no_window_tvd": {"value": result.values["no_window_tvd"]},
+               "narrowest": {"value": result.values["narrowest"]},
+               "warnings": {"value": list(result.warnings)}, "label": {"value": LABEL}}
+    return inputs, results
+
+
+def save_profile_case(db, result: EngineeringResult, *, name: str, well_id: Optional[int],
+                      wellbore_id: Optional[int] = None, user_id: Optional[int] = None,
+                      note: str = "") -> Dict[str, Any]:
+    from core import calculation_cases as cc
+
+    if well_id is None:
+        raise ValueError("select a well first: a wellbore stability case belongs to one well")
+    inputs, results = profile_case_payload(result)
+    return cc.save_case(db, calculator=PROFILE_CALCULATOR, name=name, inputs=inputs, results=results,
+                        method=METHOD_ID, method_version=METHOD_VERSION, well_id=well_id, wellbore_id=wellbore_id,
+                        user_id=user_id, note=note)
+
+
+def _profile_rows(inputs: Mapping[str, Any]):
+    entry = inputs.get(PROFILE_KEY) if isinstance(inputs, Mapping) else None
+    value = entry.get("value") if isinstance(entry, Mapping) else None
+    return value if isinstance(value, list) else None
+
+
+def verify_profile_case(inputs: Mapping[str, Any], results: Mapping[str, Any], version: str) -> Dict[str, Any]:
+    """Re-check a stored depth profile: every point repeated from the frozen rows and compared (nothing written)."""
+    blank = {"method_matches": None, "current_method": f"{METHOD_ID} {METHOD_VERSION}", "values": {},
+             "differences": [], "not_compared": []}
+    if version not in SUPPORTED_VERSIONS:
+        return {**blank, "status": "NOT_REPRODUCIBLE", "detail": f"method version {version!r} is not available"}
+    rows = _profile_rows(inputs)
+    stored = ((results or {}).get("points") or {}).get("value") if isinstance(results, Mapping) else None
+    if rows is None or not isinstance(stored, list):
+        return {**blank, "status": "UNREADABLE", "detail": "the stored case is not a depth-profile payload"}
+    fresh = evaluate_profile(rows)
+    if not fresh.success:
+        return {**blank, "status": "UNREADABLE", "detail": fresh.error}
+    differences = []
+    current = fresh.values["points"]
+    if len(current) != len(stored):
+        differences.append({"field_id": "points", "stored": len(stored), "current": len(current)})
+    for old, new in zip(stored, current):
+        for key in PROFILE_POINT_KEYS:
+            a, b = old.get(key), new.get(key)
+            if a is None and b is None:
+                continue
+            if not isinstance(a, (int, float)) or not isinstance(b, (int, float)) or abs(a - b) > VALUE_TOLERANCE:
+                differences.append({"field_id": f"TVD {new.get('tvd_m')}: {key}", "stored": a, "current": b})
+    detail = f"{len(differences)} field(s) differ" if differences else \
+        f"{len(current)} depth(s) repeated from the frozen rows"
+    return {"status": "DIFFERENT" if differences else "MATCH", "method_matches": True,
+            "current_method": f"{METHOD_ID} {METHOD_VERSION}", "detail": f"{detail}. {LABEL}.",
+            "values": {"evaluated": fresh.values["evaluated"]}, "differences": differences, "not_compared": [],
+            "replayed_version": version}
+
+
+def is_profile_case(inputs: Mapping[str, Any]) -> bool:
+    return _profile_rows(inputs) is not None
