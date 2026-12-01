@@ -227,6 +227,26 @@ def _workflow_methods() -> List[CatalogueEntry]:
     ]
 
 
+def _geomechanics() -> List[CatalogueEntry]:
+    """Phase 9: stored as calculation cases, re-checked by its own Calc History path (single depth and depth
+    profile; ``core.calculation_history`` -> ``wellbore_stability.verify_case`` / ``verify_profile_case``), not by a
+    ``core.history_replay`` adapter."""
+    from core import wellbore_stability as wsb
+
+    return [
+        CatalogueEntry(wsb.METHOD_ID, "Wellbore stability mud-weight window (Kirsch + Mohr-Coulomb)", "Geomechanics",
+                       "wellbore stability", "IMPLEMENTED", _label(wsb.LABEL), wsb.METHOD_VERSION,
+                       "Kirsch (1898) wall stresses, plane strain; Mohr-Coulomb in sorted principal effective "
+                       "stresses; tensile initiation 3Sh - SH - Pp + T0; implementation verified against "
+                       "plane-elasticity equilibrium and compatibility (P9 tests)", OWN_CODE,
+                       "Vertical well with principal stresses; linear-elastic, isotropic, impermeable wall; no "
+                       "thermal, poroelastic, anisotropy or chemical effects; zero breakout; high-pressure shear not "
+                       "assessed; depth profile evaluates each row independently (no interpolation)",
+                       "Deviated wells / stress rotation (needs a reviewed source and owner decision)",
+                       "core/wellbore_stability.py"),
+    ]
+
+
 def _case_services() -> List[CatalogueEntry]:
     """M392: workflow services that store replayable calculation cases (``core.history_replay`` adapters)."""
     from core import casing_axial_loads, cement_job_reconciliation, ddr_hydraulics_check, hydraulics_workflow
@@ -235,7 +255,6 @@ def _case_services() -> List[CatalogueEntry]:
     from core import hydraulics_hb_annulus_exact
     from core import surge_swab_open_end
     from core import hydraulics_hb_eccentric
-    from core import wellbore_stability
 
     def entry(module, title, family, reference, limits, blocker=""):
         label = _label(getattr(module, "LABEL", ""))
@@ -311,13 +330,6 @@ def _case_services() -> List[CatalogueEntry]:
               "Separate from M372 and M423 (unchanged); 6-30 distinct-WOB steps at constant RPM; declared WOB basis "
               "(surface or downhole), never converted; LAD optimum may be non-unique; not robust to WOB errors; "
               "not a validated downhole method"),
-        entry(wellbore_stability, "Wellbore stability mud-weight window (Kirsch + Mohr-Coulomb)", "Geomechanics",
-              "Kirsch (1898) wall stresses, plane strain; Mohr-Coulomb in sorted principal effective stresses; "
-              "tensile initiation 3Sh - SH - Pp + T0; implementation verified against plane-elasticity equilibrium "
-              "and compatibility (P9 tests)",
-              "Vertical well with principal stresses; linear-elastic, isotropic, impermeable wall; no thermal, "
-              "poroelastic, anisotropy or chemical effects; zero breakout; high-pressure shear not assessed",
-              "Deviated wells / stress rotation (needs a reviewed source and owner decision)"),
         entry(bit_dull_grade, "Bit dull grade record (IADC)", "Drilling performance",
               "IADC dull grading system (roller-cone 1987; fixed-cutter IADC/SPE 23939, 1992) code set",
               "Record, validation and per-well ordering only; no remaining-life or wear prediction"),
@@ -325,7 +337,7 @@ def _case_services() -> List[CatalogueEntry]:
 
 
 def catalogue() -> List[CatalogueEntry]:
-    entries = _engines() + _contracts() + _specialist() + _workflow_methods() + _case_services()
+    entries = _engines() + _contracts() + _specialist() + _workflow_methods() + _geomechanics() + _case_services()
     return sorted(entries, key=lambda e: (e.family, e.method_id))
 
 

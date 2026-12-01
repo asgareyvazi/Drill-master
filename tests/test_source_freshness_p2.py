@@ -154,7 +154,14 @@ def test_latest_revision_id_per_well(env):
     assert sf.latest_revision_id(manager, sf.SURVEY, None) is None
 
 
-def test_calc_history_tab_shows_the_sources_column_and_status(env, qapp):
+@pytest.fixture(scope="module")
+def app():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_calc_history_tab_shows_the_sources_column_and_status(env, app):
     from tabs.calculation_history_tab import COLUMNS, CalculationHistoryTab
 
     manager, ids = env

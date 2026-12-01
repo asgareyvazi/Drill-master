@@ -117,8 +117,19 @@ repository's source; they were not re-fetched in PF.
     the guarded `update-ref` + `read-tree`. No work was lost; there was no mixed reset or force operation.
 - **Clock.** The sandbox clock reads 2026-12-01, which is what the commit dates show. The session date stated by
   the environment is 2026-10-13.
+- **CI finding PF-F2 (fixed).** The full Source gate on `d54a87e` (3.11 job `142548566405`) failed: 6722
+  passed, 4 skipped, **1 failed, 1 error**. Both were defects in PF's own Phase 2 / Phase 9 commits that the
+  targeted local runs had not covered.
+  - `test_source_freshness_p2` used the pytest-qt `qapp` fixture. pytest-qt is in the sandbox venv but not in the
+    CI lock. The test now uses the repository's module `QApplication` fixture, and pytest-qt was removed from the
+    sandbox venv so local runs match CI.
+  - `test_m488` requires every "calculation case service" catalogue entry to have a `history_replay` adapter. The
+    P9 entry had been filed there, but P9 re-checks through its own Calc History path. It is now catalogued under
+    its own source ("wellbore stability"), with behaviour unchanged.
+  - No test, assertion or threshold was changed. The fix was then verified locally with the full suite (§E).
 - **D88.** Earlier 3.12-coverage timeouts (`2b5deb9`, `cf91c13`, `3026cc7`) remain historical evidence and were
-  not re-labelled. The full Source gate for `d61624e` was green, 3.12 included (§E). The timeout, workflow, matrix
+  not re-labelled. The full Source gate for `d61624e` was green, 3.12 included (46 min). On `d54a87e`, 3.12 **and 3.13** reached the
+  1 h limit. D88 is therefore still active and intermittent, and it now affects 3.13 as well (§E). The timeout, workflow, matrix
   and coverage were not changed.
 
 ## E. Tests
@@ -153,7 +164,8 @@ probe, m687 DB back-compat, m675, m684, plus the W14 suites m665 and m672 and th
 | `88899bf` | `46616917589` cancelled | `46616917578` cancelled |
 | `8709b47` | `46617796372` cancelled | `46617796379` was in progress when this file was written |
 | `2743eb9` | `46619647694` in progress | `46619647787` pending |
-| this report's commit | reported in the chat delivery message (a file cannot name its own commit) | same |
+| `d54a87e` | `46620424903` **success** | `46620424920`: 3.11 **failure** (job `142548566405`; 1 failed, 1 error; PF-F2, §D); 3.13 (job `142548566681`) and 3.12 (job `142548566992`) **TIMEOUT** at the 1 h job limit (D88; not a pass) |
+| the PF-F2 fix commit | reported in the chat delivery message (a file cannot name its own commit) | same |
 
 **Historical:**
 - M700 tip `2b5deb9`: Windows `46386001520` success; Source `46386001297` 3.11 and 3.13 success, **3.12-coverage
@@ -161,8 +173,18 @@ probe, m687 DB back-compat, m675, m684, plus the W14 suites m665 and m672 and th
 - `cf91c13`: 3.12 TIMEOUT ×2.
 - Full suite at `e8586b5`: 6581 passed, 4 skipped.
 
+**Local full suite** (tree with the PF-F2 fix; 6728 tests collected). Every test file was executed; **0 failed**,
+4 skipped (the same 4 as CI).
+- A single-process run reached 68 % (4622 passed, 2 skipped) and then stalled while building a MainWindow. The
+  process RSS was 3.8 GB of the sandbox's 3.9 GB, so this was a memory limit of the sandbox, not a test failure.
+- The rest, from `tests/test_m67_calculation_history.py` on, ran in 4 separate processes: 539 + 513 + 527 + 525
+  passed, 2 skipped, 2 errors.
+- Both errors were in `tests/test_release_boundary_imports.py`: the sandbox venv lacked `build` (CI installs
+  `build==1.6.1`). After installing it, the file passed 3 / 3.
+- The two tests that failed in CI on `d54a87e` were also run directly, together with every test that references
+  the method catalogue: 362 passed.
+
 **NOT RUN:**
-- The full local suite in PF (targeted suites only; the full suite runs in the CI Source gate).
 - Real DDR ×2 and MinerU (skipped by design).
 - The Windows bundle on a desktop; Windows desktop acceptance (P17).
 - Field use.
@@ -182,7 +204,8 @@ HEAD.
 | `88899bf` | Phase 2: Well workspace; `current_well` fix |
 | `8709b47` | Phase 9: depth profile |
 | `2743eb9` | Phase 16: stale program references; PF catalogue |
-| next commit | this report and the roadmap |
+| `d54a87e` | this report and the roadmap |
+| next commit | PF-F2 fix (test fixture, P9 catalogue source) and report update |
 
 **What was never done:** force-push, amend, history rewrite, merge, PR, branch or tag deletion, dependency upgrade,
 or protected-ref change. The final `git status`, porcelain v2, stash, worktree, `rev-parse` and `ls-remote` outputs

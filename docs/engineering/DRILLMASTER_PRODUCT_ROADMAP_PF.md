@@ -72,4 +72,4 @@ Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cit
 | Wellbore temperature model (pwptemp is LGPL) | Owner decision on another source | A-30 |
 | Windows desktop acceptance (P17) | A human on a real Windows desktop; CI or offscreen runs are not acceptance | A-1, A-3 |
 | Signing (P16), encryption (P13) | Not claimed; owner decision | A-29 |
-| D88: the 3.12-coverage job timed out on earlier tips | Investigate separately with evidence; no timeout, workflow, matrix or coverage change. The latest full Source gate was green (see the delivery report §E) | — |
+| D88: the 3.12-coverage job timed out on earlier tips | Investigate separately with evidence; no timeout, workflow, matrix or coverage change. `d61624e` was fully green, but on `d54a87e` 3.12 and 3.13 hit the 1 h limit: intermittent (delivery report §E) | — |
