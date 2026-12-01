@@ -1295,7 +1295,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 50,
+    "evidence_tests": 51,
     "licence": "own code (product licence)",
     "method_id": "w13.unsupported.directional.anti-collision",
     "status": "NOT SUPPORTED",
@@ -1343,6 +1343,7 @@
      "test_mse_save_widget_smoke.py",
      "test_mud_volume_save_widget_smoke.py",
      "test_nozzle_optimization.py",
+     "test_phase1_shell_repairs.py",
      "test_release_gate_and_w13.py",
      "test_release_smoke.py",
      "test_single_source_guard.py",
@@ -1354,7 +1355,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 50,
+    "evidence_tests": 51,
     "licence": "own code (product licence)",
     "method_id": "w13.unsupported.directional.multi-survey",
     "status": "NOT SUPPORTED",
@@ -1402,6 +1403,7 @@
      "test_mse_save_widget_smoke.py",
      "test_mud_volume_save_widget_smoke.py",
      "test_nozzle_optimization.py",
+     "test_phase1_shell_repairs.py",
      "test_release_gate_and_w13.py",
      "test_release_smoke.py",
      "test_single_source_guard.py",
@@ -1413,7 +1415,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 50,
+    "evidence_tests": 51,
     "licence": "own code (product licence)",
     "method_id": "w13.unsupported.dp_database",
     "status": "NOT SUPPORTED",
@@ -1461,6 +1463,7 @@
      "test_mse_save_widget_smoke.py",
      "test_mud_volume_save_widget_smoke.py",
      "test_nozzle_optimization.py",
+     "test_phase1_shell_repairs.py",
      "test_release_gate_and_w13.py",
      "test_release_smoke.py",
      "test_single_source_guard.py",
@@ -1472,7 +1475,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 50,
+    "evidence_tests": 51,
     "licence": "own code (product licence)",
     "method_id": "w13.unsupported.well_control.kill_sheet",
     "status": "NOT SUPPORTED",
@@ -1520,6 +1523,7 @@
      "test_mse_save_widget_smoke.py",
      "test_mud_volume_save_widget_smoke.py",
      "test_nozzle_optimization.py",
+     "test_phase1_shell_repairs.py",
      "test_release_gate_and_w13.py",
      "test_release_smoke.py",
      "test_single_source_guard.py",
@@ -1957,6 +1961,15 @@
     7,
     8,
     9
+   ],
+   "module": "PySide6"
+  },
+  {
+   "file": "core/ui_scale.py",
+   "guarded": false,
+   "lines": [
+    36,
+    51
    ],
    "module": "PySide6"
   },
@@ -2405,7 +2418,7 @@
     16,
     17,
     18,
-    407
+    416
    ],
    "module": "PySide6"
   },
@@ -2637,8 +2650,8 @@
     15,
     16,
     17,
-    2085,
-    2086
+    2089,
+    2090
    ],
    "module": "PySide6"
   },
@@ -2943,7 +2956,7 @@
    "file": "tabs/w13_Engineering_Calculator.py",
    "guarded": true,
    "lines": [
-    1845
+    1847
    ],
    "module": "matplotlib"
   },
@@ -3153,7 +3166,7 @@
    "file": "tabs/w13_Engineering_Calculator.py",
    "guarded": true,
    "lines": [
-    3088
+    3092
    ],
    "module": "openpyxl"
   },

@@ -540,6 +540,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         stamp_contract_widgets(self)        # M87: stable object names for contract field binding
         main_layout.addWidget(self.case_bar)
         main_layout.addWidget(self.tabs)
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(self)              # U-1: pixel font sizes follow the application font
 
     # ==================== Tab Creators ====================
 
@@ -2010,6 +2012,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         b.setStyleSheet("background: #27ae60; color: white; font-weight: bold; padding: 8px; border-radius: 4px; border: none;")
         b.clicked.connect(calc)
         lay.addWidget(b)
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(dlg)               # U-1
         dlg.exec()
 
     # ========== Export & Print ==========
@@ -6545,6 +6549,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                 "QLabel { font-size: 12px; font-weight: bold; padding: 4px 8px;"
                 " border-radius: 4px; color: #4a3b00; background: #f0d264; }"
             )
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(label)             # U-1: the banner is restyled on every well change
 
     def save_data(self) -> bool:
         return True

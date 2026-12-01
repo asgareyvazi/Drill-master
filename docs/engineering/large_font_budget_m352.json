@@ -20,7 +20,7 @@
       ]
     },
     "calculation_history": {
-      "budget_px": 2076,
+      "budget_px": 1466,
       "absolute_px": null,
       "sources": [
         "tabs/calculation_history_tab.py"

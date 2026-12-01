@@ -139,11 +139,20 @@ class CalculationHistoryTab(QWidget):
         self.last_sweep: Optional[dict] = None
         self.last_bulk: Optional[dict] = None
         self.clone_dialog = None
-        for button in (self.compare_btn, self.recalc_btn, self.save_recalc_btn, self.clone_btn, self.archive_btn,
-                       self.restore_btn, self.bulk_archive_btn, self.bulk_restore_btn, self.clone_compare_btn,
+        # O-8: two rows instead of one 11-button row, so the tab fits a 1920 px screen at 1.8x font. Case actions
+        # (inspect / re-run / copy / export) first; record keeping (archive / restore, single and bulk) below.
+        actions.addWidget(QLabel("Case:"))
+        for button in (self.compare_btn, self.recalc_btn, self.save_recalc_btn, self.clone_btn, self.clone_compare_btn,
                        self.report_btn, self.export_btn):
             actions.addWidget(button)
+        actions.addStretch(1)
         layout.addLayout(actions)
+        records = QHBoxLayout()
+        records.addWidget(QLabel("Records:"))
+        for button in (self.archive_btn, self.restore_btn, self.bulk_archive_btn, self.bulk_restore_btn):
+            records.addWidget(button)
+        records.addStretch(1)
+        layout.addLayout(records)
         lineage = QHBoxLayout()
         lineage.addWidget(QLabel("Lineage:"))
         self.lineage_combo = QComboBox()

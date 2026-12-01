@@ -32,8 +32,13 @@ Import safety:
 * integrity (M662): negative MD or inclination outside 0-180 deg is refused before review; an azimuth outside
   0-360 is a preview warning (normalised by the survey import).
 * SSRF (M659): IP-literal hosts that are link-local (e.g. cloud metadata), unspecified, multicast or reserved are
-  refused. Host names are not resolved here (no DNS-rebinding defence); private addresses stay allowed for
-  on-premises stores.
+  refused; private addresses stay allowed for on-premises stores.
+* DNS rebinding (O-1, fixed after M700): a host name is resolved ONCE when the transport is built
+  (``resolve_and_pin``). If ANY address it resolves to is link-local, unspecified, multicast or reserved (IPv4-mapped
+  IPv6 included), the name is refused. Every request of that fetch then connects to the pinned address, and TLS still
+  verifies the certificate against the host NAME. A second DNS answer can therefore not move the session (with its
+  credentials) to another address between pages. Environment proxies are not used, because they would bypass the
+  pin.
 * replay (M661): an import whose payload SHA-256 is already a ``witsml`` revision of the well is refused (nothing
   written); a failed or partial read never reaches the database (the preview is built only after the last page).
 * units: MD in ``m`` or ``ft`` (one unit per trajectory, passed to the survey revision as the declared source
@@ -139,6 +144,48 @@ def _ip_literal(host: str):
         return ipaddress.ip_address(host)
     except ValueError:
         return None  # silent-ok: a host name, not an IP literal (names are not resolved here; see M659)
+
+
+def _refused_address(address) -> bool:
+    """True for an address class that is never a store: link-local (cloud metadata), unspecified, multicast or
+    reserved. An IPv4-mapped IPv6 address is judged by the IPv4 address it carries."""
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    if address.is_loopback:
+        return False
+    return address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved
+
+
+def resolve_and_pin(host: str, port: int, resolver=None) -> str:
+    """O-1: resolve ``host`` once and return the address every request of this transport connects to.
+
+    Every resolved address is checked, not only the first: a name with one acceptable and one refused address is
+    refused as a whole. ``resolver`` is ``socket.getaddrinfo`` (injectable for tests)."""
+    import socket
+
+    literal = _ip_literal(host)
+    if literal is not None:
+        if _refused_address(literal):
+            raise WitsmlError(CONFIG, f"the address {host} (link-local, unspecified, multicast or reserved) is refused")
+        return str(literal)
+    try:
+        infos = (resolver or socket.getaddrinfo)(host, port, 0, socket.SOCK_STREAM)
+    except OSError as exc:
+        raise WitsmlError(TRANSPORT, f"the store host name could not be resolved ({type(exc).__name__})",
+                          retryable=True) from None
+    addresses = []
+    for info in infos:
+        text = info[4][0].split("%", 1)[0]        # drop an IPv6 zone id
+        address = ipaddress.ip_address(text)
+        if _refused_address(address):
+            raise WitsmlError(CONFIG, f"the store host {host} resolves to {text} (link-local, unspecified, multicast "
+                                      "or reserved); the store URL is refused")
+        if text not in addresses:
+            addresses.append(text)
+    if not addresses:
+        raise WitsmlError(TRANSPORT, f"the store host {host} resolved to no address", retryable=True)
+    return addresses[0]
 
 
 def _loopback(host: str) -> bool:
@@ -305,8 +352,13 @@ def parse_trajectory(xml_out: str, ref: TrajectoryRef) -> Dict[str, Any]:
                        "aziRef": text("aziRef")}, "stations": stations}
 
 
-def build_opener():
-    """M603 / M656-M657: an opener that never follows a redirect and verifies TLS (chain and host name)."""
+def build_opener(pinned_address: Optional[str] = None):
+    """M603 / M656-M657: an opener that never follows a redirect and verifies TLS (chain and host name).
+
+    With ``pinned_address`` (O-1) every connection goes to that address, TLS is still verified against the URL host
+    name, and environment proxies are not used."""
+    import http.client
+    import socket
     import ssl
     import urllib.request
 
@@ -317,7 +369,28 @@ def build_opener():
     context = ssl.create_default_context()
     if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
         raise WitsmlError(CONFIG, "TLS verification is not available")
-    return urllib.request.build_opener(_RefuseRedirect(), urllib.request.HTTPSHandler(context=context))
+    if pinned_address is None:
+        return urllib.request.build_opener(_RefuseRedirect(), urllib.request.HTTPSHandler(context=context))
+
+    class _PinnedHTTPS(http.client.HTTPSConnection):
+        def connect(self):
+            sock = socket.create_connection((pinned_address, self.port), self.timeout, self.source_address)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)   # verify the NAME
+
+    class _PinnedHTTP(http.client.HTTPConnection):     # plain http is accepted only for loopback test servers
+        def connect(self):
+            self.sock = socket.create_connection((pinned_address, self.port), self.timeout, self.source_address)
+
+    class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_PinnedHTTPS, req, context=context)
+
+    class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_PinnedHTTP, req)
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirect(), _PinnedHTTPHandler(),
+                                       _PinnedHTTPSHandler(context=context))
 
 
 def http_transport(spec: ConnectionSpec, password: Callable[[], str]) -> Callable[[bytes], bytes]:
@@ -326,7 +399,9 @@ def http_transport(spec: ConnectionSpec, password: Callable[[], str]) -> Callabl
     import urllib.error
     import urllib.request
 
-    opener = build_opener()
+    parts = urlsplit(spec.url)
+    pinned = resolve_and_pin(parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80))
+    opener = build_opener(pinned)                  # O-1: one resolution per transport; every page goes to it
 
     def request(body: bytes) -> bytes:
         token = base64.b64encode(f"{spec.username}:{password()}".encode("utf-8")).decode("ascii")
