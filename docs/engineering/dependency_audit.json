@@ -110,7 +110,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 24,
+    "evidence_tests": 25,
     "licence": "own code (product licence)",
     "method_id": "architecture.casing_inputs",
     "status": "IMPLEMENTED",
@@ -138,7 +138,8 @@
      "test_m88_history_lineage.py",
      "test_m89_architecture_casing_cement.py",
      "test_m94_e2e_journeys.py",
-     "test_m96_persistence_audit.py"
+     "test_m96_persistence_audit.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
@@ -248,7 +249,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 24,
+    "evidence_tests": 25,
     "licence": "own code (product licence)",
     "method_id": "architecture.cement_annulus",
     "status": "IMPLEMENTED",
@@ -276,7 +277,8 @@
      "test_m88_history_lineage.py",
      "test_m89_architecture_casing_cement.py",
      "test_m94_e2e_journeys.py",
-     "test_m96_persistence_audit.py"
+     "test_m96_persistence_audit.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
@@ -553,11 +555,12 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 2,
+    "evidence_tests": 3,
     "licence": "own code (product licence)",
     "method_id": "p9.wellbore_stability.kirsch_mc_vertical",
     "status": "IMPLEMENTED",
     "tests": [
+     "test_planning_table_presentation.py",
      "test_wellbore_stability_gui_p9.py",
      "test_wellbore_stability_p9.py"
     ]
@@ -802,7 +805,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 36,
+    "evidence_tests": 37,
     "licence": "own code (product licence)",
     "method_id": "survey.azimuth_transform",
     "status": "IMPLEMENTED",
@@ -842,12 +845,13 @@
      "test_m86_directional_solver.py",
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
-     "test_m96_persistence_audit.py"
+     "test_m96_persistence_audit.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 36,
+    "evidence_tests": 37,
     "licence": "own code (product licence)",
     "method_id": "survey.datum_transform",
     "status": "IMPLEMENTED",
@@ -887,12 +891,13 @@
      "test_m86_directional_solver.py",
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
-     "test_m96_persistence_audit.py"
+     "test_m96_persistence_audit.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 36,
+    "evidence_tests": 37,
     "licence": "own code (product licence)",
     "method_id": "survey.revision",
     "status": "IMPLEMENTED",
@@ -932,7 +937,8 @@
      "test_m86_directional_solver.py",
      "test_m88_history_lineage.py",
      "test_m93_report_provenance.py",
-     "test_m96_persistence_audit.py"
+     "test_m96_persistence_audit.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
@@ -2430,7 +2436,7 @@
     16,
     17,
     18,
-    416
+    430
    ],
    "module": "PySide6"
   },

@@ -14,7 +14,7 @@ import logging
 from typing import List, Optional
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import QColor, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton,
     QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget,
@@ -23,9 +23,10 @@ from PySide6.QtWidgets import (
 from core import calculation_history as ch
 from core import calculation_clone_contract as ccc
 from core import calculation_workbench as wb
+from core import source_freshness as sf
 
 logger = logging.getLogger(__name__)
-COLUMNS = ("Source", "Name", "Method", "Version", "Created", "Scope", "Derived from")
+COLUMNS = ("Source", "Name", "Method", "Version", "Created", "Scope", "Derived from", "Sources")
 CLONE_TIP = ("Store a new case with the same inputs and stored results (not recalculated, not approved); "
              "the original stays as it was.")
 PAGE_SIZE = 200          # M73: rows per page; filters and paging run in the database
@@ -38,6 +39,7 @@ class CalculationHistoryTab(QWidget):
         self.db = db_manager
         self.well_id: Optional[int] = None
         self.entries: List[ch.HistoryEntry] = []
+        self.freshness: dict = {}                # Phase 2: entry key -> source_freshness.Freshness
         self.last_outcome: Optional[dict] = None
         self.setLayoutDirection(Qt.LeftToRight)
         layout = QVBoxLayout(self)
@@ -183,6 +185,7 @@ class CalculationHistoryTab(QWidget):
             self.refresh()
         else:
             self.entries = []
+            self.freshness = {}
             self.table.setRowCount(0)
             self.detail.clear()
             self.last_outcome = None
@@ -224,6 +227,11 @@ class CalculationHistoryTab(QWidget):
         self.next_btn.setEnabled(self.page + 1 < pages)
         self.statuses_label.clear()
         self.archived_keys = set()
+        self.freshness = sf.assess_many(self.db, self.entries) if self.db is not None else {}
+        counts = sf.summary(self.freshness)
+        if counts[sf.SOURCE_CHANGED] or counts[sf.SOURCE_MISSING]:       # Phase 2: visible, never recalculated
+            self.status.setText(f"{self.status.text()} Source changed: {counts[sf.SOURCE_CHANGED]}, source missing: "
+                                f"{counts[sf.SOURCE_MISSING]} (see the Sources column; nothing was recalculated).")
         if self.db is not None and self.entries:
             with self.db.session_scope() as session:
                 hidden = wb.archived_ids(session, {e.table for e in self.entries})
@@ -235,6 +243,12 @@ class CalculationHistoryTab(QWidget):
                 data["name"] = f"{data['name']} [ARCHIVED]"
             for col, key in enumerate(("source", "name", "method", "version", "created_at", "scope", "parent")):
                 self.table.setItem(row, col, QTableWidgetItem(str(data[key])))
+            fresh = self.freshness.get(entry.key)
+            item = QTableWidgetItem(fresh.short if fresh else sf.NOT_LINKED)
+            item.setToolTip(fresh.text if fresh else "")
+            if fresh is not None and fresh.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING):
+                item.setForeground(QColor("#a94400"))
+            self.table.setItem(row, len(COLUMNS) - 1, item)
         self.detail.clear()
         self.last_outcome = None
         self._load_lineage(None)
@@ -515,8 +529,10 @@ class CalculationHistoryTab(QWidget):
         if len(chosen) == 1:
             self.detail.setHtml(self.report_html())
             state = ch.entry_status(chosen[0])
+            fresh = self.freshness.get(chosen[0].key) or sf.assess(self.db, chosen[0])
             self.statuses_label.setText(f"Readable: {state['readable']} · Comparable: {state['comparable']} · "
-                                        f"Reproducible: {state['reproducible']} ({state['reproducible_reason']})")
+                                        f"Reproducible: {state['reproducible']} ({state['reproducible_reason']})\n"
+                                        f"Sources: {fresh.text}")
         self._load_lineage(chosen[0] if len(chosen) == 1 else None)
         self._update_actions()
 
