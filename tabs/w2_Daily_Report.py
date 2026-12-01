@@ -561,6 +561,15 @@ class DailyReportWidget(DrillTabBase):
         button_layout.insertWidget(0, self.current_info_label)
         self.current_info_label.hide() 
 
+        # Phase 1: a well without sections is an inline state with an explicit action, not a modal prompt that
+        # interrupts the user as soon as the tab is opened (and blocked unattended launches).
+        self.create_section_btn = QPushButton("➕ Create section…")
+        self.create_section_btn.setObjectName("daily_report_create_section")
+        self.create_section_btn.setToolTip("This well has no sections yet. A daily report belongs to a section.")
+        self.create_section_btn.clicked.connect(self.create_section_for_current_well)
+        button_layout.insertWidget(1, self.create_section_btn)
+        self.create_section_btn.hide()
+
     def setup_managers(self):
         self.auto_save_manager = AutoSaveManager()
         self.auto_save_manager.enable_for_widget(
@@ -577,6 +586,7 @@ class DailyReportWidget(DrillTabBase):
         self.current_well_id = None
         self.current_info_label.clear()
         self.current_info_label.hide()
+        self.create_section_btn.hide()
         self.create_report_btn.setEnabled(False)
         self.refresh_report_timeline()
         self._empty_report_form()           # M102: no report values outlive their context
@@ -591,6 +601,7 @@ class DailyReportWidget(DrillTabBase):
             self.acknowledge_loaded_state()
         self.current_well = well_data
         self.current_well_id = well_id
+        self.create_section_btn.hide()
         self.refresh_report_timeline()
         if well_data:
             self.current_info_label.setText(f"Well: {well_data.get('name', '')}")
@@ -613,33 +624,35 @@ class DailyReportWidget(DrillTabBase):
                     self.create_report_btn.setEnabled(False)
                     self.status_manager.show_warning("DailyReport", "Select a section explicitly; this well has multiple sections.")
                 else:
-                    # اگر هیچ سکشنی وجود ندارد، از کاربر بپرسیم که آیا می‌خواهد یکی ایجاد کند
-                    reply = QMessageBox.question(
-                        self, "No Section",
-                        "This well has no sections. Would you like to create one now?",
-                        QMessageBox.Yes | QMessageBox.No
-                    )
-                    if reply == QMessageBox.Yes:
-                        from dialogs.hierarchy_dialogs import NewSectionDialog
-                        dialog = NewSectionDialog(self.db_manager, self, well_id)
-                        if dialog.exec():
-                            # بارگذاری مجدد سکشن‌ها و انتخاب اولین
-                            sections = self.db_manager.get_sections_by_well(well_id)
-                            if len(sections) == 1:
-                                self.sel_manager.select_section(sections[0]['id'], sections[0])
-                                self.create_report_btn.setEnabled(True)
-                            else:
-                                self.create_report_btn.setEnabled(False)
-                        else:
-                            self.create_report_btn.setEnabled(False)
-                    else:
-                        self.create_report_btn.setEnabled(False)
+                    # No section yet: say so inline and offer the action; never a modal on tab open (Phase 1).
+                    self.create_report_btn.setEnabled(False)
+                    self.create_section_btn.show()
+                    self.status_manager.show_warning(
+                        "DailyReport", "This well has no sections yet; create one to start daily reports.")
             else:
                 self.create_report_btn.setEnabled(True)
         else:
             self.current_info_label.hide()
             self.create_report_btn.setEnabled(False)
         
+    def create_section_for_current_well(self):
+        """Open the New Section dialog for the selected well (explicit user action only)."""
+        well_id = self.current_well_id
+        if not (self.db_manager and well_id):
+            return
+        from dialogs.hierarchy_dialogs import NewSectionDialog
+        dialog = NewSectionDialog(self.db_manager, self, well_id)
+        if not dialog.exec():
+            return
+        sections = self.db_manager.get_sections_by_well(well_id)
+        if sections:
+            self.create_section_btn.hide()
+        if len(sections) == 1:
+            self.sel_manager.select_section(sections[0]['id'], sections[0])
+            self.create_report_btn.setEnabled(True)
+        else:
+            self.create_report_btn.setEnabled(False)
+
     def on_section_changed(self, section_id, section_data):
         """وقتی سکشنی انتخاب می‌شود."""
         if not section_id:

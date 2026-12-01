@@ -224,7 +224,7 @@ class MainWindow(QMainWindow):
 
         # ✅ مرحله ۴: ساخت Tab Widget
         self.create_tab_widget()
-        self.setCentralWidget(self.tab_widget)
+        self.setCentralWidget(self._build_central_area())
 
         # ✅ مرحله ۵: ساخت Dock (بعد از tree_widget!)
         self.create_hierarchy_dock()
@@ -1218,6 +1218,7 @@ class MainWindow(QMainWindow):
         routes.connect(self.sel_manager.well_changed, self._show_selected_well)
         routes.connect(self.sel_manager.selection_cleared, self._show_no_selected_well)
         routes.connect(self.sel_manager.context_changed, self._show_context_path)
+        routes.connect(self.sel_manager.selection_cleared, self._refresh_context_bar)
         routes.connect(self.sel_manager.context_changed, self.calculation_history_tab.on_context_changed)
         routes.connect(self.sel_manager.context_changed, self.documents_tab.on_context_changed)
         # A bound method, not a lambda: Qt drops the connection when this window is destroyed. The process-wide
@@ -3075,15 +3076,57 @@ class MainWindow(QMainWindow):
 
     def _show_context_path(self, snapshot):
         """M102: status-bar context path; a resolution failure is shown, never a stale path."""
-        if not hasattr(self, "context_path_label"):
-            return
         from core import selection_context
         try:
             text = selection_context.path_text(selection_context.resolve(self.db_manager, snapshot))
         except Exception as exc:  # shown in the label and logged; the previous path is not kept
             logger.warning("Selection context could not be resolved: %s", type(exc).__name__)
             text = f"Context could not be resolved ({type(exc).__name__})"
-        self.context_path_label.setText(text)
+        self._context_path_text = text
+        if hasattr(self, "context_path_label"):
+            self.context_path_label.setText(text)
+        self._refresh_context_bar()
+
+    # ---- Phase 1: one well-context bar above every tab ----
+    def _build_central_area(self):
+        from ui.well_context_bar import WellContextBar
+
+        self.well_context_bar = WellContextBar(self)
+        container = QWidget(self)
+        container.setObjectName("mainCentralArea")
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.well_context_bar)
+        column.addWidget(self.tab_widget, 1)
+        self.tab_widget.currentChanged.connect(self._refresh_context_bar)
+        self._refresh_context_bar()
+        return container
+
+    def _global_tab_note(self, widget):
+        """What a tab that is not well-specific applies to; None for a well-scoped tab."""
+        notes = {
+            "home_tab": "Home — portfolio overview of all wells",
+            "reference_tab": "Reference data — applies to every well",
+        }
+        for attribute, note in notes.items():
+            if widget is not None and getattr(self, attribute, None) is widget:
+                return note
+        return None
+
+    def _refresh_context_bar(self, *_args):
+        bar = getattr(self, "well_context_bar", None)
+        if bar is None:
+            return
+        well_id = getattr(getattr(self, "sel_manager", None), "current_well_id", None)
+        has_well = bool(well_id)
+        path = getattr(self, "_context_path_text", None) if has_well else None
+        if has_well and not path:
+            data = self.sel_manager.current_well_data or {}
+            path = data.get("name") or f"well id {well_id}"
+        tabs = getattr(self, "tab_widget", None)
+        current = tabs.currentWidget() if tabs is not None else None
+        bar.show_context(path, has_well=has_well, global_note=self._global_tab_note(current))
 
     def _show_no_selected_well(self):
         if hasattr(self, 'current_well_label'):
