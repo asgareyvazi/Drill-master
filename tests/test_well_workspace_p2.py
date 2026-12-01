@@ -22,7 +22,8 @@ from tests.test_m74_well_architecture import ARCH  # noqa: E402
 
 J = [{"md": 0.0, "inc": 0.0, "azi": 0.0}, {"md": 300.0, "inc": 0.0, "azi": 0.0},
      {"md": 600.0, "inc": 30.0, "azi": 0.0}]
-ORDER = ["sections", "daily_reports", "survey", "architecture", "plans", "calculations", "data_quality", "documents"]
+ORDER = ["sections", "daily_reports", "survey", "architecture", "plans", "calculations", "data_quality", "documents",
+         "programs"]
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def test_an_empty_well_is_empty_not_zero_quality(env):
     assert [a.key for a in areas] == ORDER
     states = {a.key: a.state for a in areas}
     assert states == {**{k: ww.EMPTY for k in ORDER}, "data_quality": ww.OK}
-    assert ww.headline(areas) == "Nothing flagged. 7 area(s) empty."
+    assert ww.headline(areas) == "Nothing flagged. 8 area(s) empty."
     assert _by_key(areas)["survey"].summary == "No survey stations or revisions."
 
 
@@ -99,7 +100,8 @@ def test_populated_well_states_summaries_and_targets(env):
     assert targets == {"sections": "section_data_tab", "daily_reports": "daily_report_tab",
                        "survey": "trajectory_widget", "architecture": "wellbore_schematic_tab",
                        "plans": "trajectory_widget", "calculations": "calculation_history_tab",
-                       "data_quality": "data_quality", "documents": "documents_tab"}
+                       "data_quality": "data_quality", "documents": "documents_tab",
+                       "programs": "procedure_widget"}
     other = _by_key(ww.overview(manager, ids["B"][0]))                 # nothing leaks to another well
     assert all(a.state == ww.EMPTY for k, a in other.items() if k != "data_quality")
 

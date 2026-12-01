@@ -10,8 +10,10 @@ import copy
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QTableWidget,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+                               QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
 
 from core import procedure_program as pp
@@ -20,6 +22,7 @@ COLUMNS = ("Phase", "Activity", "Parallel / reminder", "Caution", "Responsible",
            "Legacy numbers")
 TEXT_KEYS = ("phase", "activity", "parallel", "caution", "responsible")
 EDITABLE = (pp.DRAFT, pp.CHANGES_REQUESTED, pp.APPROVED)
+BLOCKING_REF_BRUSH = QColor(255, 224, 178)           # amber: a reference that blocks submit / approve
 
 
 class ProcedureProgramDialog(QDialog):
@@ -32,6 +35,7 @@ class ProcedureProgramDialog(QDialog):
         self.head: Optional[dict] = None
         self.content: dict = pp.blank_content()
         self.ask_text = lambda title, label: QInputDialog.getText(self, title, label)
+        self.ask_confirm = lambda title, text: QMessageBox.question(self, title, text) == QMessageBox.Yes
         self.ask_path = lambda: QFileDialog.getSaveFileName(self, "Export program PDF", "program.pdf",
                                                             "PDF (*.pdf)")[0]
         from core.default_procedure_templates import default_procedure_templates
@@ -85,6 +89,11 @@ class ProcedureProgramDialog(QDialog):
         refs.addWidget(QLabel("Calculation case of this well:"))
         refs.addWidget(self.case_combo, 1)
         refs.addWidget(self.add_ref_btn)
+        self.update_refs_btn = QPushButton("Update stale references...")
+        self.update_refs_btn.setToolTip("Replace references to superseded calculations with the current case of this "
+                                        "well (you confirm each change; save a revision to keep it)")
+        self.update_refs_btn.clicked.connect(self.update_stale_references)
+        refs.addWidget(self.update_refs_btn)
         right.addLayout(refs)
         flow = QHBoxLayout()
         self.save_btn = QPushButton("Save revision")
@@ -155,11 +164,16 @@ class ProcedureProgramDialog(QDialog):
         self.type_edit.setText(c.get("procedure_type", ""))
         self.objective_edit.setText(c.get("objective", ""))
         self.table.setRowCount(len(c["steps"]))
-        refs = {}
+        refs, why, blocking = {}, {}, set()
         if self.head is not None or any(s["calc_refs"] for s in c["steps"]):
             for r in pp.evaluate_references(self.db, self.well_id, c):
                 refs.setdefault(r["step"], []).append(f"#{r['case_id']} {r['state']}"
                                                       + (f" [{r['label']}]" if r["label"] else ""))
+                why.setdefault(r["step"], []).append(f"case {r['case_id']} ({r['method'] or 'unknown method'}): "
+                                                     f"{r['state']}" + (f" - {'; '.join(r['reasons'])}"
+                                                                        if r["reasons"] else ""))
+                if r["state"] in pp.BLOCKING_REF_STATES:
+                    blocking.add(r["step"])
         for i, step in enumerate(c["steps"]):
             for j, key in enumerate(TEXT_KEYS):
                 self.table.setItem(i, j, QTableWidgetItem(step[key]))
@@ -172,6 +186,10 @@ class ProcedureProgramDialog(QDialog):
                                             for f in step["legacy_flags"]))):
                 item = QTableWidgetItem(text)
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                if col == 6 and why.get(i + 1):
+                    item.setToolTip("\n".join(why[i + 1]))
+                    if i + 1 in blocking:
+                        item.setBackground(QBrush(BLOCKING_REF_BRUSH))
                 self.table.setItem(i, col, item)
         self.history_list.clear()
         if self.head is not None:
@@ -198,6 +216,7 @@ class ProcedureProgramDialog(QDialog):
         allowed = pp.TRANSITIONS.get(status, {}) if status else {}
         for w in (self.title_edit, self.type_edit, self.objective_edit):
             w.setReadOnly(not editable)
+        self.update_refs_btn.setEnabled(editable)
         self.table.setEditTriggers(QTableWidget.AllEditTriggers if editable else QTableWidget.NoEditTriggers)
         for b in (self.add_step_btn, self.remove_step_btn, self.up_btn, self.down_btn, self.resolve_btn,
                   self.add_ref_btn, self.save_btn):
@@ -283,6 +302,43 @@ class ProcedureProgramDialog(QDialog):
         if all(r["case_id"] != ref["case_id"] for r in refs):
             refs.append(ref)
         self._show()
+
+    def update_stale_references(self) -> int:
+        """Phase 16: offer the current successor of every STALE reference; apply only what the engineer confirms.
+
+        A STALE reference without a CURRENT successor (e.g. the survey changed and nothing was re-run) is listed as
+        needing a re-run in Calc History. Changes stay in the editor until a revision is saved.
+        """
+        self._sync()
+        proposals, rerun = [], []
+        for r in pp.evaluate_references(self.db, self.well_id, self.content):
+            if r["state"] != pp.STALE:
+                continue
+            ref = next(x for x in self.content["steps"][r["step"] - 1]["calc_refs"] if x["case_id"] == r["case_id"])
+            new = pp.suggested_replacement(self.db, self.well_id, ref)
+            if new is None:
+                rerun.append(f"step {r['step']}: case {r['case_id']} - {'; '.join(r['reasons'])}")
+            else:
+                proposals.append((r["step"], r["case_id"], new["reference"]))
+        if not proposals and not rerun:
+            self.status.setText("No stale calculation reference in this program.")
+            return 0
+        applied = 0
+        if proposals:
+            lines = "\n".join(f"step {step}: case {old} -> case {new['case_id']} ({new['method'] or 'no method'})"
+                              for step, old, new in proposals)
+            if self.ask_confirm("Update stale references", f"Replace these references?\n{lines}"):
+                for step, old, new in proposals:
+                    self.content = pp.replace_reference(self.content, step, old, new)
+                    applied += 1
+        self._show()
+        parts = [f"{applied} reference(s) updated - save a revision to keep them."] if applied else []
+        if proposals and not applied:
+            parts.append("No reference changed.")
+        if rerun:
+            parts.append("Re-run needed in Calc History (no current case yet): " + " | ".join(rerun))
+        self.status.setText(" ".join(parts))
+        return applied
 
     # ---- persistence and workflow ----------------------------------------------------------------------------------
     def save(self) -> Optional[dict]:

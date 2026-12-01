@@ -1,8 +1,8 @@
 """Phase 2: the well workspace overview — one read-only summary of everything a well holds, with status.
 
 ``overview(db, well_id)`` returns one :class:`Area` per data area of the selected well (sections, daily reports,
-survey, architecture, directional plans, stored calculations, data quality, linked documents). Each area states
-what exists, a status and the screen that owns it:
+survey, architecture, directional plans, stored calculations, data quality, linked documents, operational programs).
+Each area states what exists, a status and the screen that owns it:
 
 * ``OK``        - data present and nothing flagged;
 * ``ATTENTION`` - data present but something needs review (validation errors, survey stations not frozen as a
@@ -136,6 +136,27 @@ def _quality(db, well_id: int) -> Area:
                 f"{len(issues)} issue(s), {errors} error(s) — {by_category}", "data_quality")
 
 
+def _programs(db, well_id: int) -> Area:
+    """Phase 16: operational programs, flagged when a program relies on a calculation that is no longer current."""
+    from core import procedure_program as pp
+
+    info = pp.program_reference_summary(db, well_id)
+    if not info["count"]:
+        return Area("programs", "Operational programs", EMPTY, "No revisioned program for this well.",
+                    "procedure_widget")
+    statuses = ", ".join(f"{k}: {v}" for k, v in sorted(info["by_status"].items()))
+    if not info["blocked"]:
+        return Area("programs", "Operational programs", OK,
+                    f"{info['count']} program(s) ({statuses}); every calculation reference is current",
+                    "procedure_widget")
+    worst = "; ".join(f"{b['title']!r} r{b['revision']} {b['status']}: {'/'.join(b['states'])}"
+                      for b in info["blocked"][:3])
+    more = f" (+{len(info['blocked']) - 3} more)" if len(info["blocked"]) > 3 else ""
+    return Area("programs", "Operational programs", ATTENTION,
+                f"{info['count']} program(s) ({statuses}); {len(info['blocked'])} rely on a calculation that is "
+                f"not current — {worst}{more}", "procedure_widget")
+
+
 def overview(db, well_id: Optional[int]) -> List[Area]:
     """Every area of the well in a fixed order (an empty list when no well is selected)."""
     if db is None or well_id is None:
@@ -145,7 +166,7 @@ def overview(db, well_id: Optional[int]) -> List[Area]:
     with db.session_scope() as session:
         areas = [fn(session, d, well_id) for fn in (_sections, _reports, _survey, _architecture, _plans)]
         documents = _documents(session, d, well_id)
-    return areas + [_calculations(db, well_id), _quality(db, well_id), documents]
+    return areas + [_calculations(db, well_id), _quality(db, well_id), documents, _programs(db, well_id)]
 
 
 def headline(areas: List[Area]) -> str:

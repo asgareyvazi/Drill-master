@@ -350,6 +350,75 @@ def evaluate_references(db, well_id: int, content: Dict[str, Any]) -> List[Dict[
     return rows
 
 
+def suggested_replacement(db, well_id: int, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Phase 16: for a STALE reference, the case of this well that supersedes it - or None.
+
+    The candidate is the newest case of the well that is either derived from the referenced case (clone /
+    recalculation, any depth) or a newer case of the same calculator. It is offered only when the candidate is itself
+    CURRENT, so a case on an outdated survey or architecture revision is never proposed (that needs a re-run first).
+    Nothing is changed here: the caller shows the proposal and the engineer decides.
+    """
+    from core.database import CalculationCase
+
+    if evaluate_reference(db, well_id, ref)["state"] != STALE:
+        return None
+    with db.session_scope() as session:
+        case = session.get(CalculationCase, ref.get("case_id"))
+        case_id, calculator = case.id, case.calculator
+        cases = session.query(CalculationCase.id, CalculationCase.parent_id, CalculationCase.calculator).filter(
+            CalculationCase.well_id == case.well_id, CalculationCase.id > case.id).all()
+    lineage = {case_id}
+    for cid, parent, _calc in sorted(cases):
+        if parent in lineage:
+            lineage.add(cid)
+    candidates = [cid for cid, _parent, calc in cases if cid in lineage or calc == calculator]
+    if not candidates:
+        return None
+    new_ref = reference_for_case(db, max(candidates))
+    state = evaluate_reference(db, well_id, new_ref)
+    if state["state"] != CURRENT:
+        return None
+    return {"reference": new_ref, "label": state["label"]}
+
+
+def replace_reference(content: Dict[str, Any], step_number: int, old_case_id: int,
+                      new_ref: Dict[str, Any]) -> Dict[str, Any]:
+    """A copy of ``content`` with one step reference replaced (the original is not modified).
+
+    If the new case is already linked to that step, the old reference is simply removed (no duplicates).
+    """
+    import copy as _copy
+
+    out = _copy.deepcopy(content)
+    steps = out.get("steps") or []
+    if not 1 <= int(step_number) <= len(steps):
+        raise ProgramError("VALIDATION", f"step {step_number} does not exist")
+    refs = steps[int(step_number) - 1].get("calc_refs") or []
+    index = next((i for i, r in enumerate(refs) if r.get("case_id") == old_case_id), None)
+    if index is None:
+        raise ProgramError("VALIDATION", f"step {step_number} does not reference calculation case {old_case_id}")
+    if any(r.get("case_id") == new_ref.get("case_id") for r in refs):
+        del refs[index]
+    else:
+        refs[index] = dict(new_ref)
+    return out
+
+
+def program_reference_summary(db, well_id: int) -> Dict[str, Any]:
+    """Per-well counts for the workspace overview: programs by status and those with blocking references."""
+    programs = list_programs(db, well_id)
+    by_status: Dict[str, int] = {}
+    blocked: List[Dict[str, Any]] = []
+    for row in programs:
+        by_status[row["status"]] = by_status.get(row["status"], 0) + 1
+        states = [r["state"] for r in evaluate_references(db, well_id, row["content"])]
+        bad = sorted({s for s in states if s in BLOCKING_REF_STATES})
+        if bad:
+            blocked.append({"title": row["title"], "status": row["status"], "revision": row["revision"],
+                            "states": bad})
+    return {"count": len(programs), "by_status": by_status, "blocked": blocked}
+
+
 def readiness(db, well_id: int, content: Dict[str, Any]) -> Dict[str, List[str]]:
     """Blocking problems (submit / approve refused) and warnings (shown, never hidden)."""
     blocking: List[str] = []
