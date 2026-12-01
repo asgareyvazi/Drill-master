@@ -1792,8 +1792,8 @@
    "guarded": false,
    "lines": [
     22,
-    335,
-    356
+    355,
+    376
    ],
    "module": "PySide6"
   },

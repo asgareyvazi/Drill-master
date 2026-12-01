@@ -636,13 +636,8 @@ class TrajectoryWidget(DrillTabBase):
     def on_well_changed(self, well_id, well_data):
         """Override DrillTabBase - sync با combo داخلی"""
         self.current_well_id = well_id
-        # Sync internal combo
-        self.well_combo.blockSignals(True)
-        for i in range(self.well_combo.count()):
-            if self.well_combo.itemData(i) == well_id:
-                self.well_combo.setCurrentIndex(i)
-                break
-        self.well_combo.blockSignals(False)
+        # Sync internal combo (Phase 1: reloads once for a well created after the picker was filled)
+        self.sync_well_picker(self.well_combo, well_id, self.load_wells)
         
         self.load_sections(well_id)
         self.update_tabs()

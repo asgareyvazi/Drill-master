@@ -2805,13 +2805,8 @@ class PlanningWidget(DrillTabBase):
         self.current_section_id = None
         name = well_data.get("name", str(well_id)) if well_data else str(well_id)
         
-        # Sync combo
-        self.well_combo.blockSignals(True)
-        for i in range(self.well_combo.count()):
-            if self.well_combo.itemData(i) == well_id:
-                self.well_combo.setCurrentIndex(i)
-                break
-        self.well_combo.blockSignals(False)
+        # Sync combo (Phase 1: reloads once for a well created after the picker was filled)
+        self.sync_well_picker(self.well_combo, well_id, self.populate_wells)
         
         # Load sections
         self.load_sections(well_id)

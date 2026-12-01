@@ -137,3 +137,28 @@ def test_daily_report_on_a_well_without_sections_asks_nothing_modal(window, monk
     win.tab_widget.setCurrentWidget(win.daily_report_tab)
     _pump(0.4)
     assert not tab.create_section_btn.isVisibleTo(win)
+
+
+# ------------------------------------------------------------------------------------------------ stale well pickers
+@pytest.mark.parametrize("tab_attr", ["planning_widget", "equipment_widget", "trajectory_widget"])
+def test_tab_well_picker_follows_a_well_created_after_start(window, tab_attr):  # noqa: F811
+    """Defect found by the launch probe: the tab's own Well combo was filled once at start-up; selecting a well
+    created later left the combo on the PREVIOUS well while the tab loaded the new one."""
+    from core.database import Well
+
+    win, db, ids = window
+    win.navigate_to({"type": "well", "id": ids["alpha"]})
+    tab = getattr(win, tab_attr)
+    win.tab_widget.setCurrentWidget(tab)
+    _pump(0.3)
+    with db.session_scope() as session:
+        alpha = session.get(Well, ids["alpha"])
+        well = Well(name=f"SYN-LATE-{tab_attr}", code=f"SYN-L-{tab_attr[:4]}", project_id=alpha.project_id)
+        session.add(well)
+        session.flush()
+        late_id = well.id
+    win.navigate_to({"type": "well", "id": late_id})
+    win.tab_widget.setCurrentWidget(tab)
+    _pump(0.4)
+    assert tab.well_combo.currentData() == late_id, (tab_attr, tab.well_combo.currentText())
+    assert f"SYN-LATE-{tab_attr}" in tab.well_combo.currentText()

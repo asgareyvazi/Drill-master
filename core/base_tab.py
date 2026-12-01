@@ -286,6 +286,26 @@ class DrillTabBase(QWidget):
         """Called when well selection changes. Override in subclass."""
         pass
 
+    def sync_well_picker(self, combo, well_id, reload=None) -> bool:
+        """Show ``well_id`` in this tab's own well picker (signals blocked); True when it is listed.
+
+        Phase 1 (found by ``tools/dev/launch_probe.py``): pickers are filled once, so a well created after that
+        was missing and the picker kept showing the PREVIOUS well while the tab loaded the new one. A missing well
+        now reloads the list once (``reload``); if it is still missing the placeholder (index 0) is shown - never
+        another well.
+        """
+        combo.blockSignals(True)
+        try:
+            index = combo.findData(well_id) if well_id else -1
+            if index < 0 and well_id and reload is not None:
+                reload()                       # the tab's own fill; it may unblock signals, so block again
+                combo.blockSignals(True)
+                index = combo.findData(well_id)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            return index >= 0
+        finally:
+            combo.blockSignals(False)
+
     def select_well_from_picker(self, well_id) -> bool:
         """M124 (D7): a tab's own well picker selects the well for the WHOLE application.
 
