@@ -45,6 +45,8 @@ BIT_RUN_SCOPE = "SCENARIO — BIT RUN COST PER LENGTH (user-entered costs, not r
 BIT_RUN_METHOD = "m130.bit_run_cost"     # = core.bit_runs.COST_METHOD (guarded by test_m130)
 MUD_SCOPE = "SCREENING — MUD EVALUATION FROM A DDR MUD REPORT (not a mud programme)"   # M133
 MUD_METHOD = "m133.mud_evaluation"      # = core.mud_engineering.MUD_METHOD (guarded by test_m133)
+WELLBORE_STABILITY_METHOD = "p9.wellbore_stability.kirsch_mc_vertical"   # = core.wellbore_stability.METHOD_ID
+WELLBORE_STABILITY_SCOPE = "SCREENING — WELLBORE STABILITY MUD-WEIGHT WINDOW (Kirsch + Mohr-Coulomb, vertical well)"
 REPORT_TEMPLATE_VERSION = 1
 
 # table -> (display source, scope statement)
@@ -140,7 +142,9 @@ def _adapters():
                             row.method, row.method_version, row.created_at,
                             CEMENT_SCOPE if row.method in CEMENT_METHODS else
                             BIT_RUN_SCOPE if row.method == BIT_RUN_METHOD else
-                            MUD_SCOPE if row.method == MUD_METHOD else _w13_scope(row.calculator),
+                            MUD_SCOPE if row.method == MUD_METHOD else
+                            WELLBORE_STABILITY_SCOPE if row.method == WELLBORE_STABILITY_METHOD else
+                            _w13_scope(row.calculator),
                             row.inputs or {}, row.results or {}, f"case #{row.parent_id}" if row.parent_id else "",
                             wellbore_id=row.wellbore_id)
 
@@ -558,6 +562,10 @@ def _recalculate_entry(entry: HistoryEntry, db=None) -> Dict[str, Any]:
         from core import bit_runs as br               # M130: frozen run figures; DDR changes are reported
 
         return br.verify_case(db, entry.inputs, entry.results, entry.version)
+    if entry.table == "calculation_cases" and entry.method == WELLBORE_STABILITY_METHOD:
+        from core import wellbore_stability as wsb    # Phase 9: repeated from the frozen inputs, nothing written
+
+        return wsb.verify_case(entry.inputs, entry.results, entry.version)
     if entry.table == "calculation_cases" and entry.method == MUD_METHOD:
         from core import mud_engineering as me        # M133: frozen mud report values; source changes reported
 
@@ -775,6 +783,11 @@ def save_recalculation(db, entry: HistoryEntry, outcome: Dict[str, Any]) -> Dict
 
         return me.save_rerun(db, entry.record_id, entry.inputs, outcome, well_id=entry.well_id,
                              wellbore_id=entry.wellbore_id, name=entry.name)
+    if entry.table == "calculation_cases" and entry.method == WELLBORE_STABILITY_METHOD:
+        from core import wellbore_stability as wsb    # Phase 9: same frozen inputs and method, linked rerun_of
+
+        return wsb.save_rerun(db, entry.record_id, entry.inputs, outcome, well_id=entry.well_id,
+                              wellbore_id=entry.wellbore_id, name=entry.name)
     if not outcome.get("values"):
         raise ValueError(f"Nothing to store: recalculation status {outcome.get('status')}.")
     method_changed = outcome.get("method_matches") is False

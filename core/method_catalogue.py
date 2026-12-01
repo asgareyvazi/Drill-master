@@ -235,6 +235,7 @@ def _case_services() -> List[CatalogueEntry]:
     from core import hydraulics_hb_annulus_exact
     from core import surge_swab_open_end
     from core import hydraulics_hb_eccentric
+    from core import wellbore_stability
 
     def entry(module, title, family, reference, limits, blocker=""):
         label = _label(getattr(module, "LABEL", ""))
@@ -310,6 +311,13 @@ def _case_services() -> List[CatalogueEntry]:
               "Separate from M372 and M423 (unchanged); 6-30 distinct-WOB steps at constant RPM; declared WOB basis "
               "(surface or downhole), never converted; LAD optimum may be non-unique; not robust to WOB errors; "
               "not a validated downhole method"),
+        entry(wellbore_stability, "Wellbore stability mud-weight window (Kirsch + Mohr-Coulomb)", "Geomechanics",
+              "Kirsch (1898) wall stresses, plane strain; Mohr-Coulomb in sorted principal effective stresses; "
+              "tensile initiation 3Sh - SH - Pp + T0; implementation verified against plane-elasticity equilibrium "
+              "and compatibility (P9 tests)",
+              "Vertical well with principal stresses; linear-elastic, isotropic, impermeable wall; no thermal, "
+              "poroelastic, anisotropy or chemical effects; zero breakout; high-pressure shear not assessed",
+              "Deviated wells / stress rotation (needs a reviewed source and owner decision)"),
         entry(bit_dull_grade, "Bit dull grade record (IADC)", "Drilling performance",
               "IADC dull grading system (roller-cone 1987; fixed-cutter IADC/SPE 23939, 1992) code set",
               "Record, validation and per-well ordering only; no remaining-life or wear prediction"),

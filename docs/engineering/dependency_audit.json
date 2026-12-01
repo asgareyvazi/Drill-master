@@ -33,7 +33,7 @@
  },
  "catalogue": {
   "approved": 0,
-  "entries": 70,
+  "entries": 71,
   "rows": [
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
@@ -57,7 +57,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 43,
+    "evidence_tests": 44,
     "licence": "own code (product licence)",
     "method_id": "engine.mse",
     "status": "IMPLEMENTED",
@@ -104,6 +104,7 @@
      "test_release_e2e.py",
      "test_verify_artifact_bytes.py",
      "test_w12_risk_assessment_m26.py",
+     "test_wellbore_stability_p9.py",
      "test_windows_release_gate_contract.py"
     ]
    },
@@ -548,6 +549,17 @@
      "test_single_source_guard.py",
      "test_w13_fishing_result_ui.py",
      "test_windows_release_gate_contract.py"
+    ]
+   },
+   {
+    "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
+    "evidence_tests": 2,
+    "licence": "own code (product licence)",
+    "method_id": "p9.wellbore_stability.kirsch_mc_vertical",
+    "status": "IMPLEMENTED",
+    "tests": [
+     "test_wellbore_stability_gui_p9.py",
+     "test_wellbore_stability_p9.py"
     ]
    },
    {
@@ -2835,6 +2847,15 @@
    "module": "PySide6"
   },
   {
+   "file": "tabs/wellbore_stability_panel.py",
+   "guarded": false,
+   "lines": [
+    13,
+    14
+   ],
+   "module": "PySide6"
+  },
+  {
    "file": "core/database.py",
    "guarded": true,
    "lines": [
@@ -2978,6 +2999,14 @@
     99,
     108,
     112
+   ],
+   "module": "matplotlib"
+  },
+  {
+   "file": "tabs/wellbore_stability_panel.py",
+   "guarded": true,
+   "lines": [
+    128
    ],
    "module": "matplotlib"
   },
@@ -3328,7 +3357,7 @@
    "file": "core/calculation_history.py",
    "guarded": false,
    "lines": [
-    224
+    228
    ],
    "module": "sqlalchemy"
   },
@@ -3441,7 +3470,7 @@
    "file": "core/method_catalogue.py",
    "guarded": false,
    "lines": [
-    350
+    358
    ],
    "module": "sqlalchemy"
   },

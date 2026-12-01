@@ -2679,6 +2679,8 @@ class PlanningWidget(DrillTabBase):
         self.drilling_params_tab = DrillingParamsTab(self.db, self)
         self.mud_params_tab = MudParamsTab(self.db, self)
         self.material_inventory_tab = MaterialInventoryTab(self.db, self)
+        from tabs.wellbore_stability_panel import WellboreStabilityPanel     # Phase 9: mud-weight window workspace
+        self.wellbore_stability_tab = WellboreStabilityPanel(self.db, self)
 
 
         self.tab_widget.addTab(self.lookahead_tab, "📅 7 Days Lookahead")
@@ -2689,6 +2691,7 @@ class PlanningWidget(DrillTabBase):
         self.tab_widget.addTab(self.drilling_params_tab, "⚙️ Drilling Params")
         self.tab_widget.addTab(self.mud_params_tab, "🧪 Mud Params")
         self.tab_widget.addTab(self.material_inventory_tab, "📦 Material Inventory")
+        self.tab_widget.addTab(self.wellbore_stability_tab, "🪨 Wellbore Stability")
 
         main_layout.addWidget(self.tab_widget)
 
@@ -2796,6 +2799,7 @@ class PlanningWidget(DrillTabBase):
         for sub in (self.lookahead_tab, self.npt_tab, self.code_tab, self.milestones_tab):
             sub.set_current_well(None)
         self.well_plan_tab.clear_chart()
+        self.wellbore_stability_tab.set_current_well(None)
         self.reset_context_view(pickers=(self.well_combo,), table_roots=(self,))
 
     def on_well_changed(self, well_id, well_data):
@@ -2833,6 +2837,7 @@ class PlanningWidget(DrillTabBase):
         self.drilling_params_tab.set_current_well(well_id)
         self.mud_params_tab.set_current_well(well_id)
         self.material_inventory_tab.set_current_well(well_id)
+        self.wellbore_stability_tab.set_current_well(well_id, name)
         
         self.status_bar.showMessage(f"Well: {name}", 3000)
         self.current_report_id = None

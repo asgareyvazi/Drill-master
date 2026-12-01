@@ -24,7 +24,7 @@ def test_committed_registry_is_current():
 def test_one_row_per_catalogue_method_and_ids_unique():
     entries = mc.catalogue()
     rows = _rows(reg.render())
-    assert len(rows) == len(entries) == 70
+    assert len(rows) == len(entries) == 71          # P9: wellbore stability (Geomechanics) added
     ids = [e.method_id for e in entries]
     assert len(set(ids)) == len(ids)
     for e, row in zip(entries, rows):
@@ -33,7 +33,7 @@ def test_one_row_per_catalogue_method_and_ids_unique():
 
 def test_no_method_is_approved():
     text = reg.render()
-    assert "| NOT APPROVED — OWNER REVIEW REQUIRED | 70 |" in text
+    assert "| NOT APPROVED — OWNER REVIEW REQUIRED | 71 |" in text          # P9 stability added
     for row in _rows(text):
         assert "| APPROVED |" not in row
     assert not mc.OWNER_APPROVALS
