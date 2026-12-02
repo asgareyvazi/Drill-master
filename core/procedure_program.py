@@ -292,50 +292,209 @@ def reference_for_case(db, case_id: int) -> Dict[str, Any]:
                 "method_version": case.method_version, "results_sha256": results_sha256(case.results)}
 
 
+def _verified_source_identity(session, kind: str, revision_id: int, well_id: int) -> Optional[Dict[str, Any]]:
+    """Stable geometry identity for a source revision; corrupt, foreign or missing sources are not comparable."""
+    from core import database as d
+
+    if kind == "survey":
+        row = session.get(d.SurveyRevision, revision_id)
+        if row is None or row.well_id != well_id:
+            return None
+        try:
+            stations = json.loads(row.stations_json or "[]")
+            if not isinstance(stations, list):
+                return None
+            from core.survey_revisions import stations_sha256
+
+            if stations_sha256(stations) != row.stations_sha256:
+                return None
+        except (TypeError, ValueError, KeyError):
+            return None
+        return {"kind": kind, "well_id": row.well_id, "wellbore_id": row.wellbore_id,
+                "stations_sha256": row.stations_sha256, "azimuth_reference": row.azimuth_reference,
+                "depth_datum": row.depth_datum, "method": row.method, "method_version": row.method_version}
+    if kind == "architecture":
+        row = session.get(d.WellArchitectureRevision, revision_id)
+        if row is None or row.well_id != well_id:
+            return None
+        try:
+            components = json.loads(row.components_json or "[]")
+            if not isinstance(components, list):
+                return None
+            from core.well_architecture import components_sha256
+
+            if components_sha256(components) != row.components_sha256:
+                return None
+        except (TypeError, ValueError, KeyError):
+            return None
+        return {"kind": kind, "well_id": row.well_id, "wellbore_id": row.wellbore_id,
+                "components_sha256": row.components_sha256, "schema_version": row.schema_version}
+    return None
+
+
+_SCOPE_FIELDS = frozenset({
+    "scope", "scopeid", "scopekey", "well", "wellid", "wellbore", "wellboreid",
+    "section", "sectionid", "sectionname", "sectionfrom", "sectionto", "sectiondepth",
+    "sectionstart", "sectionend", "sectionstartmd", "sectionendmd", "sectiondepthfrom", "sectiondepthto",
+    "interval", "intervalid", "intervalname", "depthinterval", "depthfrom", "depthto", "fromdepth", "todepth",
+    "frommd", "tomd", "topmd", "bottommd", "startmd", "endmd", "targetdepth", "targetmd",
+})
+
+
+def _normal_scope_key(value: Any) -> str:
+    import re
+
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())
+
+
+def _is_scope_field(value: Any) -> bool:
+    key = _normal_scope_key(value)
+    if key in _SCOPE_FIELDS:
+        return True
+    if "section" in key and any(part in key for part in ("name", "id", "from", "to", "start", "end", "depth")):
+        return True
+    return "depth" in key and any(part in key for part in ("from", "to", "start", "end", "top", "bottom", "target"))
+
+
+def _scope_value(value: Any) -> Any:
+    """Unwrap widget-capture metadata without dropping a declared unit or structured interval."""
+    if isinstance(value, dict):
+        if "value" in value:
+            out = {"value": _scope_value(value["value"])}
+            if value.get("unit") not in (None, ""):
+                out["unit"] = value["unit"]
+            return out
+        return {str(key): _scope_value(child) for key, child in sorted(value.items()) if key != "label"}
+    if isinstance(value, list):
+        return [_scope_value(child) for child in value]
+    return value
+
+
+def _case_scope_signature(case) -> Optional[str]:
+    """Only declared wellbore/section/depth scope, not changing operating inputs, defines replacement scope."""
+    if not isinstance(case.inputs, dict):
+        return None
+    fields = []
+
+    def walk(value: Any, path: tuple = ()) -> None:
+        if isinstance(value, dict):
+            label = value.get("label")
+            if label is not None and _is_scope_field(label) and "value" in value:
+                fields.append(("label:" + _normal_scope_key(label), _scope_value(value["value"])))
+            for key, child in value.items():
+                if key == "label":
+                    continue
+                if _is_scope_field(key):
+                    fields.append(("/".join((*map(str, path), str(key))), _scope_value(child)))
+                walk(child, (*path, key))
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                walk(child, (*path, index))
+
+    try:
+        walk(case.inputs)
+        return json.dumps(sorted(fields, key=lambda item: (item[0], json.dumps(item[1], sort_keys=True))),
+                          sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _same_case_scope(older, newer) -> bool:
+    if older.well_id != newer.well_id or older.wellbore_id != newer.wellbore_id:
+        return False
+    old_scope, new_scope = _case_scope_signature(older), _case_scope_signature(newer)
+    return old_scope is not None and old_scope == new_scope
+
+
+def _case_source_integrity(session, case) -> List[str]:
+    """Reject unverified/mis-scoped source pins before calling a case current or offering it as a replacement."""
+    from core import calculation_history as ch
+
+    inputs = case.inputs if isinstance(case.inputs, dict) else {}
+    invalid = []
+    for kind, revision_id in (("survey", ch.survey_ref(inputs)),
+                              ("architecture", ch.architecture_ref(inputs))):
+        if revision_id is not None and _verified_source_identity(session, kind, revision_id, case.well_id) is None:
+            invalid.append(f"the referenced {kind} revision id {revision_id} is missing, belongs to another well, "
+                           "or fails its stored SHA-256 check")
+    return invalid
+
+
 def evaluate_reference(db, well_id: int, ref: Dict[str, Any], *, labels: Optional[Dict[str, str]] = None
                        ) -> Dict[str, Any]:
-    """State of one reference for this well: CURRENT, STALE, MISSING, ALTERED, FOREIGN_WELL or NOT_WELL_SPECIFIC."""
+    """State of one reference using immutable case identity and canonical source-dependency freshness."""
     from core import calculation_history as ch
-    from core.database import CalculationCase, SurveyRevision, WellArchitectureRevision
+    from core.database import CalculationCase
 
     labels = _catalogue_labels() if labels is None else labels
-    out = {"case_id": ref.get("case_id"), "method": ref.get("method", ""), "state": CURRENT, "reasons": [],
+    out = {"case_id": ref.get("case_id"), "method": ref.get("method", ""),
+           "method_version": ref.get("method_version", ""), "state": CURRENT, "reasons": [],
            "label": labels.get(ref.get("method", ""), "")}
+    entry = None
+    reasons: List[str] = []
+    altered: List[str] = []
     with db.session_scope() as session:
         case = session.get(CalculationCase, ref.get("case_id"))
         if case is None:
             out.update(state=MISSING, reasons=["the referenced calculation case no longer exists"])
             return out
         out["label"] = labels.get(case.method, out["label"])
+        out["method"], out["method_version"] = case.method, case.method_version
         if case.well_id is None:
             out.update(state=NOT_WELL_SPECIFIC, reasons=["the case has no well (a global W13 case)"])
             return out
         if case.well_id != int(well_id):
             out.update(state=FOREIGN_WELL, reasons=[f"the case belongs to well {case.well_id}"])
             return out
+        if ref.get("method") and ref["method"] != case.method:
+            altered.append("the referenced method id no longer matches the stored case")
+        if ref.get("method_version") and ref["method_version"] != case.method_version:
+            altered.append("the referenced method version no longer matches the stored case")
         if ref.get("results_sha256") and results_sha256(case.results) != ref["results_sha256"]:
-            out.update(state=ALTERED, reasons=["the stored results no longer match the hash taken at reference time"])
+            altered.append("the stored results no longer match the hash taken at reference time")
+        if altered:
+            out.update(state=ALTERED, reasons=altered)
             return out
-        reasons = []
-        child = session.query(CalculationCase.id).filter(CalculationCase.parent_id == case.id).order_by(
-            CalculationCase.id.desc()).first()
-        if child is not None:
-            reasons.append(f"case {child.id} was derived from it (clone / recalculation)")
-        newer = session.query(CalculationCase.id).filter(
-            CalculationCase.well_id == case.well_id, CalculationCase.calculator == case.calculator,
-            CalculationCase.id > case.id).order_by(CalculationCase.id.desc()).first()
-        if newer is not None and (child is None or newer.id != child.id):
-            reasons.append(f"a newer {case.calculator!r} case {newer.id} exists for this well")
-        inputs = case.inputs if isinstance(case.inputs, dict) else {}
-        for used, model, what in ((ch.survey_ref(inputs), SurveyRevision, "survey"),
-                                  (ch.architecture_ref(inputs), WellArchitectureRevision, "architecture")):
-            if used is None:
-                continue
-            latest = session.query(model.id).filter(model.well_id == case.well_id).order_by(model.id.desc()).first()
-            if latest is not None and latest.id != used:
-                reasons.append(f"it used {what} revision id {used}; the latest is id {latest.id}")
-        if reasons:
-            out.update(state=STALE, reasons=reasons)
+
+        altered.extend(_case_source_integrity(session, case))
+        signature = _case_scope_signature(case)
+        if signature is not None:
+            later = session.query(CalculationCase).filter(
+                CalculationCase.well_id == case.well_id, CalculationCase.wellbore_id == case.wellbore_id,
+                CalculationCase.id > case.id).order_by(CalculationCase.id).all()
+            descendants = set()
+            for candidate in later:
+                if candidate.parent_id == case.id or candidate.parent_id in descendants:
+                    descendants.add(candidate.id)
+            same_calculator = [candidate for candidate in later if candidate.calculator == case.calculator and
+                               _case_scope_signature(candidate) == signature]
+            same_scope_descendants = [candidate for candidate in later if candidate.id in descendants and
+                                      _case_scope_signature(candidate) == signature]
+            if same_scope_descendants:
+                latest_child = max(same_scope_descendants, key=lambda row: row.id)
+                reasons.append(f"case {latest_child.id} was derived from it (clone / recalculation)")
+            if same_calculator:
+                latest = max(same_calculator, key=lambda row: row.id)
+                if not same_scope_descendants or latest.id != max(same_scope_descendants, key=lambda row: row.id).id:
+                    reasons.append(f"a newer {case.calculator!r} case {latest.id} exists for this well")
+
+        entry = ch.HistoryEntry("Calculation case", "calculation_cases", case.id, case.well_id, case.name,
+                                case.method, case.method_version, case.created_at, "", case.inputs or {},
+                                case.results or {}, f"case #{case.parent_id}" if case.parent_id else "",
+                                wellbore_id=case.wellbore_id)
+
+    if altered:
+        out.update(state=ALTERED, reasons=altered)
+        return out
+
+    from core import source_freshness as sf
+
+    freshness = sf.assess(db, entry)
+    if freshness.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING):
+        reasons.extend(source.text for source in freshness.sources
+                       if source.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING))
+    if reasons:
+        out.update(state=STALE, reasons=reasons)
     return out
 
 
@@ -351,12 +510,12 @@ def evaluate_references(db, well_id: int, content: Dict[str, Any]) -> List[Dict[
 
 
 def suggested_replacement(db, well_id: int, ref: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Phase 16: for a STALE reference, the case of this well that supersedes it - or None.
+    """Offer a current, same-wellbore/same-section-and-depth-scope successor for engineer confirmation.
 
-    The candidate is the newest case of the well that is either derived from the referenced case (clone /
-    recalculation, any depth) or a newer case of the same calculator. It is offered only when the candidate is itself
-    CURRENT, so a case on an outdated survey or architecture revision is never proposed (that needs a re-run first).
-    Nothing is changed here: the caller shows the proposal and the engineer decides.
+    A same-calculator replacement must retain its method id/version. A differently named calculation is considered
+    only through explicit case-parent lineage, and the result reports any method/version change to the caller. Other
+    operating inputs may legitimately differ on a rerun. Source revisions are not treated as scope: the candidate
+    must independently pass the canonical freshness and source-integrity checks before it is offered.
     """
     from core.database import CalculationCase
 
@@ -364,21 +523,34 @@ def suggested_replacement(db, well_id: int, ref: Dict[str, Any]) -> Optional[Dic
         return None
     with db.session_scope() as session:
         case = session.get(CalculationCase, ref.get("case_id"))
-        case_id, calculator = case.id, case.calculator
-        cases = session.query(CalculationCase.id, CalculationCase.parent_id, CalculationCase.calculator).filter(
-            CalculationCase.well_id == case.well_id, CalculationCase.id > case.id).all()
-    lineage = {case_id}
-    for cid, parent, _calc in sorted(cases):
-        if parent in lineage:
-            lineage.add(cid)
-    candidates = [cid for cid, _parent, calc in cases if cid in lineage or calc == calculator]
-    if not candidates:
-        return None
-    new_ref = reference_for_case(db, max(candidates))
-    state = evaluate_reference(db, well_id, new_ref)
-    if state["state"] != CURRENT:
-        return None
-    return {"reference": new_ref, "label": state["label"]}
+        if case is None or case.well_id != int(well_id):
+            return None
+        scope = _case_scope_signature(case)
+        if scope is None:
+            return None
+        candidates = session.query(CalculationCase).filter(
+            CalculationCase.well_id == case.well_id, CalculationCase.wellbore_id == case.wellbore_id,
+            CalculationCase.id > case.id).order_by(CalculationCase.id).all()
+        lineage = {case.id}
+        for candidate in candidates:
+            if candidate.parent_id in lineage:
+                lineage.add(candidate.id)
+        eligible = [candidate for candidate in candidates if
+                    (candidate.id in lineage or candidate.calculator == case.calculator) and
+                    _case_scope_signature(candidate) == scope and
+                    (candidate.id in lineage or
+                     (candidate.method == case.method and candidate.method_version == case.method_version))]
+        eligible.sort(key=lambda row: row.id, reverse=True)
+        candidate_ids = [row.id for row in eligible]
+        old_method, old_version = case.method, case.method_version
+    for candidate_id in candidate_ids:
+        new_ref = reference_for_case(db, candidate_id)
+        state = evaluate_reference(db, well_id, new_ref)
+        if state["state"] == CURRENT:
+            return {"reference": new_ref, "label": state["label"],
+                    "method_changed": (new_ref["method"], new_ref["method_version"]) != (old_method, old_version),
+                    "previous_method": old_method, "previous_method_version": old_version}
+    return None
 
 
 def replace_reference(content: Dict[str, Any], step_number: int, old_case_id: int,

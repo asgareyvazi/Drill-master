@@ -319,17 +319,26 @@ class ProcedureProgramDialog(QDialog):
             if new is None:
                 rerun.append(f"step {r['step']}: case {r['case_id']} - {'; '.join(r['reasons'])}")
             else:
-                proposals.append((r["step"], r["case_id"], new["reference"]))
+                proposals.append((r["step"], r["case_id"], new))
         if not proposals and not rerun:
             self.status.setText("No stale calculation reference in this program.")
             return 0
         applied = 0
         if proposals:
-            lines = "\n".join(f"step {step}: case {old} -> case {new['case_id']} ({new['method'] or 'no method'})"
-                              for step, old, new in proposals)
+            def proposal_line(step, old, suggestion):
+                new_ref = suggestion["reference"]
+                line = f"step {step}: case {old} -> case {new_ref['case_id']} ({new_ref['method'] or 'no method'})"
+                if suggestion.get("method_changed"):
+                    previous = f"{suggestion['previous_method'] or 'no method'}@{suggestion['previous_method_version'] or 'unversioned'}"
+                    current = f"{new_ref['method'] or 'no method'}@{new_ref['method_version'] or 'unversioned'}"
+                    line += f" [METHOD/VERSION CHANGE: {previous} -> {current}]"
+                return line
+
+            lines = "\n".join(proposal_line(step, old, suggestion)
+                              for step, old, suggestion in proposals)
             if self.ask_confirm("Update stale references", f"Replace these references?\n{lines}"):
-                for step, old, new in proposals:
-                    self.content = pp.replace_reference(self.content, step, old, new)
+                for step, old, suggestion in proposals:
+                    self.content = pp.replace_reference(self.content, step, old, suggestion["reference"])
                     applied += 1
         self._show()
         parts = [f"{applied} reference(s) updated - save a revision to keep them."] if applied else []

@@ -182,3 +182,80 @@ def test_procedures_dialog_shows_why_and_updates_a_stale_reference(window):  # n
         if dialog is not None:
             dialog.close()
             _pump(0.1)
+
+
+def _scoped_case(db, wid, name, section, *, depth_from=1000.0, depth_to=2000.0, wellbore_id=None,  # noqa: F811
+                 method="w13.hydraulics.circulating_system", method_version="1", parent_id=None):
+    inputs = {"section": {"label": "Section", "value": section},
+              "depth_from": {"label": "Depth from", "value": depth_from, "unit": "m"},
+              "depth_to": {"label": "Depth to", "value": depth_to, "unit": "m"}, "flow": name}
+    return cc.save_case(db, calculator="Hydraulics", name=name, inputs=inputs, results={"p": name},
+                        method=method, method_version=method_version, well_id=wid, wellbore_id=wellbore_id,
+                        parent_id=parent_id)
+
+
+def test_newer_case_in_a_different_section_is_not_a_stale_successor(db):  # noqa: F811
+    wid = db.test_well_id
+    old = _scoped_case(db, wid, "SYN 8-1/2 run", "8-1/2 in")
+    _scoped_case(db, wid, "SYN 6-1/8 run", "6-1/8 in")
+    ref = pp.reference_for_case(db, old["id"])
+    assert pp.evaluate_reference(db, wid, ref)["state"] == pp.CURRENT
+    assert pp.suggested_replacement(db, wid, ref) is None
+
+
+def test_same_scope_newer_calculator_version_needs_review_but_is_not_auto_proposed(db):  # noqa: F811
+    wid = db.test_well_id
+    old = _scoped_case(db, wid, "SYN version 1", "8-1/2 in", method_version="1")
+    _scoped_case(db, wid, "SYN version 2", "8-1/2 in", method_version="2")
+    ref = pp.reference_for_case(db, old["id"])
+    assert pp.evaluate_reference(db, wid, ref)["state"] == pp.STALE
+    assert pp.suggested_replacement(db, wid, ref) is None
+
+
+def test_replacement_does_not_cross_wellbore(db):  # noqa: F811
+    from core.database import Wellbore
+
+    wid = db.test_well_id
+    with db.session_scope() as session:
+        original = Wellbore(well_id=wid, name="SYN original", wellbore_type="original")
+        sidetrack = Wellbore(well_id=wid, name="SYN sidetrack", wellbore_type="sidetrack")
+        session.add_all([original, sidetrack])
+        session.flush()
+        original_id, sidetrack_id = original.id, sidetrack.id
+    old = _scoped_case(db, wid, "SYN original run", "8-1/2 in", wellbore_id=original_id)
+    _scoped_case(db, wid, "SYN sidetrack run", "8-1/2 in", wellbore_id=sidetrack_id)
+    ref = pp.reference_for_case(db, old["id"])
+    assert pp.evaluate_reference(db, wid, ref)["state"] == pp.CURRENT
+    assert pp.suggested_replacement(db, wid, ref) is None
+
+
+def test_lineaged_method_change_is_proposed_only_with_an_explicit_confirmation_detail(db):  # noqa: F811
+    wid = db.test_well_id
+    old = _scoped_case(db, wid, "SYN method 1", "8-1/2 in", method="syn.method.one", method_version="1")
+    rerun = _scoped_case(db, wid, "SYN method 2", "8-1/2 in", method="syn.method.two", method_version="2",
+                         parent_id=old["id"])
+    got = pp.suggested_replacement(db, wid, pp.reference_for_case(db, old["id"]))
+    assert got["reference"]["case_id"] == rerun["id"]
+    assert got["method_changed"] is True
+    assert (got["previous_method"], got["previous_method_version"]) == ("syn.method.one", "1")
+
+
+def test_architecture_dependency_must_be_current_and_the_rerun_must_match_scope(db):  # noqa: F811
+    from core import well_architecture as wa
+    from tests.test_m74_well_architecture import ARCH
+
+    wid = db.test_well_id
+    first = wa.save_revision(db, wid, ARCH)
+    old = cc.save_case(db, calculator="Architecture consumer", name="SYN arch rev 1",
+                       inputs={"architecture_revision_id": {"label": "architecture", "value": first["id"]},
+                               "section": {"label": "Section", "value": "8-1/2 in"}},
+                       results={"r": 1}, method="syn.architecture.consumer", method_version="1", well_id=wid)
+    second = wa.save_revision(db, wid, ARCH, parent_id=first["id"])
+    rerun = cc.save_case(db, calculator="Architecture consumer", name="SYN arch rev 2",
+                         inputs={"architecture_revision_id": {"label": "architecture", "value": second["id"]},
+                                 "section": {"label": "Section", "value": "8-1/2 in"}},
+                         results={"r": 2}, method="syn.architecture.consumer", method_version="1", well_id=wid)
+    ref = pp.reference_for_case(db, old["id"])
+    assert pp.evaluate_reference(db, wid, ref)["state"] == pp.STALE
+    got = pp.suggested_replacement(db, wid, ref)
+    assert got["reference"]["case_id"] == rerun["id"]

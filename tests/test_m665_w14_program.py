@@ -298,8 +298,13 @@ def test_a_case_on_an_old_survey_revision_is_stale(db):  # noqa: F811
     second = sr.save_revision(db, wid, rows + [{"md": 600.0, "inc": 6.0, "azi": 41.0}], mode="replace",
                               parent_id=first["id"], azimuth_reference="grid", depth_datum="RKB")
     state = pp.evaluate_reference(db, wid, ref)
+    assert (first["revision"], second["revision"]) == (1, 2)
     assert state["state"] == pp.STALE
-    assert state["reasons"] == [f"it used survey revision id {first['id']}; the latest is id {second['id']}"]
+    assert len(state["reasons"]) == 1
+    assert state["reasons"][0].startswith(
+        "Uses survey revision 1; 1 newer revision(s) exist, the newest is revision 2 "
+        "(a correction / continuation of the one used).")
+    assert "NOT recalculated" in state["reasons"][0]
 
 
 def test_stale_references_block_submit_and_a_reference_going_stale_blocks_approval(db, people):  # noqa: F811
