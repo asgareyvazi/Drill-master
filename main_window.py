@@ -2122,13 +2122,33 @@ class MainWindow(QMainWindow):
         return dialog
 
     def open_workspace_target(self, target: str) -> bool:
-        """Phase 2: Well Info > Well workspace "Open": show the tab that owns the area (or the DQ workspace)."""
+        """Open an owning top-level or nested engineering workspace from Well Info."""
         if target == "data_quality":
             return self.open_data_quality() is not None
-        tab = getattr(self, target, None)
+        root_name, separator, child_hint = str(target).partition("::")
+        tab = getattr(self, root_name, None)
         if tab is None or self.tab_widget.indexOf(tab) < 0:
             return False
+        nested = None
+        if separator:
+            from PySide6.QtWidgets import QTabWidget
+
+            widgets = ([tab] if isinstance(tab, QTabWidget) else []) + tab.findChildren(QTabWidget)
+            needle = "".join(character for character in child_hint.casefold() if character.isalnum())
+            if not needle:
+                return False
+            matches = [(tabs, index) for tabs in widgets for index in range(tabs.count())
+                       if needle in "".join(character for character in tabs.tabText(index).casefold()
+                                             if character.isalnum())]
+            exact = [(tabs, index) for tabs, index in matches
+                     if "".join(character for character in tabs.tabText(index).casefold() if character.isalnum())
+                     == needle]
+            if not matches:
+                return False
+            nested = (exact or matches)[0]
         self.tab_widget.setCurrentWidget(tab)
+        if nested is not None:
+            nested[0].setCurrentIndex(nested[1])
         return True
 
     def open_data_quality_target(self, target):

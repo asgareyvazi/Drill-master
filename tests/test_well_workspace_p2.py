@@ -22,8 +22,8 @@ from tests.test_m74_well_architecture import ARCH  # noqa: E402
 
 J = [{"md": 0.0, "inc": 0.0, "azi": 0.0}, {"md": 300.0, "inc": 0.0, "azi": 0.0},
      {"md": 600.0, "inc": 30.0, "azi": 0.0}]
-ORDER = ["sections", "daily_reports", "survey", "architecture", "plans", "calculations", "data_quality", "documents",
-         "programs"]
+ORDER = ["sections", "daily_reports", "survey", "architecture", "casing_runs", "bha", "fluids", "formations", "plans",
+         "calculations", "data_quality", "documents", "programs"]
 
 
 @pytest.fixture
@@ -50,7 +50,7 @@ def test_an_empty_well_is_empty_not_zero_quality(env):
     assert [a.key for a in areas] == ORDER
     states = {a.key: a.state for a in areas}
     assert states == {**{k: ww.EMPTY for k in ORDER}, "data_quality": ww.OK}
-    assert ww.headline(areas) == "Nothing flagged. 8 area(s) empty."
+    assert ww.headline(areas) == "Nothing flagged. 12 area(s) empty."
     assert _by_key(areas)["survey"].summary == "No survey stations or revisions."
 
 
@@ -75,6 +75,19 @@ def test_populated_well_states_summaries_and_targets(env):
     assert got["data_quality"].state == ww.ATTENTION
     assert got["data_quality"].summary.startswith("1 issue(s), 1 error(s) — Daily report incomplete: 1")
 
+    with manager.session_scope() as session:
+        q = session.execute
+        q(text("INSERT INTO casing_reports(well_id, report_date, report_name, casing_type) "
+               "VALUES (:w, '2026-01-02', 'SYN casing run', 'Surface')"), {"w": well})
+        q(text("INSERT INTO bha_reports(well_id, bha_name, bha_data_json) VALUES (:w, 'SYN BHA', '[]')"), {"w": well})
+        q(text("INSERT INTO bit_reports(well_id, report_date, report_name, bit_records_json) "
+               "VALUES (:w, '2026-01-02', 'SYN bit', '[]')"), {"w": well})
+        q(text("INSERT INTO downhole_equipment(well_id, equipment_data_json) VALUES (:w, '[]')"), {"w": well})
+        q(text("INSERT INTO mud_reports(well_id, report_date, mw, pv, yp) "
+               "VALUES (:w, '2026-01-02', 12.5, 24, 18)"), {"w": well})
+        q(text("INSERT INTO formation_reports(well_id, report_name, formations_json) "
+               "VALUES (:w, 'SYN formations', '[{\"name\":\"SYN F1\"},{\"name\":\"SYN F2\"}]')"), {"w": well})
+
     first = sr.save_revision(manager, well, J, depth_datum="RKB", azimuth_reference="true")
     arch = wa.save_revision(manager, well, ARCH, survey_revision_id=first["id"])
     save_case(manager, calculator="SYN", name="SYN T&D", inputs={"wob": {"label": "WOB", "value": 10.0},
@@ -85,6 +98,15 @@ def test_populated_well_states_summaries_and_targets(env):
     assert got["survey"].summary.startswith("1 revision(s); newest revision 1 (3 stations, true, datum RKB, ")
     assert got["architecture"].state == ww.OK and got["architecture"].summary.startswith(
         f"1 revision(s); newest revision 1: {arch['component_count']} component(s), 0 validation error(s)")
+    assert got["casing_runs"].state == ww.OK
+    assert got["casing_runs"].summary == "1 casing report(s); 0 casing calculation(s); latest report 2026-01-02; " \
+                                             "architecture rev 1: 3 string(s)"
+    assert got["bha"].state == ww.OK and got["bha"].summary.startswith(
+        "1 BHA report(s); 1 bit record(s); 1 downhole-equipment record(s); latest BHA 'SYN BHA'")
+    assert got["fluids"].state == ww.OK and got["fluids"].summary == (
+        "1 mud report(s); latest 2026-01-02; recorded MW 12.5, PV 24, YP 18 (stored values; see report for units)")
+    assert got["formations"].state == ww.OK and got["formations"].summary.startswith(
+        "1 formation report(s); 2 named interval(s) in reports; 2 interval(s) in the newest architecture")
     calc = got["calculations"]
     assert calc.state == ww.OK
     # 3 results: the case, the survey revision and the architecture revision (both are history entries)
@@ -98,10 +120,12 @@ def test_populated_well_states_summaries_and_targets(env):
     assert ww.headline(list(got.values())).startswith("Needs review: Stored calculations, Data quality.")
     targets = {k: a.target for k, a in got.items()}
     assert targets == {"sections": "section_data_tab", "daily_reports": "daily_report_tab",
-                       "survey": "trajectory_widget", "architecture": "wellbore_schematic_tab",
-                       "plans": "trajectory_widget", "calculations": "calculation_history_tab",
-                       "data_quality": "data_quality", "documents": "documents_tab",
-                       "programs": "procedure_widget"}
+                       "survey": "trajectory_widget", "architecture": "wellbore_schematic_tab::Architecture",
+                       "casing_runs": "section_data_tab::Casing Report", "bha": "downhole_tab::BHA",
+                       "fluids": "drilling_report_tab::Mud Report",
+                       "formations": "downhole_tab::Formation Evaluation", "plans": "trajectory_widget",
+                       "calculations": "calculation_history_tab", "data_quality": "data_quality",
+                       "documents": "documents_tab", "programs": "procedure_widget"}
     other = _by_key(ww.overview(manager, ids["B"][0]))                 # nothing leaks to another well
     assert all(a.state == ww.EMPTY for k, a in other.items() if k != "data_quality")
 
@@ -134,6 +158,20 @@ def test_well_info_workspace_panel_navigates_in_the_main_window(window):  # noqa
     assert dialog is not None and dialog.isVisible()
     dialog.close()
     _pump(0.1)
+
+    for route, root, title in (("downhole_tab::BHA", win.downhole_tab, "BHA"),
+                               ("downhole_tab::Formation Evaluation", win.downhole_tab, "Formation Evaluation"),
+                               ("drilling_report_tab::Mud Report", win.drilling_report_tab, "Mud Report"),
+                               ("section_data_tab::Casing Report", win.section_data_tab, "Casing Report"),
+                               ("wellbore_schematic_tab::Architecture", win.wellbore_schematic_tab, "Architecture")):
+        assert win.open_workspace_target(route) is True
+        from PySide6.QtWidgets import QTabWidget
+
+        matches = [(tabs, i) for tabs in root.findChildren(QTabWidget) for i in range(tabs.count())
+                   if title.casefold() in tabs.tabText(i).casefold()]
+        assert matches and matches[0][0].tabText(matches[0][0].currentIndex()) == matches[0][0].tabText(matches[0][1])
+        assert win.tab_widget.currentWidget() is root
+    assert win.open_workspace_target("downhole_tab::not-a-real-workspace") is False
 
 
 def test_main_window_current_well_follows_every_selection_path(window):  # noqa: F811

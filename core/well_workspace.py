@@ -1,7 +1,8 @@
 """Phase 2: the well workspace overview — one read-only summary of everything a well holds, with status.
 
 ``overview(db, well_id)`` returns one :class:`Area` per data area of the selected well (sections, daily reports,
-survey, architecture, directional plans, stored calculations, data quality, linked documents, operational programs).
+survey, architecture, casing/tubular runs, BHA/bit/equipment, mud reports, formations, directional plans, stored
+calculations, data quality, linked documents and operational programs).
 Each area states what exists, a status and the screen that owns it:
 
 * ``OK``        - data present and nothing flagged;
@@ -84,14 +85,122 @@ def _architecture(session, d, well_id: int) -> Area:
     n = revs.count()
     if not n:
         return Area("architecture", "Well architecture", EMPTY, "No architecture revision saved.",
-                    "wellbore_schematic_tab")
+                    "wellbore_schematic_tab::Architecture")
     last = revs.order_by(d.WellArchitectureRevision.revision.desc()).first()
     checks = _validation(last.validation_json)
     errors, warnings = len(checks.get("errors") or []), len(checks.get("warnings") or [])
     state = ATTENTION if errors else OK
     return Area("architecture", "Well architecture", state,
                 f"{n} revision(s); newest revision {last.revision}: {last.component_count} component(s), "
-                f"{errors} validation error(s), {warnings} warning(s)", "wellbore_schematic_tab")
+                f"{errors} validation error(s), {warnings} warning(s)", "wellbore_schematic_tab::Architecture")
+
+
+def _casing_runs(session, d, well_id: int) -> Area:
+    reports = session.query(d.CasingReport).filter(d.CasingReport.well_id == well_id)
+    report_count = reports.count()
+    latest_report = reports.order_by(d.CasingReport.report_date.desc(), d.CasingReport.id.desc()).first()
+    designs = session.query(d.CasingCalculationRecord).filter(d.CasingCalculationRecord.well_id == well_id).count()
+    architecture = session.query(d.WellArchitectureRevision).filter(
+        d.WellArchitectureRevision.well_id == well_id).order_by(d.WellArchitectureRevision.revision.desc()).first()
+    if not report_count and not designs and architecture is None:
+        return Area("casing_runs", "Casing & tubulars", EMPTY,
+                    "No casing report, casing calculation or architecture revision.", "section_data_tab::Casing Report")
+
+    details = [f"{report_count} casing report(s)", f"{designs} casing calculation(s)"]
+    state = OK
+    if latest_report is not None:
+        details.append(f"latest report {_date(latest_report.report_date)}")
+    if architecture is not None:
+        try:
+            components = json.loads(architecture.components_json)
+            from core import well_architecture as wa
+
+            if wa.components_sha256(components) != architecture.components_sha256:
+                raise ValueError("component hash mismatch")
+            strings = sum(1 for item in components if item.get("kind") in wa.STRINGS)
+            details.append(f"architecture rev {architecture.revision}: {strings} string(s)")
+        except (TypeError, ValueError, AttributeError):
+            state = ATTENTION
+            details.append(f"architecture rev {architecture.revision} could not be verified")
+    return Area("casing_runs", "Casing & tubulars", state, "; ".join(details), "section_data_tab::Casing Report")
+
+
+def _bha_drillstring(session, d, well_id: int) -> Area:
+    bha = session.query(d.BHAReport).filter(d.BHAReport.well_id == well_id)
+    bits = session.query(d.BitReport).filter(d.BitReport.well_id == well_id)
+    equipment = session.query(d.DownholeEquipment).filter(d.DownholeEquipment.well_id == well_id)
+    bha_count, bit_count, equipment_count = bha.count(), bits.count(), equipment.count()
+    if not bha_count and not bit_count and not equipment_count:
+        return Area("bha", "BHA, drillstring & bit", EMPTY,
+                    "No BHA, bit or downhole-equipment record.", "downhole_tab::BHA")
+    latest = bha.order_by(d.BHAReport.created_at.desc(), d.BHAReport.id.desc()).first() if bha_count else None
+    summary = f"{bha_count} BHA report(s); {bit_count} bit record(s); {equipment_count} downhole-equipment record(s)"
+    if latest is not None:
+        summary += f"; latest BHA {latest.bha_name!r} ({_date(latest.created_at)})"
+    return Area("bha", "BHA, drillstring & bit", OK, summary, "downhole_tab::BHA")
+
+
+def _drilling_fluids(session, d, well_id: int) -> Area:
+    reports = session.query(d.MudReport).filter(d.MudReport.well_id == well_id)
+    n = reports.count()
+    if not n:
+        return Area("fluids", "Drilling fluids & mud reports", EMPTY,
+                    "No daily mud/fluid sample recorded.", "drilling_report_tab::Mud Report")
+    latest = reports.order_by(d.MudReport.report_date.desc(), d.MudReport.id.desc()).first()
+    values = [(label, getattr(latest, field)) for label, field in (("MW", "mw"), ("PV", "pv"), ("YP", "yp"))]
+    measured = [f"{label} {value:g}" for label, value in values if value is not None]
+    missing = [label for label, value in values if value is None]
+    summary = f"{n} mud report(s); latest {_date(latest.report_date)}"
+    if measured:
+        summary += "; recorded " + ", ".join(measured) + " (stored values; see report for units)"
+    if missing:
+        summary += "; not recorded: " + ", ".join(missing)
+    state = ATTENTION if not measured else OK
+    return Area("fluids", "Drilling fluids & mud reports", state, summary, "drilling_report_tab::Mud Report")
+
+
+def _formations(session, d, well_id: int) -> Area:
+    reports = session.query(d.FormationReport).filter(d.FormationReport.well_id == well_id)
+    rows = reports.order_by(d.FormationReport.created_at.desc(), d.FormationReport.id.desc()).all()
+    revision = session.query(d.WellArchitectureRevision).filter(
+        d.WellArchitectureRevision.well_id == well_id).order_by(d.WellArchitectureRevision.revision.desc()).first()
+    named = 0
+    for row in rows:
+        data = row.formations_json
+        if isinstance(data, str):
+            try:
+                data = json.loads(data)
+            except (TypeError, ValueError):
+                data = None
+        if isinstance(data, list):
+            named += sum(1 for item in data if isinstance(item, dict) and str(item.get("name") or "").strip())
+    architecture_intervals = 0
+    architecture_invalid = False
+    if revision is not None:
+        try:
+            components = json.loads(revision.components_json)
+            from core import well_architecture as wa
+
+            if wa.components_sha256(components) == revision.components_sha256:
+                architecture_intervals = sum(1 for item in components if item.get("kind") == "formation")
+            else:
+                architecture_invalid = True
+        except (TypeError, ValueError, AttributeError):
+            architecture_invalid = True
+    count = len(rows)
+    if not count and not architecture_intervals and not architecture_invalid:
+        return Area("formations", "Formation data", EMPTY, "No formation report or architecture interval.",
+                    "downhole_tab::Formation Evaluation")
+    state = ATTENTION if architecture_invalid else OK
+    summary = f"{count} formation report(s); {named} named interval(s) in reports"
+    if architecture_intervals:
+        summary += f"; {architecture_intervals} interval(s) in the newest architecture"
+    if architecture_invalid:
+        summary += f"; architecture rev {revision.revision} could not be verified"
+    if count and named == 0 and not architecture_intervals:
+        state = ATTENTION
+        summary += "; no named formation interval is available to inspect"
+    return Area("formations", "Formation data", state, summary, "downhole_tab::Formation Evaluation")
 
 
 def _plans(session, d, well_id: int) -> Area:
@@ -164,7 +273,9 @@ def overview(db, well_id: Optional[int]) -> List[Area]:
     from core import database as d
 
     with db.session_scope() as session:
-        areas = [fn(session, d, well_id) for fn in (_sections, _reports, _survey, _architecture, _plans)]
+        areas = [fn(session, d, well_id) for fn in (
+            _sections, _reports, _survey, _architecture, _casing_runs, _bha_drillstring, _drilling_fluids,
+            _formations, _plans)]
         documents = _documents(session, d, well_id)
     return areas + [_calculations(db, well_id), _quality(db, well_id), documents, _programs(db, well_id)]
 

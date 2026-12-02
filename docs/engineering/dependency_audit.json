@@ -145,7 +145,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 85,
+    "evidence_tests": 86,
     "licence": "own code (product licence)",
     "method_id": "engine.casing",
     "status": "IMPLEMENTED",
@@ -234,6 +234,7 @@
      "test_well_control_kill_sheet.py",
      "test_well_control_kill_sheet_cross_process.py",
      "test_well_control_kill_sheet_persistence.py",
+     "test_well_workspace_p2.py",
      "test_wellbore_scope_display.py"
     ]
    },
@@ -1803,7 +1804,7 @@
     11,
     14,
     19,
-    631
+    641
    ],
    "module": "PySide6"
   },
@@ -1996,8 +1997,10 @@
    "file": "core/ui_scale.py",
    "guarded": false,
    "lines": [
-    36,
-    51
+    41,
+    83,
+    130,
+    113
    ],
    "module": "PySide6"
   },
@@ -2408,7 +2411,8 @@
     23,
     24,
     25,
-    2854
+    2134,
+    2874
    ],
    "module": "PySide6"
   },
@@ -2867,8 +2871,8 @@
    "file": "tabs/well_workspace_panel.py",
    "guarded": false,
    "lines": [
-    12,
-    13
+    13,
+    14
    ],
    "module": "PySide6"
   },
@@ -3367,7 +3371,7 @@
    "file": "app.py",
    "guarded": true,
    "lines": [
-    713
+    723
    ],
    "module": "sqlalchemy"
   },

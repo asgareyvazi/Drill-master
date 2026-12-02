@@ -1,8 +1,9 @@
 """Phase 2: Well Info › Well workspace — the read-only overview of the selected well (``core.well_workspace``).
 
-One row per area (sections, daily reports, survey, architecture, directional plans, stored calculations, data
-quality, linked documents) with its status and summary. "Open" (or a double-click) goes to the screen that owns
-the area through the ``navigate`` callback (``MainWindow.open_workspace_target``). The overview is computed when a
+One row per area (sections, daily reports, survey, architecture, casing runs, BHA/bit/equipment, mud reports,
+formations, directional plans, stored calculations, data quality, linked documents and programs) with its status and
+summary. "Open" (or a double-click) goes to the owning top-level or nested engineering workspace through the
+``navigate`` callback (``MainWindow.open_workspace_target``). The overview is computed when a
 well is selected and the panel is visible, and again on "Refresh"; it never writes or recalculates anything.
 """
 from __future__ import annotations
