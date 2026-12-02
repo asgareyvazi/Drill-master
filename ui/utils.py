@@ -3,13 +3,12 @@
 UI Utilities - توابع کمکی یکپارچه برای رابط کاربری
 جایگزین ui/helper.py و ui/utils.py قبلی
 """
-from PySide6.QtWidgets import (
-    QScrollArea, QWidget, QVBoxLayout, QPushButton,
-    QMessageBox, QApplication
-)
+from PySide6.QtWidgets import QScrollArea, QPushButton, QMessageBox, QApplication
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QFont
+from PySide6.QtGui import QIcon
 import logging
+
+from core.ui_scale import apply_font_scale, button_font_size_px
 
 logger = logging.getLogger(__name__)
 
@@ -79,13 +78,8 @@ def create_styled_button(
         "normal": "8px 16px",
         "large": "12px 24px",
     }
-    font_size_map = {
-        "small": "10px",
-        "normal": "11px",
-        "large": "13px",
-    }
     padding = padding_map.get(size, "8px 16px")
-    font_size = font_size_map.get(size, "11px")
+    font_size = f"{button_font_size_px(size)}px"
 
     btn.setStyleSheet(f"""
         QPushButton {{
@@ -111,6 +105,7 @@ def create_styled_button(
             color: #ccc;
         }}
     """)
+    apply_font_scale(btn)
 
     if tooltip:
         btn.setToolTip(tooltip)

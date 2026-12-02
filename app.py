@@ -9,14 +9,14 @@ import logging.handlers
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QApplication, QMessageBox, QDialog, QSplashScreen
+    QApplication, QMessageBox, QDialog, QSplashScreen, QWidget
 )
 from PySide6.QtGui import (
     QFont, QPixmap, QPainter, QColor,
     QLinearGradient, QBrush
 )
 
-from PySide6.QtCore import Qt, QRect, QTimer, QEventLoop
+from PySide6.QtCore import Qt, QRect, QTimer, QEventLoop, QEvent
 
 from core.database import (
     DatabaseManager,
@@ -183,6 +183,8 @@ class DrillMasterApp(QApplication):
 
         self.setFont(QFont("Segoe UI", 10))
         self.setStyle("Fusion")
+        from core.ui_scale import install_application_font_scaling
+        install_application_font_scaling(self)
 
         self.db_manager = None
         self.user = None
@@ -196,6 +198,14 @@ class DrillMasterApp(QApplication):
             os.environ["DRILLMASTER_ENV"] = "production"
 
         self.initialize()
+
+    def notify(self, receiver, event):
+        """Scale pixel-font stylesheets at the point Qt applies them across the desktop UI."""
+        delivered = super().notify(receiver, event)
+        if isinstance(receiver, QWidget) and event.type() == QEvent.Type.StyleChange:
+            from core.ui_scale import stylesheet_changed
+            stylesheet_changed(receiver)
+        return delivered
 
     @staticmethod
     def _needs_first_run_bootstrap() -> bool:
