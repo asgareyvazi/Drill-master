@@ -9,7 +9,7 @@ from typing import Optional
 from PySide6.QtCore import QRect, QSize, QTimer, Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+    QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -338,13 +338,12 @@ class WellboreSchematicTab(DrillTabBase):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
-        self.completion_table = QTableWidget(0, 3)
+        self.completion_table = QTableWidget(0, 6)
         self.completion_table.setHorizontalHeaderLabels([
-            "Type", "Depth(m)", "Length(m)"
+            "Type", "Label", "Depth (m)", "Length (m)", "OD (in)", "OD source"
         ])
-        self.completion_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.Stretch
-        )
+        self.completion_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.completion_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.completion_table.setMaximumHeight(200)
         layout.addWidget(self.completion_table)
 
@@ -789,6 +788,23 @@ class WellboreSchematicTab(DrillTabBase):
                 row, 3, QTableWidgetItem(f.lithology)
             )
 
+        from core.wellbore_schematic_engine import completion_od_status
+
+        self.completion_table.setRowCount(0)
+        for item in self.schematic.completion:
+            row = self.completion_table.rowCount()
+            self.completion_table.insertRow(row)
+            values = (item.element_type.value, item.label or "—", f"{item.depth_m:g}",
+                      f"{item.length_m:g}" if item.length_m is not None else "—",
+                      f"{item.od_inch:g}" if item.od_inch is not None else "—",
+                      completion_od_status(item.od_inch, item.od_source_status))
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 5:
+                    cell.setToolTip("Source OD is recorded only when the source status says RECORDED; "
+                                    "missing OD/length is not filled from a display default.")
+                self.completion_table.setItem(row, column, cell)
+
         self._is_loading = False
 
     def _on_casing_table_changed(self, item):
@@ -1050,17 +1066,7 @@ class WellboreSchematicTab(DrillTabBase):
             item = dlg.get_item()
             if item:
                 self.schematic.completion.append(item)
-                row = self.completion_table.rowCount()
-                self.completion_table.insertRow(row)
-                self.completion_table.setItem(
-                    row, 0, QTableWidgetItem(etype.value)
-                )
-                self.completion_table.setItem(
-                    row, 1, QTableWidgetItem(f"{item.depth_m:.0f}")
-                )
-                self.completion_table.setItem(
-                    row, 2, QTableWidgetItem(f"{item.length_m:.0f}")
-                )
+                self._sync_tables_to_schematic()
                 self.refresh_drawing()
 
     def _remove_completion_item(self):
@@ -1068,7 +1074,7 @@ class WellboreSchematicTab(DrillTabBase):
         row = self.completion_table.currentRow()
         if 0 <= row < len(self.schematic.completion):
             self.schematic.completion.pop(row)
-            self.completion_table.removeRow(row)
+            self._sync_tables_to_schematic()
             self.refresh_drawing()
 
     # ==================== Zoom ====================
@@ -1128,7 +1134,7 @@ class WellboreSchematicTab(DrillTabBase):
             notes.append(f"imported from well id {report['owner_well_id']} after confirmation")
         if report["dropped_bindings"]:
             notes.append("library reference dropped (snapshot altered): " + ", ".join(report["dropped_bindings"]))
-        missing = [m for m in report["missing"] if "weight_ppf" in m or "skipped" in m]
+        missing = [m for m in report["missing"] if "weight_ppf" in m or "skipped" in m or "completion" in m]
         if missing:
             notes.append(f"{len(missing)} value(s) not recorded")
         self.last_document_report = report

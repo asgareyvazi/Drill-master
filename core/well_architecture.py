@@ -1,17 +1,19 @@
 """Immutable well architecture revisions (M74).
 
 A revision freezes the well's architecture: sections, casing strings,
-liners, tubing, shoes, formations, packers, cement (TOC) and accessories.
-Values are canonical (MD in metres, sizes in inches); an unknown value is
-``None`` and is never replaced by zero. Validation rules are listed in
-``validate``; a revision with errors is refused. The schematic is generated
-from the stored records through the existing ``wellbore_schematic_engine``,
-and ``cement_annulus`` derives annular intervals for the cement worksheet
-from the same records (WORKSHEET: nominal sizes unless an average caliper
-is declared; excess only when declared, open hole only - M89).
-``casing_inputs`` (M89) hands a string's geometry to the casing-strength
-calculator with the origin of every value; material properties are never
-inferred.
+liners, tubing, shoes, formations, packers, cement (TOC) and typed completion
+equipment. Values are canonical (MD in metres, sizes in inches); an unknown
+value is ``None`` and is never replaced by zero. Typed completion records
+preserve their element type, label, depth, optional length/OD, color and OD
+source status across schematic/revision round-trips. Validation rules are
+listed in ``validate``; a revision with errors is refused. The schematic is
+generated from the stored records through the existing
+``wellbore_schematic_engine``, and ``cement_annulus`` derives annular
+intervals for the cement worksheet from the same records (WORKSHEET: nominal
+sizes unless an average caliper is declared; excess only when declared, open
+hole only - M89). ``casing_inputs`` (M89) hands a string's geometry to the
+casing-strength calculator with the origin of every value; material
+properties are never inferred.
 """
 
 from __future__ import annotations
@@ -24,19 +26,30 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
-ARCHITECTURE_VERSION = "M74 well architecture v1"
+ARCHITECTURE_V1_VERSION = "M74 well architecture v1"
+ARCHITECTURE_VERSION = "M74 well architecture v2 (typed completion)"
+SUPPORTED_ARCHITECTURE_VERSIONS = (ARCHITECTURE_V1_VERSION, ARCHITECTURE_VERSION)
 KINDS = ("section", "casing", "liner", "tubing", "shoe", "formation", "packer", "cement", "accessory")
 STRINGS = ("casing", "liner", "tubing")
 INTERVAL_KINDS = ("section", "casing", "liner", "tubing", "formation", "cement")
 POINT_KINDS = ("shoe", "packer", "accessory")
-NUMERIC = ("top_md", "bottom_md", "od_in", "id_in", "hole_in", "weight_ppf")
-TEXT = ("kind", "name", "grade", "note")
+NUMERIC = ("top_md", "bottom_md", "od_in", "id_in", "hole_in", "weight_ppf", "length_m")
+TEXT = ("kind", "name", "grade", "note", "completion_type", "color", "od_source_status")
+COMPLETION_TYPES = frozenset({
+    "xmas_tree", "wellhead", "conductor", "surface_casing", "intermediate_casing", "production_casing", "liner",
+    "casing", "tubing", "packer", "perforations", "cement", "formation", "drill_string", "bit", "mwd", "motor",
+    "stabilizer", "bridge_plug", "sand_screen", "sliding_sleeve", "safety_valve", "gas_lift_valve", "depth_label",
+    "annotation",
+})
 DEPTH_TOLERANCE = 0.01   # m: a shoe "at" a string bottom
 BINDING_KEY = "tubular_reference"   # M184: core.engineering.reference_binding.BINDING_KEY
 CEMENT_WORKSHEET_VERSION = "M89 cement annulus worksheet v1"
 CEMENT_WORKSHEET_METHOD = "m89.cement_annulus"
 CASING_SOURCE_VERSION = "M89 casing inputs from architecture v1"
 MAX_EXCESS_PCT = 500.0
+REVISION_EXPORT_SCHEMA = "drillmaster.well-architecture-revision/1"
+REVISION_EXPORT_SCOPE_NOTE = ("Unsigned data export of a stored immutable architecture revision. The components SHA-256 "
+                              "covers components only; it is not a digital signature or engineering approval.")
 
 
 class ArchitectureError(ValueError):
@@ -78,14 +91,34 @@ def normalize(components: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str, Any]
 
 
 def validate(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Validate the current v2 schema, including typed-completion metadata."""
+    return _validate(components, typed_completion=True)
+
+
+def validate_v1(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Replay the original M74 v1 validation rules; v1 did not validate typed-completion metadata."""
+    return _validate(components, typed_completion=False)
+
+
+def validate_version(components: Iterable[Dict[str, Any]], version: str) -> Dict[str, List[str]]:
+    """Run the exact retained validator for a stored architecture schema version."""
+    if version == ARCHITECTURE_V1_VERSION:
+        return validate_v1(components)
+    if version == ARCHITECTURE_VERSION:
+        return validate(components)
+    raise ArchitectureError(f"Architecture validator version {version!r} is not available in this build.")
+
+
+def _validate(components: Iterable[Dict[str, Any]], *, typed_completion: bool) -> Dict[str, List[str]]:
     """Errors block saving; warnings are stored with the revision.
 
     Rules: known kind and a name; interval kinds need top < bottom, point kinds
     a depth (top_md); depths >= 0; ID < OD; a string's OD below its hole size;
     a liner hangs inside a larger string; unique string names; a shoe sits at
     the bottom of the string it names; cement names a string and lies within
-    it; formation intervals do not overlap; a packer lies within tubing. A
-    rule whose inputs are unknown is not judged (listed as a warning).
+    it; formation intervals do not overlap; a packer lies within tubing. The
+    v2 validator also checks typed-completion metadata. A rule whose inputs
+    are unknown is not judged (listed as a warning).
     """
     items, errors = normalize(components)
     warnings: List[str] = []
@@ -110,6 +143,11 @@ def validate(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
         od, inner, hole = item["od_in"], item["id_in"], item["hole_in"]
         if any(v is not None and v <= 0 for v in (od, inner, hole)):
             errors.append(f"{label}: sizes must be positive")
+        if typed_completion and item["kind"] in ("packer", "accessory"):
+            if item["completion_type"] and item["completion_type"] not in COMPLETION_TYPES:
+                errors.append(f"{label}: unknown completion type {item['completion_type']!r}")
+            if item["length_m"] is not None and item["length_m"] <= 0:
+                errors.append(f"{label}: completion length must be positive when recorded")
         if od is not None and inner is not None and inner >= od:
             errors.append(f"{label}: ID must be smaller than OD")
         if item["kind"] in STRINGS:
@@ -238,6 +276,52 @@ def get_revision(db, revision_id: int) -> Dict[str, Any]:
     return stored
 
 
+def revision_export_document(db, revision_id: int, *, expected_well_id: Optional[int] = None) -> Dict[str, Any]:
+    """A traceable JSON envelope for one SHA-verified, immutable architecture revision."""
+    from core.database import Well, Wellbore
+
+    revision = get_revision(db, revision_id)
+    if expected_well_id is not None and revision["well_id"] != int(expected_well_id):
+        raise ArchitectureError("The selected architecture revision belongs to another well.")
+    with db.session_scope() as session:
+        well_name = session.query(Well.name).filter(Well.id == revision["well_id"]).scalar()
+        bore = (session.query(Wellbore.id, Wellbore.name, Wellbore.well_id)
+                .filter(Wellbore.id == revision["wellbore_id"]).first()
+                if revision["wellbore_id"] is not None else None)
+    if revision["wellbore_id"] is not None and (bore is None or bore.well_id != revision["well_id"]):
+        raise ArchitectureError("The stored architecture wellbore link is missing or belongs to another well.")
+    return {
+        "schema": REVISION_EXPORT_SCHEMA,
+        "record_type": "immutable_well_architecture_revision",
+        "well": {"id": revision["well_id"], "name": well_name},
+        "wellbore": ({"id": bore.id, "name": bore.name} if bore is not None else None),
+        "revision": {"id": revision["id"], "number": revision["revision"],
+                     "parent_id": revision["parent_id"], "survey_revision_id": revision["survey_revision_id"],
+                     "schema_version": revision["schema_version"], "created_at": revision["created_at"],
+                     "created_by": revision["created_by"], "note": revision["note"],
+                     "component_count": revision["component_count"]},
+        "components": revision["components"],
+        "validation": revision["validation"],
+        "integrity": {"algorithm": "SHA-256", "components_sha256": revision["components_sha256"],
+                      "hash_scope": "canonical components JSON only", "signature": None,
+                      "note": REVISION_EXPORT_SCOPE_NOTE},
+    }
+
+
+def export_revision(db, revision_id: int, path, *, expected_well_id: Optional[int] = None) -> str:
+    """Write one selected immutable revision as a self-describing JSON export (not a signature/approval)."""
+    from pathlib import Path
+
+    target = Path(path)
+    if target.suffix.lower() != ".json":
+        raise ArchitectureError("Export the selected architecture revision as .json.")
+    document = revision_export_document(db, revision_id, expected_well_id=expected_well_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document, sort_keys=True, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                      encoding="utf-8")
+    return str(target)
+
+
 # ---- schematic -------------------------------------------------------------------------------------
 def from_schematic(schematic) -> List[Dict[str, Any]]:
     """Components from the W3b schematic tables (cement only where it is shown)."""
@@ -258,14 +342,16 @@ def from_schematic(schematic) -> List[Dict[str, Any]]:
                         "bottom_md": casing.cement_bottom_m})
     for layer in schematic.formations:
         out.append({"kind": "formation", "name": layer.name, "top_md": layer.top_depth_m,
-                    "bottom_md": layer.bottom_depth_m, "note": layer.lithology})
+                    "bottom_md": layer.bottom_depth_m, "note": layer.lithology, "color": layer.color})
     if schematic.tubing_od_inch is not None and schematic.tubing_bottom_m is not None:
         out.append({"kind": "tubing", "name": "Tubing", "top_md": 0.0, "bottom_md": schematic.tubing_bottom_m,
                     "od_in": schematic.tubing_od_inch})
     for item in schematic.completion:
         kind = "packer" if item.element_type == ElementType.PACKER else "accessory"
         out.append({"kind": kind, "name": item.label or item.element_type.value, "top_md": item.depth_m,
-                    "od_in": item.od_inch, "note": item.element_type.value})
+                    "od_in": item.od_inch, "note": item.element_type.value,
+                    "completion_type": item.element_type.value, "length_m": item.length_m,
+                    "color": item.color, "od_source_status": item.od_source_status})
     return normalize(out)[0]
 
 
@@ -290,13 +376,26 @@ def to_schematic(components: Iterable[Dict[str, Any]], *, well_name: str = "", w
                 value_source="architecture revision"))
         elif item["kind"] == "formation":
             schematic.formations.append(FormationLayer(name=item["name"], top_depth_m=item["top_md"],
-                                                       bottom_depth_m=item["bottom_md"], lithology=item["note"]))
+                                                       bottom_depth_m=item["bottom_md"], lithology=item["note"],
+                                                       color=item["color"] or "#808080"))
         elif item["kind"] == "tubing":
             schematic.tubing_od_inch, schematic.tubing_bottom_m = item["od_in"], item["bottom_md"]
         elif item["kind"] in ("packer", "accessory"):
-            etype = ElementType.PACKER if item["kind"] == "packer" else ElementType.ANNOTATION
-            schematic.completion.append(CompletionItem(element_type=etype, depth_m=item["top_md"],
-                                                       od_inch=item["od_in"], label=item["name"]))
+            recorded_type = item.get("completion_type")
+            if not recorded_type and item.get("note") in {value.value for value in ElementType}:
+                recorded_type = item["note"]   # v1 revisions stored the element type in note
+            if recorded_type:
+                try:
+                    etype = ElementType(recorded_type)
+                except ValueError as exc:
+                    raise ArchitectureError(f"Unknown completion type {recorded_type!r} in architecture component "
+                                             f"{item['name']!r}.") from exc
+            else:
+                etype = ElementType.PACKER if item["kind"] == "packer" else ElementType.ANNOTATION
+            schematic.completion.append(CompletionItem(
+                element_type=etype, depth_m=item["top_md"], od_inch=item["od_in"],
+                length_m=item.get("length_m"), label=item["name"], color=item.get("color", ""),
+                od_source_status=item.get("od_source_status", "")))
     depths = [i["bottom_md"] for i in items if i["bottom_md"] is not None]
     schematic.total_depth_m = max(depths) if depths else None
     return schematic

@@ -109,7 +109,7 @@ class CompletionItem:
     # Missing geometry is None; explicit nonpositive/non-finite source values
     # remain distinguishable from absent source data via od_source_status.
     od_inch: Optional[float] = None
-    length_m: float = 1.0
+    length_m: Optional[float] = None
     label: str = ""
     color: str = ""
     od_source_status: str = ""
@@ -138,10 +138,27 @@ def completion_od_annotation(item: CompletionItem) -> str:
         ElementType.BRIDGE_PLUG: "Bridge Plug",
         ElementType.SAND_SCREEN: "Sand Screen",
     }.get(item.element_type, "Completion")
-    return (
-        f"{label} @ {item.depth_m:.0f}m — {od_note}; "
-        "symbol not to scale"
-    )
+    length_note = _completion_length_note(item)
+    length_suffix = f"; {length_note}" if length_note.startswith("length ") else ""
+    return f"{label} @ {item.depth_m:.0f}m — {od_note}{length_suffix}; symbol not to scale"
+
+
+def _completion_visual_length(item: CompletionItem) -> float:
+    """Visual-only length for drawing an interval; absent/invalid measurements stay absent in the data model."""
+    try:
+        length = float(item.length_m)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return length if math.isfinite(length) and length > 0 else 0.0
+
+
+def _completion_length_note(item: CompletionItem) -> str:
+    if item.length_m is None:
+        return "length not recorded"
+    visual_length = _completion_visual_length(item)
+    if visual_length <= 0:
+        return "length invalid/unusable"
+    return f"{item.depth_m:.0f}-{item.depth_m + visual_length:.0f}m"
 
 
 @dataclass
@@ -808,7 +825,14 @@ class WellboreSchematicRenderer:
             ElementType.BRIDGE_PLUG,
             ElementType.SAND_SCREEN,
         }
+        drawable_types = {
+            ElementType.PACKER, ElementType.PERFORATIONS, ElementType.BRIDGE_PLUG, ElementType.SAFETY_VALVE,
+            ElementType.SAND_SCREEN, ElementType.GAS_LIFT_VALVE,
+        }
         for item in self.schematic.completion:
+            if item.element_type not in drawable_types:
+                self._draw_generic_completion(painter, item)
+                continue
             if item.element_type in needs_od and not self._has_recorded_od(item.od_inch):
                 self._draw_unknown_od_marker(painter, item)
                 continue
@@ -852,6 +876,24 @@ class WellboreSchematicRenderer:
             int(cx + 12), int(y + 4), completion_od_annotation(item)
         )
 
+    def _draw_generic_completion(self, painter: QPainter, item: CompletionItem):
+        """Keep an unsupported typed item visible as an annotation, never imply a scaled tool geometry."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        color = QColor(item.color or "#808080")
+        painter.setPen(QPen(color, 1.5))
+        painter.setBrush(QBrush(QColor(self.config.background_color if self.config.dark_mode else "#ffffff")))
+        painter.drawRect(QRectF(cx - 5, y - 5, 10, 10))
+        od_status = completion_od_status(item.od_inch, item.od_source_status)
+        od_note = {"RECORDED": "OD recorded; symbol not to scale", "NOT_RECORDED": "OD not recorded",
+                   "INVALID": "OD invalid/unusable"}[od_status]
+        length_note = _completion_length_note(item)
+        painter.setFont(QFont(self.config.font_family, self.config.font_size - 1))
+        painter.setPen(color)
+        painter.drawText(int(cx + 12), int(y + 4),
+                         f"{item.label or item.element_type.value} @ {item.depth_m:.0f}m — "
+                         f"{od_note}; {length_note}; symbol not to scale")
+
     def _draw_packer(self, painter: QPainter, item: CompletionItem):
         """رندر Packer."""
         cx = self.get_center_x()
@@ -861,7 +903,7 @@ class WellboreSchematicRenderer:
         od_px = self.od_to_pixels(item.od_inch) / 2
         packer_height = 14
 
-        packer_color = QColor(SchematicColors.PACKER)
+        packer_color = QColor(item.color or SchematicColors.PACKER)
 
         # شکل اصلی (مستطیل با زوایای گرد)
         packer_rect = QRectF(
@@ -898,13 +940,14 @@ class WellboreSchematicRenderer:
         """رندر Perforations."""
         cx = self.get_center_x()
         y_top = self.depth_to_y(item.depth_m)
-        y_bottom = self.depth_to_y(item.depth_m + item.length_m)
+        visual_length = _completion_visual_length(item)
+        y_bottom = self.depth_to_y(item.depth_m + visual_length)
         height = y_bottom - y_top
 
         if height <= 0:
             height = 20
 
-        perf_color = QColor(SchematicColors.PERFORATION)
+        perf_color = QColor(item.color or SchematicColors.PERFORATION)
         casing_od_px = self.od_to_pixels(item.od_inch) / 2
 
         # خطوط perforation
@@ -948,7 +991,7 @@ class WellboreSchematicRenderer:
             painter.drawText(
                 int(cx + casing_od_px + 20),
                 int(y_top + height / 2),
-                f"{label}\n{item.depth_m:.0f}-{item.depth_m + item.length_m:.0f}m"
+                f"{label}\n{_completion_length_note(item)}"
             )
 
     def _draw_bridge_plug(self, painter: QPainter, item: CompletionItem):
@@ -957,7 +1000,7 @@ class WellboreSchematicRenderer:
         y = self.depth_to_y(item.depth_m)
         od_px = self.od_to_pixels(item.od_inch) / 2
 
-        color = QColor(SchematicColors.BRIDGE_PLUG)
+        color = QColor(item.color or SchematicColors.BRIDGE_PLUG)
 
         # شکل مثلثی وارونه
         path = QPainterPath()
@@ -990,7 +1033,7 @@ class WellboreSchematicRenderer:
             self.schematic.tubing_od_inch
         ) / 2
 
-        color = QColor(SchematicColors.SAFETY_VALVE)
+        color = QColor(item.color or SchematicColors.SAFETY_VALVE)
         valve_height = 12
         valve_width = tubing_od_px * 2.5
 
@@ -1029,11 +1072,12 @@ class WellboreSchematicRenderer:
         """رندر Sand Screen."""
         cx = self.get_center_x()
         y_top = self.depth_to_y(item.depth_m)
-        y_bottom = self.depth_to_y(item.depth_m + item.length_m)
+        visual_length = _completion_visual_length(item)
+        y_bottom = self.depth_to_y(item.depth_m + visual_length)
         od_px = self.od_to_pixels(item.od_inch) / 2
         height = max(10, y_bottom - y_top)
 
-        color = QColor("#00CED1")  # Dark Turquoise
+        color = QColor(item.color or "#00CED1")  # Dark Turquoise when no color was recorded
 
         # دو خط موازی با الگوی مشبک
         pen = QPen(color, 2.0)
@@ -1056,6 +1100,12 @@ class WellboreSchematicRenderer:
                 int(cx - od_px), yi,
                 int(cx + od_px), yi
             )
+        if self.config.show_labels:
+            painter.setPen(color)
+            painter.setFont(QFont(self.config.font_family, self.config.font_size - 1))
+            painter.drawText(int(cx + od_px + 5), int(y_top + height / 2),
+                             f"{item.label or 'Sand Screen'} @ {item.depth_m:.0f}m — "
+                             f"{_completion_length_note(item)}")
 
     def _draw_gas_lift_valve(self, painter: QPainter, item: CompletionItem):
         """رندر Gas Lift Valve."""
@@ -1065,7 +1115,7 @@ class WellboreSchematicRenderer:
         y = self.depth_to_y(item.depth_m)
         tubing_od_px = self.od_to_pixels(self.schematic.tubing_od_inch) / 2
 
-        color = QColor("#FF8C00")  # Dark Orange
+        color = QColor(item.color or "#FF8C00")  # Dark Orange when no color was recorded
 
         # دایره خارجی
         radius = 8
@@ -1962,8 +2012,9 @@ class SchematicAutoBuilder:
                             if depth is None:
                                 depth = _to_float(it.get("depth_m"))
                             # No install depth in the source -> the item's
-                            # position is unknown; nothing is invented.
-                            if depth is None or depth <= 0:
+                            # position is unknown; nothing is invented. An
+                            # explicit surface depth of 0 m remains valid.
+                            if depth is None or depth < 0:
                                 continue
                             # Geometry/metadata: only what the source
                             # reports — no 4.5"/2.0m/"Tubing" defaults.
@@ -1977,13 +2028,18 @@ class SchematicAutoBuilder:
                             label = str(
                                 it.get("name") or it.get("type") or ""
                             ).strip()
-                            elem_type = ElementType.PACKER if "packer" in str(it.get("type", "")).lower() else ElementType.TUBING
+                            raw_type = str(it.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                            try:
+                                elem_type = ElementType(raw_type)
+                            except ValueError:
+                                # Preserve the original source label, but do not relabel unknown equipment as tubing.
+                                elem_type = ElementType.PACKER if "packer" in raw_type else ElementType.ANNOTATION
                             schematic.completion.append(
                                 CompletionItem(
                                     element_type=elem_type,
                                     depth_m=depth,
                                     od_inch=od,
-                                    length_m=length if length is not None else 0.0,
+                                    length_m=length,
                                     label=label,
                                     color=str(it.get("color") or ""),
                                     od_source_status=od_source_status

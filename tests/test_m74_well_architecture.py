@@ -7,11 +7,13 @@ Cement references are hand arithmetic here: annular capacity
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 
 import pytest
 from sqlalchemy import text
 
+from core import architecture_diff as ad
 from core import survey_revisions as sr
 from core import well_architecture as wa
 from core.authorization import AuthorizationError
@@ -167,6 +169,35 @@ def test_the_schematic_is_generated_from_records_and_round_trips():
     assert kinds.count("shoe") == 2 and kinds.count("cement") == 2 and "packer" in kinds
 
 
+def test_typed_completion_round_trip_preserves_type_length_od_status_and_color():
+    from core.wellbore_schematic_engine import CompletionItem, ElementType, WellboreSchematic
+
+    schematic = WellboreSchematic(completion=[
+        CompletionItem(ElementType.PERFORATIONS, 1200.0, od_inch=4.5, length_m=24.0,
+                       label="SYN perforations", color="#d09030"),
+        CompletionItem(ElementType.GAS_LIFT_VALVE, 1500.0, od_inch=None, length_m=None,
+                       label="SYN gas-lift valve", color="#f08020", od_source_status="INVALID_SOURCE"),
+        CompletionItem(ElementType.SAND_SCREEN, 1750.0, od_inch=None, length_m=None,
+                       label="SYN screen", color="#20a0a0"),
+    ])
+    components = wa.from_schematic(schematic)
+    assert wa.validate(components)["errors"] == []
+    back = wa.to_schematic(components, well_name="SYN-A")
+    assert [(item.element_type, item.depth_m, item.length_m, item.od_inch, item.label, item.color,
+             item.od_source_status) for item in back.completion] == [
+        (ElementType.PERFORATIONS, 1200.0, 24.0, 4.5, "SYN perforations", "#d09030", ""),
+        (ElementType.GAS_LIFT_VALVE, 1500.0, None, None, "SYN gas-lift valve", "#f08020", "INVALID_SOURCE"),
+        (ElementType.SAND_SCREEN, 1750.0, None, None, "SYN screen", "#20a0a0", ""),
+    ]
+    assert wa.from_schematic(back) == components
+    changed = copy.deepcopy(components)
+    changed[0]["length_m"] = 30.0
+    diff = ad.compare_components(components, changed)
+    row = next(r for r in diff["rows"] if r["name"] == "SYN perforations")
+    assert row["status"] == "CHANGED" and row["changes"] == [
+        {"field": "length_m", "old": 24.0, "new": 30.0}]
+
+
 def test_cement_annulus_matches_hand_arithmetic_and_never_assumes_a_hole_size():
     result = wa.cement_annulus(ARCH, "7 liner")
     lap, open_hole = result["intervals"]
@@ -206,7 +237,22 @@ def test_w3b_architecture_page_freezes_reloads_and_derives_cement(tmp_path, monk
         assert rev["revision"] == 1 and panel.table.rowCount() == 1
         tab.schematic = wa.to_schematic([])
         panel.table.selectRow(0)
+        assert panel.export_revision_btn.isEnabled()
+        export_path = tmp_path / "selected_architecture_revision.json"
+        assert panel.export_selected_revision(str(export_path)) == str(export_path)
+        export_doc = json.loads(export_path.read_text(encoding="utf-8"))
+        assert export_doc["schema"] == wa.REVISION_EXPORT_SCHEMA
+        assert export_doc["record_type"] == "immutable_well_architecture_revision"
+        assert export_doc["revision"]["id"] == rev["id"]
+        assert export_doc["integrity"]["components_sha256"] == rev["components_sha256"]
+        assert export_doc["integrity"]["signature"] is None
         assert panel.load_selected() and [c.name for c in tab.schematic.casings] == ["9-5/8 csg", "7 liner"]
+        assert tab.completion_table.rowCount() == 2
+        assert tab.completion_table.item(0, 0).text() == "packer"
+        assert tab.completion_table.item(0, 3).text() == "—"
+        assert tab.completion_table.item(0, 4).text() == "—"
+        assert tab.completion_table.item(1, 0).text() == "annotation"
+        assert tab.completion_table.item(1, 1).text() == "SYN float collar"
         panel.string_combo.setCurrentText("7 liner")
         cement = panel.cement_selected()
         assert cement["architecture_revision_id"] == rev["id"] and "WORKSHEET" in panel.status.text()

@@ -325,6 +325,25 @@ def test_d73_a_known_cement_interval_including_cement_to_surface_is_kept():
     assert schematic.casings[0].show_cement is True                                 # default: shown when known
 
 
+def test_schematic_document_keeps_typed_completion_and_unknown_length_null():
+    from core.wellbore_schematic_engine import CompletionItem, ElementType, WellboreSchematic
+
+    schematic = WellboreSchematic(completion=[CompletionItem(
+        ElementType.GAS_LIFT_VALVE, 1200.0, od_inch=None, length_m=None, label="SYN GLV", color="#e09020",
+        od_source_status="INVALID_SOURCE")])
+    document = sd.to_document(schematic, well_id=1, wellbore_id=2)
+    assert document["completion"][0] == {"type": "gas_lift_valve", "depth": 1200.0, "label": "SYN GLV",
+                                         "od_inch": None, "od_status": "INVALID", "length": None,
+                                         "color": "#e09020"}
+    assert "completion 'SYN GLV': length not recorded" in document["missing"]
+    loaded, report = sd.loads(json.dumps(document), expected_well_id=1)
+    item = loaded.completion[0]
+    assert (item.element_type, item.depth_m, item.length_m, item.od_inch, item.label, item.color,
+            item.od_source_status) == (ElementType.GAS_LIFT_VALVE, 1200.0, None, None, "SYN GLV", "#e09020",
+                                       "INVALID_SOURCE")
+    assert "completion 'SYN GLV': length not recorded" in report["missing"]
+
+
 @pytest.mark.parametrize("top, bottom", [(0.0, 0.0), (800.0, 0.0), (900.0, 500.0)])
 def test_d73_a_schematic_built_in_code_never_turns_an_unknown_cement_interval_into_a_component(top, bottom):
     # The W3b tab builds CasingData directly (not through loads); an unentered cement bottom stays 0 there and must

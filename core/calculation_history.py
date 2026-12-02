@@ -608,21 +608,27 @@ def _verify_survey(entry: HistoryEntry) -> Dict[str, Any]:
 
 
 def _verify_architecture(entry: HistoryEntry) -> Dict[str, Any]:
-    """M88: the current validator again on the stored components, after the SHA-256 check."""
+    """Replay the recorded validator version on the stored components, after the SHA-256 check."""
     from core import well_architecture as wa
 
     components = entry.inputs.get("components") or []
     if wa.components_sha256(components) != entry.inputs.get("components_sha256"):
         return {"status": "UNREADABLE", "method_matches": None, "current_method": wa.ARCHITECTURE_VERSION,
+                "replayed_method": entry.version,
                 "detail": "The stored components fail their SHA-256 check; nothing was re-validated.", "values": {}}
-    fresh = wa.validate(components)
+    if entry.version not in wa.SUPPORTED_ARCHITECTURE_VERSIONS:
+        return {"status": "NOT_REPRODUCIBLE", "method_matches": False,
+                "current_method": wa.ARCHITECTURE_VERSION, "replayed_method": entry.version,
+                "detail": f"Architecture validator version {entry.version!r} is not available; stored values were "
+                          "not recalculated.", "values": {}}
+    fresh = wa.validate_version(components, entry.version)
     stored = entry.full_results
     same = all(sorted(fresh.get(k, [])) == sorted(stored.get(k, [])) for k in ("errors", "warnings"))
     return {"status": "MATCH" if same else "DIFFERENT", "method_matches": entry.version == wa.ARCHITECTURE_VERSION,
-            "current_method": wa.ARCHITECTURE_VERSION,
+            "current_method": wa.ARCHITECTURE_VERSION, "replayed_method": entry.version,
             "detail": "validation messages identical" if same else
             f"stored {len(stored.get('errors', []))} error(s)/{len(stored.get('warnings', []))} warning(s), "
-            f"now {len(fresh.get('errors', []))}/{len(fresh.get('warnings', []))}",
+            f"replayed {len(fresh.get('errors', []))}/{len(fresh.get('warnings', []))} using {entry.version}",
             "values": {"components": len(components), "errors": len(fresh.get("errors", [])),
                        "warnings": len(fresh.get("warnings", []))}}
 

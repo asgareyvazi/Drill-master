@@ -149,19 +149,22 @@ Document-to-well matching is a suggestion only. Every imported value goes throug
 
 ## Well architecture (M74)
 
-- `core/well_architecture.py` (`ARCHITECTURE_VERSION = "M74 well architecture v1"`): immutable numbered
-  revisions of sections, casing, liners, tubing, shoes, formations, packers, cement (TOC) and accessories,
-  tied to the wellbore and optionally a survey revision; SHA-256 checked on read. Unknown sizes stay unknown.
-- Validation (errors refuse the save): known kind and a name; top < bottom; depths >= 0; ID < OD; OD below
-  the hole size; liner top inside a larger string whose ID clears the liner OD; unique string names; shoe at
-  its string bottom (0.01 m); cement within its string; non-overlapping formations; packer within tubing.
-  Rules whose inputs are unknown are reported as warnings, not judged.
-- The W3b schematic is generated from the stored records through the existing renderer.
-- Cement annulus (WORKSHEET; nominal sizes, no caliper, no excess): TOC to cement bottom split at outer string
-  boundaries; cased intervals use the outer string ID, open hole the recorded or entered hole size; an
-  unknown size leaves that interval's volume empty (never zero). Capacity reuses
-  `AdvancedHydraulicsEngine.calc_annular_capacity_bbl_ft`. Saved worksheets are calculation cases pinned to
-  the architecture revision ID and SHA-256; they are NOT REPRODUCIBLE from History (no contract).
+- `core/well_architecture.py` currently writes `M74 well architecture v2 (typed completion)` revisions. The
+  original `M74 well architecture v1` validator remains available for History replay; old immutable rows are not
+  rewritten or silently revalidated with v2. New component hashes cover typed completion type, depth, optional
+  length/OD, label, color and OD-source status. Missing dimensions stay null.
+- Revisions cover sections, casing, liners, tubing, shoes, formations, typed completion equipment and cement
+  (TOC), bound to a wellbore and optionally a survey revision; component SHA-256 is checked on read. Validation
+  errors refuse saving; unknown inputs are warnings and are not judged.
+- W3b renders the selected revision through the existing schematic renderer. Revision comparison reports component
+  changes and pinned cases; the selected immutable revision can be exported as JSON with revision identity,
+  validation, component SHA-256 and an explicit unsigned/not-an-approval note. The export hash covers components
+  only and is not a digital signature.
+- Cement annulus remains a WORKSHEET: TOC-to-cement-bottom intervals split at outer-string boundaries; cased
+  intervals use outer-string ID, open hole uses the recorded or explicitly entered hole size, caliper and excess
+  remain declared inputs, and an unknown size leaves the interval volume empty (never zero). Capacity reuses
+  `AdvancedHydraulicsEngine.calc_annular_capacity_bbl_ft`. Saved worksheets are cases pinned to the architecture
+  revision ID and SHA-256; they are NOT REPRODUCIBLE from History (no worksheet contract).
 
 ## Engine inventory, labels and specialist methods (M75, M76, M79)
 

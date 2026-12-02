@@ -56,6 +56,13 @@ class WellArchitecturePanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         layout.addWidget(self.table, 1)
+        revision_actions = QHBoxLayout()
+        self.export_revision_btn = QPushButton("Export selected revision…")
+        self.export_revision_btn.setObjectName("architecture_revision_export_btn")
+        self.export_revision_btn.clicked.connect(lambda _c=False: self.export_selected_revision())
+        revision_actions.addStretch(1)
+        revision_actions.addWidget(self.export_revision_btn)
+        layout.addLayout(revision_actions)
         cement = QHBoxLayout()
         self.string_combo = QComboBox()
         self.hole_spin = QDoubleSpinBox()
@@ -202,6 +209,8 @@ class WellArchitecturePanel(QWidget):
         self.validate_btn.setEnabled(has_well)
         self.freeze_btn.setEnabled(has_well)
         self.load_btn.setEnabled(selected)
+        if hasattr(self, "export_revision_btn"):
+            self.export_revision_btn.setEnabled(selected)
         if hasattr(self, "compare_btn"):
             rev = self._selected()
             self.compare_btn.setEnabled(rev is not None and any(r["revision"] < rev["revision"]
@@ -282,6 +291,32 @@ class WellArchitecturePanel(QWidget):
                             "open_hole_in": hole, "wellbore_id": rev.get("wellbore_id")}
         self._update_actions()
         return self.last_cement
+
+    def export_selected_revision(self, path: Optional[str] = None) -> Optional[str]:
+        """Export exactly the selected SHA-verified immutable revision as traceable JSON."""
+        rev = self._selected()
+        if rev is None or self.db is None or not self.well_id:
+            self.status.setText("Select an architecture revision before exporting.")
+            return None
+        if path is None:
+            from PySide6.QtWidgets import QFileDialog
+
+            name = f"well_{self.well_id}_architecture_rev{rev['revision']}_id{rev['id']}.json"
+            path, _filter = QFileDialog.getSaveFileName(self, "Export immutable architecture revision", name,
+                                                        "JSON (*.json)")
+            if not path:
+                return None
+        try:
+            stored = wa.get_revision(self.db, rev["id"])
+            if stored["well_id"] != self.well_id:
+                raise wa.ArchitectureError("The selected revision belongs to another well.")
+            written = wa.export_revision(self.db, stored["id"], path, expected_well_id=self.well_id)
+        except (wa.ArchitectureError, LookupError, OSError) as exc:
+            self.status.setText(f"Revision not exported: {exc}")
+            return None
+        self.status.setText(f"Architecture revision {stored['revision']} exported to {written}; "
+                            f"components SHA-256 {stored['components_sha256']}. UNSIGNED data export, not approval.")
+        return written
 
     def compare_selected(self) -> Optional[Dict[str, Any]]:
         """M311: the selected revision against the next older one (read-only; pinned worksheets are listed)."""

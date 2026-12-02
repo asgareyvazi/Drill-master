@@ -135,6 +135,14 @@ def test_architecture_recalculation_hash_and_validation_drift(env):
     outcome = ch.recalculate_entry(entry)
     assert outcome["status"] == "MATCH" and outcome["method_matches"] is True
     assert outcome["values"]["components"] == len(arch["components"])
+    # The immutable v1 method still replays its own validator; it is not silently run through v2.
+    _tamper(manager, path, "trg_well_architecture_immutable",
+            "UPDATE well_architecture_revisions SET schema_version=? WHERE id=?",
+            (wa.ARCHITECTURE_V1_VERSION, arch["id"]))
+    legacy = ch.recalculate_entry(_entry(manager, key))
+    assert legacy["status"] == "MATCH" and legacy["method_matches"] is False
+    assert legacy["replayed_method"] == wa.ARCHITECTURE_V1_VERSION
+    assert legacy["current_method"] == wa.ARCHITECTURE_VERSION
     # stored validation altered -> DIFFERENT (the components and their hash are intact)
     _tamper(manager, path, "trg_well_architecture_immutable",
             "UPDATE well_architecture_revisions SET validation_json=? WHERE id=?",

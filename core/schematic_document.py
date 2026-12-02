@@ -3,7 +3,9 @@
 ``drillmaster-schematic-v2`` stores, per casing string, every value with None for "not recorded" (M205: a missing
 weight is ``null``, never 0.0), the tubular library binding (set name, version, set / item fingerprints and the
 immutable snapshot), the built-in preset it was filled from (M206: ``LEGACY_PRESET — SOURCE UNVERIFIED``), the
-origin of every field (M221) and a list of the missing values. The document names the well it belongs to.
+origin of every field (M221) and a list of the missing values. Completion elements retain type, label, depth, optional
+length/OD, color and OD status; unknown lengths stay null, not a drawing default. The document names the well it
+belongs to.
 
 Reading:
 
@@ -86,6 +88,11 @@ def to_document(schematic, *, well_id: Optional[int], wellbore_id: Optional[int]
             if row[key] is None:
                 missing.append(f"casing '{c.name}': {key}")
         casings.append(row)
+    for item in schematic.completion:
+        if item.length_m is None:
+            missing.append(f"completion '{item.label or item.element_type.value}': length not recorded")
+        elif _num(item.length_m) is None:
+            missing.append(f"completion '{item.label or item.element_type.value}': length invalid/unusable")
     return {
         "schema": SCHEMA, "well_id": well_id, "wellbore_id": wellbore_id,
         "casings": casings,
@@ -94,7 +101,7 @@ def to_document(schematic, *, well_id: Optional[int], wellbore_id: Optional[int]
         "completion": [{"type": i.element_type.value, "depth": i.depth_m, "label": i.label,
                         "od_inch": i.od_inch if completion_od_status(i.od_inch, i.od_source_status) == "RECORDED"
                         else None, "od_status": completion_od_status(i.od_inch, i.od_source_status),
-                        "length": i.length_m} for i in schematic.completion],
+                        "length": i.length_m, "color": i.color or None} for i in schematic.completion],
         "config": {"total_depth": schematic.total_depth_m, "well_name": schematic.well_name,
                    "wellbore_name": schematic.wellbore_name, "show_tubing": schematic.show_tubing,
                    "show_xmas_tree": schematic.show_xmas_tree, "tubing_od_inch": schematic.tubing_od_inch,
@@ -204,9 +211,15 @@ def loads(text_or_data: Any, *, expected_well_id: Optional[int], stored_well_id:
             continue
         if depth is None:
             continue
-        schematic.completion.append(CompletionItem(element_type=etype, depth_m=depth, od_inch=_num(row.get("od_inch")),
-                                                   length_m=_num(row.get("length")) or 1.0,
-                                                   label=str(row.get("label") or ""),
-                                                   od_source_status="INVALID_SOURCE"
-                                                   if row.get("od_status") == "INVALID" else ""))
+        raw_length = row.get("length")
+        length = _num(raw_length)
+        label = str(row.get("label") or "")
+        if raw_length is None:
+            report["missing"].append(f"completion '{label or etype.value}': length not recorded")
+        elif length is None:
+            report["missing"].append(f"completion '{label or etype.value}': length invalid/unusable")
+        schematic.completion.append(CompletionItem(
+            element_type=etype, depth_m=depth, od_inch=_num(row.get("od_inch")), length_m=length,
+            label=label, color=str(row.get("color") or ""),
+            od_source_status="INVALID_SOURCE" if row.get("od_status") == "INVALID" else ""))
     return schematic, report

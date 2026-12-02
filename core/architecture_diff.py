@@ -21,7 +21,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DIFF_VERSION = "M311 architecture revision diff v1"
 ADDED, REMOVED, CHANGED, UNCHANGED = "ADDED", "REMOVED", "CHANGED", "UNCHANGED"
-FIELDS = ("top_md", "bottom_md", "od_in", "id_in", "hole_in", "weight_ppf", "grade", "note")
+FIELDS = ("top_md", "bottom_md", "od_in", "id_in", "hole_in", "weight_ppf", "length_m", "grade", "note",
+          "completion_type", "color", "od_source_status")
 GEOMETRY = ("top_md", "bottom_md", "od_in", "id_in", "hole_in")
 BINDING = "tubular_reference"
 
