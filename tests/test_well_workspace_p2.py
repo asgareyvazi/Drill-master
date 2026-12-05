@@ -6,6 +6,7 @@ the code under test. The GUI test uses the real MainWindow (offscreen, synthetic
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import text
@@ -52,6 +53,40 @@ def test_an_empty_well_is_empty_not_zero_quality(env):
     assert states == {**{k: ww.EMPTY for k in ORDER}, "data_quality": ww.OK}
     assert ww.headline(areas) == "Nothing flagged. 12 area(s) empty."
     assert _by_key(areas)["survey"].summary == "No survey stations or revisions."
+
+
+def test_calculation_freshness_scan_is_bounded_and_discloses_partial_scope(env, monkeypatch):
+    from core import calculation_history as history
+    from core import source_freshness as freshness
+
+    manager, ids = env
+    observed = {}
+    total = ww.FRESHNESS_SCAN_LIMIT + 17
+
+    def count_history(_db, *, well_id):
+        assert well_id == ids["A"][0]
+        return total
+
+    def load_history(_db, *, well_id, limit):
+        assert well_id == ids["A"][0]
+        observed["requested_limit"] = limit
+        return [SimpleNamespace(key=f"synthetic-{index}") for index in range(limit)]
+
+    def assess_many(_db, entries):
+        entries = list(entries)
+        observed["assessed"] = len(entries)
+        return {entry.key: freshness.Freshness(freshness.CURRENT) for entry in entries}
+
+    monkeypatch.setattr(history, "count_history", count_history)
+    monkeypatch.setattr(history, "load_history", load_history)
+    monkeypatch.setattr(freshness, "assess_many", assess_many)
+
+    area = _by_key(ww.overview(manager, ids["A"][0]))["calculations"]
+    assert observed == {"requested_limit": ww.FRESHNESS_SCAN_LIMIT, "assessed": ww.FRESHNESS_SCAN_LIMIT}
+    assert area.state == ww.OK
+    assert area.summary == (f"{total} result(s); source changed: 0, source missing: 0, current: "
+                            f"{ww.FRESHNESS_SCAN_LIMIT}, not linked: 0 (sources checked for the newest "
+                            f"{ww.FRESHNESS_SCAN_LIMIT})")
 
 
 def test_populated_well_states_summaries_and_targets(env):
