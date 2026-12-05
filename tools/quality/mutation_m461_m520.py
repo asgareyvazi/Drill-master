@@ -55,11 +55,23 @@ MUTANTS = [
            "a failed table is reported as 'none recorded'"),
     Mutant("ES-empty-payload-as-included", ES, "        elif rows:\n", "        elif sources:\n", T,
            "a stored bit report with an empty payload is reported INCLUDED"),
-    Mutant("ES-escape-dropped", ES, "    e = _html.escape\n", "    e = str\n", T,
-           "stored (user / import) text is written into the report HTML unescaped"),
+    Mutant("ES-escape-dropped", ES,
+           "def html_sections(results: Sequence[SectionResult]) -> str:\n"
+           "    \"\"\"Escaped HTML for the six sections (every stored text is escaped: payloads are user/import data).\"\"\"\n"
+           "    from core.report_sections import NOT_RECORDED, QUERY_FAILED\n\n"
+           "    e = _html.escape\n",
+           "def html_sections(results: Sequence[SectionResult]) -> str:\n"
+           "    \"\"\"Escaped HTML for the six sections (every stored text is escaped: payloads are user/import data).\"\"\"\n"
+           "    from core.report_sections import NOT_RECORDED, QUERY_FAILED\n\n"
+           "    e = str\n", T, "stored (user / import) text is written into the report HTML unescaped"),
     Mutant("ES-unknown-keys-dropped", ES, "    out[\"Other fields\"] = \"; \".join(other) if other else \"—\"\n",
            "    out[\"Other fields\"] = \"—\"\n", T, "a payload key that is not a known column disappears"),
-    Mutant("ES-missing-as-zero", ES, "    if value is None:\n        return \"—\"\n",
+    Mutant("ES-missing-as-zero", ES,
+           "def _text(value: Any) -> str:\n"
+           "    \"\"\"Stored value as display text; an absent value is \"—\" (never 0, never blank).\"\"\"\n"
+           "    if value is None:\n        return \"—\"\n",
+           "def _text(value: Any) -> str:\n"
+           "    \"\"\"Stored value as display text; an absent value is \"—\" (never 0, never blank).\"\"\"\n"
            "    if value is None:\n        return \"0\"\n", T, "a missing stored value is shown as 0"),
     Mutant("ES-time-order-insertion", ES, "    for log in sorted(records, key=key):\n",
            "    for log in records:\n", T, "time logs are listed in insertion order, not chronologically"),

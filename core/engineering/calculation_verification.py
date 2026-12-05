@@ -56,7 +56,7 @@ def clean_number(value: Any) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # silent-ok: invalid stored numerics stay unavailable, never zero
         return None
     return number if math.isfinite(number) else None
 

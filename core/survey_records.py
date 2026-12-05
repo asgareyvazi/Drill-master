@@ -61,7 +61,7 @@ def plot_series(records):
     def finite(record):
         try:
             return all(math.isfinite(float(record.get(k))) for k in ("md", "inc", "azi", *DERIVED_FIELDS))
-        except (ValueError, TypeError, OverflowError):
+        except (ValueError, TypeError, OverflowError):  # silent-ok: invalid chart points stay in source data, not the plot
             return False
     usable = [r for r in records if isinstance(r, dict) and finite(r)]
     return {key: [r[key] for r in usable] for key in ("md", "north", "east", "tvd", "hd")}

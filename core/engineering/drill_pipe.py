@@ -115,7 +115,7 @@ def _to_number(value: Any) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # silent-ok: a non-numeric vendor cell is missing, not a measurement
         return None
     if not math.isfinite(number):  # NaN / inf / 1e400 overflow
         return None
