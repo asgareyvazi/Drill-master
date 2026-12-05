@@ -101,29 +101,33 @@ def test_a_tampered_revision_is_never_compared(world):
         ad.compare_revisions(db, first["id"], second["id"])
 
 
-def test_architecture_panel_compares_with_the_previous_revision(world):
+def test_architecture_panel_compares_two_explicitly_selected_revisions(world):
     from PySide6 import QtWidgets
 
     from tabs.w3b_wellbore_schematic_tab import WellboreSchematicTab
 
     db, ids = world
-    wa.save_revision(db, ids["dev"], ARCH)
+    first = wa.save_revision(db, ids["dev"], ARCH)
     wa.save_revision(db, ids["dev"], _with({("casing", "9-5/8 csg"): {"bottom_md": 1010},
                                             ("shoe", "9-5/8 csg"): {"top_md": 1010},
                                             ("cement", "9-5/8 csg"): {"bottom_md": 1010}}))
+    third = wa.save_revision(db, ids["dev"], _with({("casing", "9-5/8 csg"): {"bottom_md": 1020},
+                                            ("shoe", "9-5/8 csg"): {"top_md": 1020},
+                                            ("cement", "9-5/8 csg"): {"bottom_md": 1020}}))
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     tab = WellboreSchematicTab(db)
     try:
         tab.current_well_id = ids["dev"]
         panel = tab.architecture_panel
         panel.refresh()
-        panel.table.selectRow(1)                                     # revisions are listed newest first
-        assert not panel.compare_btn.isEnabled()                     # rev 1 has no older revision
-        panel.table.selectRow(0)
+        assert not panel.compare_btn.isEnabled()                 # there is no implicit adjacent-revision pair
+        panel.table.selectRow(1)                                  # comparison is independent of this row selection
+        panel.compare_a_combo.setCurrentIndex(panel.compare_a_combo.findData(first["id"]))
+        panel.compare_b_combo.setCurrentIndex(panel.compare_b_combo.findData(third["id"]))
         assert panel.compare_btn.isEnabled()
         panel.compare_btn.click()
         text = panel.status.text()
-        assert text.startswith("Architecture rev 1 → rev 2") and "bottom_md 1000 → 1010" in text
+        assert text.startswith("Architecture rev 1 → rev 3") and "bottom_md 1000 → 1020" in text
         assert panel.last_comparison["affected_strings"] == ["9-5/8 csg"]
     finally:
         tab.deleteLater()

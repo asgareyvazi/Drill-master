@@ -28,6 +28,8 @@ QApplication([])
 dialog = CompletionItemDialog(ElementType.PACKER, 1000)
 assert dialog.od_spin.value() == 0
 assert dialog.od_spin.specialValueText() == "Not recorded"
+assert dialog.depth_spin.specialValueText() == "Enter depth"
+dialog.depth_spin.setValue(500)
 dialog._on_ok()
 assert dialog.get_item().od_inch is None
 assert completion_od_status(dialog.get_item().od_inch) == "NOT_RECORDED"

@@ -110,7 +110,7 @@ def test_panel_shows_the_diff_table_exports_and_clears_on_refresh(world, tmp_pat
     from tabs.w3b_wellbore_schematic_tab import WellboreSchematicTab
 
     db, ids = world
-    _compared(db, ids)
+    first, second, _result = _compared(db, ids)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     tab = WellboreSchematicTab(db)
     try:
@@ -119,7 +119,9 @@ def test_panel_shows_the_diff_table_exports_and_clears_on_refresh(world, tmp_pat
         panel.refresh()
         assert panel.export_comparison(str(tmp_path / "none.csv")) is None    # nothing compared yet
         assert panel.diff_table.isHidden()
-        panel.table.selectRow(0)
+        assert not panel.compare_btn.isEnabled()  # explicit pair required; no previous revision is assumed
+        panel.compare_a_combo.setCurrentIndex(panel.compare_a_combo.findData(first["id"]))
+        panel.compare_b_combo.setCurrentIndex(panel.compare_b_combo.findData(second["id"]))
         panel.compare_btn.click()
         assert not panel.diff_table.isHidden() and not panel.diff_controls.isHidden()
         shown = {(panel.diff_table.item(i, 4).text(), panel.diff_table.item(i, 5).text(),

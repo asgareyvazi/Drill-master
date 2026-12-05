@@ -56,6 +56,8 @@ class ElementType(Enum):
     SLIDING_SLEEVE = "sliding_sleeve"
     SAFETY_VALVE = "safety_valve"
     GAS_LIFT_VALVE = "gas_lift_valve"
+    FLOAT_COLLAR = "float_collar"
+    FLOAT_SHOE = "float_shoe"
     DEPTH_LABEL = "depth_label"
     ANNOTATION = "annotation"
 
@@ -132,12 +134,16 @@ def completion_od_annotation(item: CompletionItem) -> str:
     """User-visible non-scale annotation for an unrecorded completion OD."""
     status = completion_od_status(item.od_inch, item.od_source_status)
     od_note = "OD not recorded" if status == "NOT_RECORDED" else "OD invalid/unusable"
-    label = item.label or {
+    labels = {
         ElementType.PACKER: "Packer",
         ElementType.PERFORATIONS: "Perforations",
         ElementType.BRIDGE_PLUG: "Bridge Plug",
         ElementType.SAND_SCREEN: "Sand Screen",
-    }.get(item.element_type, "Completion")
+        ElementType.FLOAT_COLLAR: "Float Collar",
+        ElementType.FLOAT_SHOE: "Float Shoe",
+    }
+    label = item.label if item.label and item.label != item.element_type.value else labels.get(
+        item.element_type, "Completion")
     length_note = _completion_length_note(item)
     length_suffix = f"; {length_note}" if length_note.startswith("length ") else ""
     return f"{label} @ {item.depth_m:.0f}m — {od_note}{length_suffix}; symbol not to scale"
@@ -247,6 +253,10 @@ class SchematicColors:
     PERFORATION = "#FFD700"        # طلایی
     BRIDGE_PLUG = "#8B008B"        # بنفش تیره
     SAFETY_VALVE = "#006400"       # سبز تیره
+    FLOAT_COLLAR = "#4169E1"
+    FLOAT_SHOE = "#6A5ACD"
+    DEPTH_LABEL = "#008B8B"
+    ANNOTATION = "#D2691E"
 
     XMAS_TREE = "#2F4F4F"          # سبز تیره
     WELLHEAD = "#696969"           # خاکستری
@@ -818,7 +828,7 @@ class WellboreSchematicRenderer:
     # ==================== Completion ====================
 
     def _draw_completion(self, painter: QPainter):
-        """رندر المنت‌های Completion without fabricating missing dimensions."""
+        """Render typed completion elements without fabricating missing dimensions."""
         needs_od = {
             ElementType.PACKER,
             ElementType.PERFORATIONS,
@@ -830,10 +840,17 @@ class WellboreSchematicRenderer:
             ElementType.SAND_SCREEN, ElementType.GAS_LIFT_VALVE,
         }
         for item in self.schematic.completion:
+            if item.element_type in (ElementType.FLOAT_COLLAR, ElementType.FLOAT_SHOE):
+                self._draw_float_equipment(painter, item)
+                continue
+            if item.element_type in (ElementType.DEPTH_LABEL, ElementType.ANNOTATION):
+                self._draw_standalone_annotation(painter, item)
+                continue
             if item.element_type not in drawable_types:
                 self._draw_generic_completion(painter, item)
                 continue
-            if item.element_type in needs_od and not self._has_recorded_od(item.od_inch):
+            if item.element_type in needs_od and completion_od_status(
+                    item.od_inch, item.od_source_status) != "RECORDED":
                 self._draw_unknown_od_marker(painter, item)
                 continue
             if item.element_type == ElementType.PACKER:
@@ -848,6 +865,66 @@ class WellboreSchematicRenderer:
                 self._draw_sand_screen(painter, item)
             elif item.element_type == ElementType.GAS_LIFT_VALVE:
                 self._draw_gas_lift_valve(painter, item)
+
+    def _draw_float_equipment(self, painter: QPainter, item: CompletionItem):
+        """Draw a schematic-only float collar/shoe glyph; dimensions are not inferred from the icon."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        is_collar = item.element_type == ElementType.FLOAT_COLLAR
+        label = item.label if item.label and item.label != item.element_type.value else \
+            ("Float Collar" if is_collar else "Float Shoe")
+        color = QColor(item.color or (SchematicColors.FLOAT_COLLAR if is_collar else SchematicColors.FLOAT_SHOE))
+        painter.setPen(QPen(color.darker(125), 1.5))
+        painter.setBrush(QBrush(color))
+        if is_collar:
+            painter.drawRect(QRectF(cx - 12, y - 6, 24, 12))
+            painter.setPen(QPen(color.darker(150), 1))
+            painter.drawLine(int(cx - 8), int(y - 2), int(cx + 8), int(y - 2))
+            painter.drawLine(int(cx - 8), int(y + 2), int(cx + 8), int(y + 2))
+        else:
+            path = QPainterPath()
+            path.moveTo(cx - 10, y - 7)
+            path.lineTo(cx + 10, y - 7)
+            path.lineTo(cx + 10, y + 1)
+            path.lineTo(cx + 4, y + 7)
+            path.lineTo(cx - 4, y + 7)
+            path.lineTo(cx - 10, y + 1)
+            path.closeSubpath()
+            painter.drawPath(path)
+            painter.setPen(QPen(color.darker(150), 1))
+            painter.drawLine(int(cx - 5), int(y + 2), int(cx + 5), int(y + 2))
+
+        od_status = completion_od_status(item.od_inch, item.od_source_status)
+        od_note = (f"OD {item.od_inch:g} in recorded" if od_status == "RECORDED" else
+                   "OD not recorded" if od_status == "NOT_RECORDED" else "OD invalid/unusable")
+        length_note = _completion_length_note(item)
+        painter.setFont(QFont(self.config.font_family, max(7, self.config.font_size - 1)))
+        painter.setPen(color)
+        painter.drawText(int(cx + 17), int(y + 4),
+                         f"{label} @ {item.depth_m:.0f}m — {od_note}; {length_note}; symbol not to scale")
+
+    def _draw_standalone_annotation(self, painter: QPainter, item: CompletionItem):
+        """Draw an explicit user-authored depth label or annotation, independent of OD/length data."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        is_depth_label = item.element_type == ElementType.DEPTH_LABEL
+        label = item.label if item.label and item.label != item.element_type.value else \
+            ("Depth label" if is_depth_label else "Annotation")
+        color = QColor(item.color or (SchematicColors.DEPTH_LABEL if is_depth_label else SchematicColors.ANNOTATION))
+        painter.setPen(QPen(color, 1.5))
+        background = self.config.background_color if self.config.dark_mode else "#ffffff"
+        painter.setBrush(QBrush(QColor(background)))
+        if is_depth_label:
+            painter.drawLine(int(cx - 9), int(y), int(cx + 9), int(y))
+            painter.drawLine(int(cx), int(y - 5), int(cx), int(y + 5))
+        else:
+            painter.drawRect(QRectF(cx - 5, y - 5, 10, 10))
+            painter.drawLine(int(cx + 5), int(y), int(cx + 11), int(y - 4))
+        painter.setFont(QFont(self.config.font_family, max(7, self.config.font_size - 1)))
+        painter.setPen(color)
+        text = f"{label} @ {item.depth_m:.0f}m"
+        text_rect = QRectF(cx + 15, y - 13, self.config.total_width - cx - 25, 26)
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, text)
 
     @staticmethod
     def _has_recorded_od(value):
@@ -1566,6 +1643,10 @@ class WellboreSchematicRenderer:
             ("Cement", SchematicColors.CEMENT),
             ("Packer", SchematicColors.PACKER),
             ("Perfs", SchematicColors.PERFORATION),
+            ("Float Collar", SchematicColors.FLOAT_COLLAR),
+            ("Float Shoe", SchematicColors.FLOAT_SHOE),
+            ("Depth Label", SchematicColors.DEPTH_LABEL),
+            ("Annotation", SchematicColors.ANNOTATION),
         ]
 
         font = QFont(self.config.font_family, self.config.font_size - 2)

@@ -12,8 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QGroupBox,
+                               QHBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from core import cement_job_reconciliation as cj
 from core import well_architecture as wa
@@ -42,13 +42,32 @@ class WellArchitecturePanel(QWidget):
         self.validate_btn.clicked.connect(lambda _c=False: self.validate_current())
         self.freeze_btn.clicked.connect(lambda _c=False: self.freeze_current())
         self.load_btn.clicked.connect(lambda _c=False: self.load_selected())
-        self.compare_btn = QPushButton("Compare with previous")        # M311: component-level revision diff
-        self.compare_btn.setObjectName("architecture_compare_btn")
-        self.compare_btn.clicked.connect(self._compare_clicked)
         for widget in (QLabel("Survey revision:"), self.survey_combo, self.validate_btn, self.freeze_btn,
-                       self.load_btn, self.compare_btn):
+                       self.load_btn):
             row.addWidget(widget)
         layout.addLayout(row)
+
+        compare_box = QGroupBox("Compare two selected revisions")
+        compare_layout = QGridLayout(compare_box)
+        self.compare_a_combo = QComboBox()
+        self.compare_a_combo.setObjectName("architecture_compare_revision_a")
+        self.compare_a_combo.addItem("(select revision)", None)
+        self.compare_b_combo = QComboBox()
+        self.compare_b_combo.setObjectName("architecture_compare_revision_b")
+        self.compare_b_combo.addItem("(select revision)", None)
+        self.compare_a_combo.currentIndexChanged.connect(self._comparison_selection_changed)
+        self.compare_b_combo.currentIndexChanged.connect(self._comparison_selection_changed)
+        self.compare_btn = QPushButton("Compare selected pair")
+        self.compare_btn.setObjectName("architecture_compare_btn")
+        self.compare_btn.setToolTip("Compare exactly the two revision IDs selected above; adjacency is not assumed.")
+        self.compare_btn.clicked.connect(self._compare_clicked)
+        compare_layout.addWidget(QLabel("Revision A:"), 0, 0)
+        compare_layout.addWidget(self.compare_a_combo, 0, 1)
+        compare_layout.addWidget(QLabel("Revision B:"), 1, 0)
+        compare_layout.addWidget(self.compare_b_combo, 1, 1)
+        compare_layout.addWidget(self.compare_btn, 2, 0, 1, 2)
+        layout.addWidget(compare_box)
+
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -57,11 +76,16 @@ class WellArchitecturePanel(QWidget):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         layout.addWidget(self.table, 1)
         revision_actions = QHBoxLayout()
-        self.export_revision_btn = QPushButton("Export selected revision…")
+        self.export_revision_btn = QPushButton("Export selected revision JSON…")
         self.export_revision_btn.setObjectName("architecture_revision_export_btn")
         self.export_revision_btn.clicked.connect(lambda _c=False: self.export_selected_revision())
+        self.export_revision_drawing_btn = QPushButton("Export selected drawing…")
+        self.export_revision_drawing_btn.setObjectName("architecture_revision_drawing_export_btn")
+        self.export_revision_drawing_btn.setToolTip("Render PNG, SVG, or PDF from the selected SHA-verified revision.")
+        self.export_revision_drawing_btn.clicked.connect(lambda _c=False: self.export_selected_revision_drawing())
         revision_actions.addStretch(1)
         revision_actions.addWidget(self.export_revision_btn)
+        revision_actions.addWidget(self.export_revision_drawing_btn)
         layout.addLayout(revision_actions)
         cement = QHBoxLayout()
         self.string_combo = QComboBox()
@@ -176,6 +200,8 @@ class WellArchitecturePanel(QWidget):
         self.survey_combo.addItem("(none)", None)
         for survey in surveys:
             self.survey_combo.addItem(f"rev {survey['revision']} ({survey['station_count']} stations)", survey["id"])
+        self._fill_revision_comparators()
+        self.table.clearSelection()
         self.table.setRowCount(len(self.revisions))
         for index, rev in enumerate(self.revisions):
             values = (rev["revision"], rev["component_count"], len(rev["validation"]["warnings"]),
@@ -183,6 +209,16 @@ class WellArchitecturePanel(QWidget):
             for col, value in enumerate(values):
                 self.table.setItem(index, col, QTableWidgetItem(str(value)))
         self._update_actions()
+
+    def _fill_revision_comparators(self) -> None:
+        """Require explicit revision IDs; never preselect the immediately previous revision."""
+        for combo in (self.compare_a_combo, self.compare_b_combo):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("(select revision)", None)
+            for rev in self.revisions:
+                combo.addItem(f"rev {rev['revision']} (id {rev['id']})", rev["id"])
+            combo.blockSignals(False)
 
     def _selected(self) -> Optional[Dict[str, Any]]:
         rows = self.table.selectionModel().selectedRows()
@@ -210,11 +246,14 @@ class WellArchitecturePanel(QWidget):
         self.freeze_btn.setEnabled(has_well)
         self.load_btn.setEnabled(selected)
         if hasattr(self, "export_revision_btn"):
-            self.export_revision_btn.setEnabled(selected)
+            self.export_revision_btn.setEnabled(selected and has_well)
+            self.export_revision_drawing_btn.setEnabled(selected and has_well)
         if hasattr(self, "compare_btn"):
-            rev = self._selected()
-            self.compare_btn.setEnabled(rev is not None and any(r["revision"] < rev["revision"]
-                                                                 for r in self.revisions))
+            revision_a = self.compare_a_combo.currentData()
+            revision_b = self.compare_b_combo.currentData()
+            available = {rev["id"] for rev in self.revisions}
+            self.compare_btn.setEnabled(has_well and revision_a in available and revision_b in available
+                                         and revision_a != revision_b)
         self.cement_btn.setEnabled(selected and self.string_combo.count() > 0)
         self.save_cement_btn.setEnabled(getattr(self, "last_cement", None) is not None)
         if hasattr(self, "reconcile_btn"):
@@ -318,18 +357,57 @@ class WellArchitecturePanel(QWidget):
                             f"components SHA-256 {stored['components_sha256']}. UNSIGNED data export, not approval.")
         return written
 
+    def export_selected_revision_drawing(self, path: Optional[str] = None) -> Optional[str]:
+        """Render PNG/SVG/PDF exclusively from the selected SHA-verified immutable revision."""
+        rev = self._selected()
+        if rev is None or self.db is None or not self.well_id:
+            self.status.setText("Select an architecture revision before exporting its drawing.")
+            return None
+        if path is None:
+            from PySide6.QtWidgets import QFileDialog
+
+            name = f"well_{self.well_id}_architecture_rev{rev['revision']}_id{rev['id']}_schematic"
+            path, selected_filter = QFileDialog.getSaveFileName(
+                self, "Export drawing from immutable architecture revision", name,
+                "PNG image (*.png);;SVG vector (*.svg);;PDF document (*.pdf)")
+            if not path:
+                return None
+            from pathlib import Path
+
+            if not Path(path).suffix:
+                suffix = ".svg" if selected_filter.startswith("SVG") else ".pdf" if selected_filter.startswith("PDF") else ".png"
+                path += suffix
+        try:
+            stored = wa.get_revision(self.db, rev["id"])
+            if stored["well_id"] != self.well_id:
+                raise wa.ArchitectureError("The selected revision belongs to another well.")
+            from core.architecture_schematic_export import export_revision_schematic
+
+            written = export_revision_schematic(self.db, stored["id"], path, expected_well_id=self.well_id,
+                                                config=getattr(self.owner, "config", None))
+        except (wa.ArchitectureError, LookupError, OSError, RuntimeError, ValueError) as exc:
+            self.status.setText(f"Revision drawing not exported: {exc}")
+            return None
+        self.status.setText(f"Architecture revision {stored['revision']} drawing exported to {written}; "
+                            f"components SHA-256 {stored['components_sha256']}. UNSIGNED data export, "
+                            "not engineering approval.")
+        return written
+
     def compare_selected(self) -> Optional[Dict[str, Any]]:
-        """M311: the selected revision against the next older one (read-only; pinned worksheets are listed)."""
+        """Compare the two explicitly selected immutable revisions; adjacency is not assumed."""
         from core import architecture_diff as ad
 
-        rev = self._selected()
-        older = max((r for r in self.revisions if rev is not None and r["revision"] < rev["revision"]),
-                    key=lambda r: r["revision"], default=None)
-        if rev is None or older is None:
-            self.status.setText("Select a revision that has an older revision to compare with.")
+        revision_a = self.compare_a_combo.currentData()
+        revision_b = self.compare_b_combo.currentData()
+        available = {rev["id"] for rev in self.revisions}
+        if (self.db is None or not self.well_id or revision_a not in available or revision_b not in available
+                or revision_a == revision_b):
+            self.status.setText("Select two different architecture revisions to compare.")
             return None
         try:
-            result = ad.compare_revisions(self.db, older["id"], rev["id"])
+            result = ad.compare_revisions(self.db, revision_a, revision_b)
+            if result["well_id"] != self.well_id:
+                raise ad.ArchitectureDiffError("The selected revisions no longer belong to this well.")
         except (ad.ArchitectureDiffError, wa.ArchitectureError, LookupError) as exc:
             self.status.setText(f"Not compared: {exc}")
             return None
@@ -337,6 +415,11 @@ class WellArchitecturePanel(QWidget):
         self.status.setText(" ".join(ad.summary_lines(result, limit=12)))
         self._fill_diff_table()
         return result
+
+    def _comparison_selection_changed(self) -> None:
+        self.last_comparison = None
+        self._fill_diff_table()
+        self._update_actions()
 
     def _fill_diff_table(self) -> None:
         from core import architecture_diff as ad

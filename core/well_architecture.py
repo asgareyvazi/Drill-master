@@ -1,11 +1,12 @@
 """Immutable well architecture revisions (M74).
 
 A revision freezes the well's architecture: sections, casing strings,
-liners, tubing, shoes, formations, packers, cement (TOC) and typed completion
-equipment. Values are canonical (MD in metres, sizes in inches); an unknown
-value is ``None`` and is never replaced by zero. Typed completion records
-preserve their element type, label, depth, optional length/OD, color and OD
-source status across schematic/revision round-trips. Validation rules are
+liners, tubing, shoes, formations, packers, cement (TOC), typed float-collar/
+float-shoe equipment, and standalone depth labels/annotations. Values are
+canonical (MD in metres, sizes in inches); an unknown value is ``None`` and is
+never replaced by zero. Typed completion records preserve their element type,
+label, depth, optional length/OD, color and OD source status across schematic/
+revision round-trips. Validation rules are
 listed in ``validate``; a revision with errors is refused. The schematic is
 generated from the stored records through the existing
 ``wellbore_schematic_engine``, and ``cement_annulus`` derives annular
@@ -27,8 +28,9 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
 ARCHITECTURE_V1_VERSION = "M74 well architecture v1"
-ARCHITECTURE_VERSION = "M74 well architecture v2 (typed completion)"
-SUPPORTED_ARCHITECTURE_VERSIONS = (ARCHITECTURE_V1_VERSION, ARCHITECTURE_VERSION)
+ARCHITECTURE_V2_VERSION = "M74 well architecture v2 (typed completion)"
+ARCHITECTURE_VERSION = "M74 well architecture v3 (typed float equipment)"
+SUPPORTED_ARCHITECTURE_VERSIONS = (ARCHITECTURE_V1_VERSION, ARCHITECTURE_V2_VERSION, ARCHITECTURE_VERSION)
 KINDS = ("section", "casing", "liner", "tubing", "shoe", "formation", "packer", "cement", "accessory")
 STRINGS = ("casing", "liner", "tubing")
 INTERVAL_KINDS = ("section", "casing", "liner", "tubing", "formation", "cement")
@@ -38,9 +40,10 @@ TEXT = ("kind", "name", "grade", "note", "completion_type", "color", "od_source_
 COMPLETION_TYPES = frozenset({
     "xmas_tree", "wellhead", "conductor", "surface_casing", "intermediate_casing", "production_casing", "liner",
     "casing", "tubing", "packer", "perforations", "cement", "formation", "drill_string", "bit", "mwd", "motor",
-    "stabilizer", "bridge_plug", "sand_screen", "sliding_sleeve", "safety_valve", "gas_lift_valve", "depth_label",
-    "annotation",
+    "stabilizer", "bridge_plug", "sand_screen", "sliding_sleeve", "safety_valve", "gas_lift_valve", "float_collar",
+    "float_shoe", "depth_label", "annotation",
 })
+COMPLETION_TYPES_V2 = COMPLETION_TYPES.difference({"float_collar", "float_shoe"})
 DEPTH_TOLERANCE = 0.01   # m: a shoe "at" a string bottom
 BINDING_KEY = "tubular_reference"   # M184: core.engineering.reference_binding.BINDING_KEY
 CEMENT_WORKSHEET_VERSION = "M89 cement annulus worksheet v1"
@@ -91,8 +94,8 @@ def normalize(components: Iterable[Dict[str, Any]]) -> tuple[List[Dict[str, Any]
 
 
 def validate(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
-    """Validate the current v2 schema, including typed-completion metadata."""
-    return _validate(components, typed_completion=True)
+    """Validate the current v3 schema, including typed float equipment and standalone annotations."""
+    return _validate(components, typed_completion=True, completion_types=COMPLETION_TYPES)
 
 
 def validate_v1(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
@@ -100,16 +103,24 @@ def validate_v1(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
     return _validate(components, typed_completion=False)
 
 
+def validate_v2(components: Iterable[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """Replay M74 v2 typed-completion rules, before float-collar/shoe types were introduced."""
+    return _validate(components, typed_completion=True, completion_types=COMPLETION_TYPES_V2)
+
+
 def validate_version(components: Iterable[Dict[str, Any]], version: str) -> Dict[str, List[str]]:
     """Run the exact retained validator for a stored architecture schema version."""
     if version == ARCHITECTURE_V1_VERSION:
         return validate_v1(components)
+    if version == ARCHITECTURE_V2_VERSION:
+        return validate_v2(components)
     if version == ARCHITECTURE_VERSION:
         return validate(components)
     raise ArchitectureError(f"Architecture validator version {version!r} is not available in this build.")
 
 
-def _validate(components: Iterable[Dict[str, Any]], *, typed_completion: bool) -> Dict[str, List[str]]:
+def _validate(components: Iterable[Dict[str, Any]], *, typed_completion: bool,
+              completion_types=COMPLETION_TYPES) -> Dict[str, List[str]]:
     """Errors block saving; warnings are stored with the revision.
 
     Rules: known kind and a name; interval kinds need top < bottom, point kinds
@@ -117,8 +128,9 @@ def _validate(components: Iterable[Dict[str, Any]], *, typed_completion: bool) -
     a liner hangs inside a larger string; unique string names; a shoe sits at
     the bottom of the string it names; cement names a string and lies within
     it; formation intervals do not overlap; a packer lies within tubing. The
-    v2 validator also checks typed-completion metadata. A rule whose inputs
-    are unknown is not judged (listed as a warning).
+    v2 and v3 validators check typed-completion metadata; v2 uses its original
+    completion-type set and v3 adds float collar/shoe. A rule whose inputs are
+    unknown is not judged (listed as a warning).
     """
     items, errors = normalize(components)
     warnings: List[str] = []
@@ -144,7 +156,7 @@ def _validate(components: Iterable[Dict[str, Any]], *, typed_completion: bool) -
         if any(v is not None and v <= 0 for v in (od, inner, hole)):
             errors.append(f"{label}: sizes must be positive")
         if typed_completion and item["kind"] in ("packer", "accessory"):
-            if item["completion_type"] and item["completion_type"] not in COMPLETION_TYPES:
+            if item["completion_type"] and item["completion_type"] not in completion_types:
                 errors.append(f"{label}: unknown completion type {item['completion_type']!r}")
             if item["length_m"] is not None and item["length_m"] <= 0:
                 errors.append(f"{label}: completion length must be positive when recorded")
@@ -392,9 +404,10 @@ def to_schematic(components: Iterable[Dict[str, Any]], *, well_name: str = "", w
                                              f"{item['name']!r}.") from exc
             else:
                 etype = ElementType.PACKER if item["kind"] == "packer" else ElementType.ANNOTATION
+            display_label = "" if recorded_type and item["name"] == recorded_type else item["name"]
             schematic.completion.append(CompletionItem(
                 element_type=etype, depth_m=item["top_md"], od_inch=item["od_in"],
-                length_m=item.get("length_m"), label=item["name"], color=item.get("color", ""),
+                length_m=item.get("length_m"), label=display_label, color=item.get("color", ""),
                 od_source_status=item.get("od_source_status", "")))
     depths = [i["bottom_md"] for i in items if i["bottom_md"] is not None]
     schematic.total_depth_m = max(depths) if depths else None

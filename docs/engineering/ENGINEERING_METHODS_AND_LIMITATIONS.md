@@ -149,17 +149,18 @@ Document-to-well matching is a suggestion only. Every imported value goes throug
 
 ## Well architecture (M74)
 
-- `core/well_architecture.py` currently writes `M74 well architecture v2 (typed completion)` revisions. The
-  original `M74 well architecture v1` validator remains available for History replay; old immutable rows are not
-  rewritten or silently revalidated with v2. New component hashes cover typed completion type, depth, optional
+- `core/well_architecture.py` writes `M74 well architecture v3 (typed float equipment)`
+  revisions. The original v1 and v2 validators remain available for History replay; old immutable rows are not
+  rewritten or silently revalidated with v3. New component hashes cover typed completion type, depth, optional
   length/OD, label, color and OD-source status. Missing dimensions stay null.
 - Revisions cover sections, casing, liners, tubing, shoes, formations, typed completion equipment and cement
   (TOC), bound to a wellbore and optionally a survey revision; component SHA-256 is checked on read. Validation
   errors refuse saving; unknown inputs are warnings and are not judged.
 - W3b renders the selected revision through the existing schematic renderer. Revision comparison reports component
-  changes and pinned cases; the selected immutable revision can be exported as JSON with revision identity,
-  validation, component SHA-256 and an explicit unsigned/not-an-approval note. The export hash covers components
-  only and is not a digital signature.
+  changes and pinned cases for any explicitly selected pair (not just adjacent revisions). The selected immutable
+  revision can be exported as JSON or as a revision-bound PNG/SVG/PDF drawing with revision identity, well scope,
+  component SHA-256 and an explicit unsigned/not-an-approval notice. The export hash covers components only and is
+  not a digital signature.
 - Cement annulus remains a WORKSHEET: TOC-to-cement-bottom intervals split at outer-string boundaries; cased
   intervals use outer-string ID, open hole uses the recorded or explicitly entered hole size, caliper and excess
   remain declared inputs, and an unknown size leaves the interval volume empty (never zero). Capacity reuses

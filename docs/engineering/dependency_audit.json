@@ -110,7 +110,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 27,
+    "evidence_tests": 28,
     "licence": "own code (product licence)",
     "method_id": "architecture.casing_inputs",
     "status": "IMPLEMENTED",
@@ -140,13 +140,14 @@
      "test_m94_e2e_journeys.py",
      "test_m96_persistence_audit.py",
      "test_procedure_stale_p16.py",
+     "test_r3_architecture_integration.py",
      "test_source_freshness_p2.py",
      "test_well_workspace_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 86,
+    "evidence_tests": 87,
     "licence": "own code (product licence)",
     "method_id": "engine.casing",
     "status": "IMPLEMENTED",
@@ -222,6 +223,7 @@
      "test_mse_cross_process.py",
      "test_mud_volume_cross_process.py",
      "test_nonfinite_import_boundaries.py",
+     "test_r3_architecture_integration.py",
      "test_real_oeoc_golden.py",
      "test_release_gate_and_w13.py",
      "test_review_contract_certification.py",
@@ -252,7 +254,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 27,
+    "evidence_tests": 28,
     "licence": "own code (product licence)",
     "method_id": "architecture.cement_annulus",
     "status": "IMPLEMENTED",
@@ -282,13 +284,14 @@
      "test_m94_e2e_journeys.py",
      "test_m96_persistence_audit.py",
      "test_procedure_stale_p16.py",
+     "test_r3_architecture_integration.py",
      "test_source_freshness_p2.py",
      "test_well_workspace_p2.py"
     ]
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 74,
+    "evidence_tests": 75,
     "licence": "own code (product licence)",
     "method_id": "engine.cement",
     "status": "IMPLEMENTED",
@@ -354,6 +357,7 @@
      "test_p0_permissions.py",
      "test_procedure_stale_p16.py",
      "test_r18_r19_save_preservation.py",
+     "test_r3_architecture_integration.py",
      "test_real_oeoc_golden.py",
      "test_release_gate_and_w13.py",
      "test_report_snapshot_utc.py",
@@ -1812,6 +1816,16 @@
    "module": "PySide6"
   },
   {
+   "file": "core/architecture_schematic_export.py",
+   "guarded": false,
+   "lines": [
+    19,
+    20,
+    21
+   ],
+   "module": "PySide6"
+  },
+  {
    "file": "core/async_workers.py",
    "guarded": false,
    "lines": [
@@ -2762,8 +2776,8 @@
     10,
     11,
     17,
-    717,
-    1189
+    723,
+    1195
    ],
    "module": "PySide6"
   },
@@ -2848,8 +2862,9 @@
    "guarded": false,
    "lines": [
     15,
-    302,
-    363
+    341,
+    367,
+    446
    ],
    "module": "PySide6"
   },
@@ -3575,8 +3590,8 @@
    "file": "core/well_architecture.py",
    "guarded": false,
    "lines": [
-    26,
-    27
+    27,
+    28
    ],
    "module": "sqlalchemy"
   },
@@ -3584,7 +3599,7 @@
    "file": "core/wellbore_schematic_engine.py",
    "guarded": false,
    "lines": [
-    1774
+    1855
    ],
    "module": "sqlalchemy"
   },

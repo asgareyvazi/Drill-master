@@ -142,8 +142,8 @@ did not change the area.
 | 10 | M700 §7 |
 | 11 | M700 §7 |
 | 12 | **IMPLEMENTED — PARTIAL** |
-| 13 | R-3 audit: packers, typed completion metadata/labels, a vertical depth-axis (longitudinal) schematic, and selected-vs-immediately-previous revision comparison are present in the W3b workflow. Still missing: first-class float-collar/shoe component types (unrecognized equipment is retained as a generic annotation), an editor action for standalone depth labels/annotations, and PDF/image output explicitly bound to a selected immutable revision. Existing PNG/SVG/PDF export renders the mutable current drawing; loading a revision first is possible but is not a revision-bound export. |
-| 14 | R-3 remains partial after audit against `core/well_architecture.py`, `core/wellbore_schematic_engine.py`, `tabs/w3b_wellbore_schematic_tab.py`, and `tabs/well_architecture_panel.py`; synthetic evidence: `test_m74_well_architecture.py` (float collar currently annotation), `test_m311_architecture_diff.py`, `test_m205_m207_schematic_provenance.py` |
+| 13 | R-3 implementation scope in the active branch: float collar and float shoe are first-class typed completion elements; the editor creates standalone depth labels and annotations; PNG/SVG/PDF exports render only a selected SHA-verified immutable revision and carry scope, revision/hash metadata plus an unsigned/not-approval notice; comparison requires two explicitly selected revision IDs and supports non-adjacent pairs. The general schematic export remains an export of the mutable current drawing and is separate from the revision-bound action. |
+| 14 | Synthetic implementation evidence: `tests/test_r3_architecture_integration.py`, `tests/test_m74_well_architecture.py`, `tests/test_m311_architecture_diff.py`, `tests/test_m329_architecture_diff_table_export.py`, `tests/test_completion_od_unknown_geometry.py`, and `tests/test_m88_history_lineage.py`. No Windows desktop acceptance or field acceptance is claimed. R-3/release status remains PARTIAL / UNSIGNED / NOT RELEASE-APPROVED pending the applicable acceptance and release evidence. |
 
 ## 7. Wellbore schematic
 | # | Value |

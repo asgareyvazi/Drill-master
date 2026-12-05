@@ -355,11 +355,16 @@ class WellboreSchematicTab(DrillTabBase):
             ("🟢 Safety Valve", ElementType.SAFETY_VALVE),
             ("🔵 Sand Screen", ElementType.SAND_SCREEN),
             ("🟠 Gas Lift Valve", ElementType.GAS_LIFT_VALVE),
+            ("🔷 Float Collar", ElementType.FLOAT_COLLAR),
+            ("🟣 Float Shoe", ElementType.FLOAT_SHOE),
+            ("🏷 Depth Label", ElementType.DEPTH_LABEL),
+            ("📝 Annotation", ElementType.ANNOTATION),
         ]
 
         btn_grid = QGridLayout()
         for i, (label, etype) in enumerate(completion_items):
             btn = QPushButton(label)
+            btn.setObjectName(f"completion_add_{etype.value}")
             btn.setStyleSheet(
                 "font-size: 10px; padding: 4px; "
                 "border: 1px solid #ddd; border-radius: 3px;"
@@ -372,6 +377,7 @@ class WellboreSchematicTab(DrillTabBase):
         layout.addLayout(btn_grid)
 
         rem_btn = QPushButton("🗑️ Remove Selected")
+        rem_btn.setObjectName("completion_remove_selected")
         rem_btn.clicked.connect(self._remove_completion_item)
         layout.addWidget(rem_btn)
 
@@ -1254,24 +1260,27 @@ class CompletionItemDialog(QDialog):
         self.max_depth = max_depth
         self._item = None
 
-        self.setWindowTitle(f"Add {etype.value}")
-        self.setFixedSize(300, 220)
+        self.setWindowTitle(f"Add {etype.value.replace('_', ' ').title()}")
+        self.setFixedSize(330, 260)
         self._init_ui()
 
     def _init_ui(self):
         layout = QFormLayout(self)
+        self._label_required = self.etype in (ElementType.DEPTH_LABEL, ElementType.ANNOTATION)
 
-        layout.addRow(
-            QLabel(f"Type: {self.etype.value}")
-        )
+        layout.addRow(QLabel(f"Type: {self.etype.value.replace('_', ' ').title()}"))
 
         self.depth_spin = QDoubleSpinBox()
-        self.depth_spin.setRange(0, self.max_depth)
-        self.depth_spin.setValue(self.max_depth * 0.8)
+        self.depth_spin.setObjectName("completion_depth")
+        self.depth_spin.setDecimals(3)
+        self.depth_spin.setRange(-0.001, self.max_depth)
+        self.depth_spin.setSpecialValueText("Enter depth")
+        self.depth_spin.setValue(-0.001)  # UI-only sentinel; never persisted as a depth
         self.depth_spin.setSuffix(" m")
         layout.addRow("Depth:", self.depth_spin)
 
         self.od_spin = QDoubleSpinBox()
+        self.od_spin.setObjectName("completion_od")
         self.od_spin.setRange(0, 20)
         self.od_spin.setSpecialValueText("Not recorded")
         self.od_spin.setToolTip(
@@ -1282,18 +1291,35 @@ class CompletionItemDialog(QDialog):
         self.od_spin.setDecimals(3)
         self.od_spin.setSuffix("\"")
         layout.addRow("OD:", self.od_spin)
+        self._od_label = layout.labelForField(self.od_spin)
 
         self.length_spin = QDoubleSpinBox()
-        self.length_spin.setRange(0.1, 500)
-        self.length_spin.setValue(
-            20 if self.etype == ElementType.PERFORATIONS else 1
-        )
+        self.length_spin.setObjectName("completion_length")
+        self.length_spin.setRange(0, 500)
+        self.length_spin.setDecimals(2)
+        self.length_spin.setSpecialValueText("Not recorded")
+        self.length_spin.setValue(0)
+        self.length_spin.setToolTip("Optional recorded length; zero means not recorded, not a zero-length tool.")
         self.length_spin.setSuffix(" m")
         layout.addRow("Length:", self.length_spin)
+        self._length_label = layout.labelForField(self.length_spin)
 
         self.label_edit = QLineEdit()
-        self.label_edit.setPlaceholderText("Optional label")
+        self.label_edit.setObjectName("completion_label")
+        self.label_edit.setPlaceholderText("Text to display at this depth" if self._label_required else "Optional label")
         layout.addRow("Label:", self.label_edit)
+        self.validation_label = QLabel("")
+        self.validation_label.setStyleSheet("color: #b03a2e;")
+        layout.addRow(self.validation_label)
+
+        if self._label_required:
+            self.od_spin.hide()
+            self.length_spin.hide()
+            if self._od_label is not None:
+                self._od_label.hide()
+            if self._length_label is not None:
+                self._length_label.hide()
+            self.label_edit.setToolTip("Required display text for this standalone depth annotation.")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
@@ -1303,12 +1329,22 @@ class CompletionItemDialog(QDialog):
         layout.addRow(buttons)
 
     def _on_ok(self):
+        depth = self.depth_spin.value()
+        if depth < 0:
+            self.validation_label.setText("Enter a recorded depth (0 m is valid when intentional).")
+            self.depth_spin.setFocus()
+            return
+        label = self.label_edit.text().strip()
+        if self._label_required and not label:
+            self.validation_label.setText("Enter the text to display.")
+            self.label_edit.setFocus()
+            return
         self._item = CompletionItem(
             element_type=self.etype,
-            depth_m=self.depth_spin.value(),
+            depth_m=depth,
             od_inch=(self.od_spin.value() if self.od_spin.value() > 0 else None),
-            length_m=self.length_spin.value(),
-            label=self.label_edit.text(),
+            length_m=(self.length_spin.value() if self.length_spin.value() > 0 else None),
+            label=label,
         )
         self.accept()
 
