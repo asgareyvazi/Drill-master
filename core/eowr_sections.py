@@ -1,8 +1,10 @@
-"""M464-M466: EOWR source-data sections — bit records, BHA, time logs, material requests, equipment logs.
+"""EOWR sections: stored operational records plus PF R-18 engineering/workspace summaries.
 
-Until M464 the EOWR collected these six record sets but did not render them (manifest status NOT_RENDERED,
-"see the professional workbook export"). This module turns the collected ORM rows into report rows that the HTML,
-PDF, Excel and CSV outputs all use, so the report body and the section manifest describe the same thing.
+The six source-data record sets (bit records, BHA, time logs, material requests and equipment logs) are rendered
+from collected ORM rows. PF R-18 adds a read-only, report-time Well Workspace status and stored P9 vertical-well
+stability cases. HTML/PDF, Excel, CSV, JSON and the end-of-well package share the same report snapshot and
+manifest. Stability values and profiles are read from immutable saved cases only: no calculation is run and no
+historical record is altered.
 
 Rules (no fabrication, nothing silent):
 
@@ -81,6 +83,24 @@ REQUEST_COLUMNS = ("Request date", "Requested items", "Requested qty", "Unit (re
                    "Backload qty", "Backload date", "Status", "Remarks", "Source")
 EQUIPMENT_COLUMNS = ("Service date", "Type", "Name", "Equipment ID", "Manufacturer", "Serial No", "Service type",
                      "Service provider", "Hours worked (h)", "Status", "Notes", "Source")
+WORKSPACE_KEY = "well_workspace"
+STABILITY_KEY = "wellbore_stability_cases"
+STABILITY_PROFILE_KEY = "stability_profile_points"
+STABILITY_INPUT_KEY = "stability_profile_inputs"
+
+WORKSPACE_COLUMNS = ("Area", "State", "Summary")
+STABILITY_COLUMNS = ("Case ID", "Name", "Created at (UTC)", "Wellbore", "Case type", "Method ID",
+                     "Method version", "Scope", "Status", "Summary", "Inputs (JSON or profile sheet)",
+                     "Stored outputs (JSON or profile sheet)", "Stored warnings", "Note")
+STABILITY_PROFILE_COLUMNS = ("Case ID", "Case name", "Point row", "TVD (m)", "Pore pressure (SG)",
+                             "Shear collapse (SG)", "Tensile initiation (SG)", "Shmin (SG)",
+                             "Window lower (SG)", "Window upper (SG)", "Window open", "Planned mud weight (SG)",
+                             "Planned MW check")
+STABILITY_INPUT_COLUMNS = ("Case ID", "Case name", "Input row", "TVD (m)", "Sv (MPa)", "SHmax (MPa)",
+                           "Shmin (MPa)", "Pp (MPa)", "UCS (MPa)", "Friction angle (deg)",
+                           "Tensile strength (MPa)", "Poisson ratio (-)", "Planned MW (SG)", "Row status",
+                           "Status detail")
+
 COLUMNS: Dict[str, Tuple[str, ...]] = {
     "bit_reports": ("Report date",) + tuple(c for c, _a in BIT_COLUMNS) + ("Other fields", "Source"),
     "bha_reports": ("DDR date", "BHA", "#") + tuple(c for c, _a in BHA_COLUMNS) + ("Other fields", "Source"),
@@ -88,6 +108,10 @@ COLUMNS: Dict[str, Tuple[str, ...]] = {
     "time_logs_morning": TIME_LOG_COLUMNS,
     "requests": REQUEST_COLUMNS,
     "equipment_logs": EQUIPMENT_COLUMNS,
+    WORKSPACE_KEY: WORKSPACE_COLUMNS,
+    STABILITY_KEY: STABILITY_COLUMNS,
+    STABILITY_PROFILE_KEY: STABILITY_PROFILE_COLUMNS,
+    STABILITY_INPUT_KEY: STABILITY_INPUT_COLUMNS,
 }
 NOTES: Dict[str, str] = {
     "bit_reports": ("Each stored bit report is a snapshot of the bit table; a bit listed in several snapshots appears "
@@ -100,6 +124,14 @@ NOTES: Dict[str, str] = {
     "requests": ("Quantities are reproduced as stored. Only the requested quantity carries a unit field; outstanding, "
                  "received and backload quantities are stored without their own unit."),
     "equipment_logs": "Ordered by service date; equipment without a service date is listed last.",
+    WORKSPACE_KEY: ("Read-only, whole-well workspace snapshot at report generation; statuses and summaries are not "
+                    "narrowed by an EOWR date period."),
+    STABILITY_KEY: ("Immutable wellbore-stability cases stored for this well; SCREENING only. Stored inputs and "
+                    "outputs are reported as saved and are not recalculated. Profile points are plotted without "
+                    "interpolation."),
+    STABILITY_PROFILE_KEY: "Stored per-depth results from saved stability profiles; no points are interpolated.",
+    STABILITY_INPUT_KEY: ("Frozen profile inputs and stored per-row statuses copied from each saved stability case, "
+                          "including missing/invalid rows; no input is repaired or re-evaluated."),
 }
 
 
@@ -166,7 +198,8 @@ def period_label(period: Optional[Tuple[date, date]]) -> str:
     if period is None:
         return "Whole-Well Aggregate"
     return (f"Period {period[0].isoformat()} to {period[1].isoformat()} (dated records only; sections, surveys, "
-            f"personnel, services and transport are undated and stay whole-well)")
+            f"personnel, services and transport are undated and stay whole-well; the workspace is a current "
+            f"whole-well snapshot)")
 
 
 def within(value: Any, period: Optional[Tuple[date, date]]) -> bool:
@@ -387,6 +420,375 @@ def analyse(data: Dict[str, Any]) -> List[SectionResult]:
                       if empty else "none recorded for this scope; not a reported zero")
         out.append(SectionResult(key, title, state, rows, sources, empty, unreadable, undated, detail + undated_text))
     return out
+
+
+# -------------------------------------------------------------------------------------------- R-18 integration
+WORKSPACE_TITLE = "18. Well workspace summary"
+STABILITY_TITLE = "19. Stored wellbore-stability cases"
+
+
+def _result_value(values: Any, key: str) -> Any:
+    if not isinstance(values, dict):
+        return None
+    entry = values.get(key)
+    return entry.get("value") if isinstance(entry, dict) and "value" in entry else entry
+
+
+def _profile_case(case: Dict[str, Any]) -> bool:
+    inputs = case.get("inputs")
+    return isinstance(inputs, dict) and isinstance(inputs.get("profile_rows"), dict)
+
+
+def _profile_points(case: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    points = _result_value(case.get("results"), "points")
+    return points if isinstance(points, list) and all(isinstance(point, dict) for point in points) else None
+
+
+def _profile_inputs(case: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    inputs = case.get("inputs")
+    entry = inputs.get("profile_rows") if isinstance(inputs, dict) else None
+    rows = entry.get("value") if isinstance(entry, dict) else None
+    return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
+
+
+def _profile_row_statuses(case: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    statuses = _result_value(case.get("results"), "row_status")
+    return statuses if isinstance(statuses, list) and all(isinstance(row, dict) for row in statuses) else None
+
+
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _display(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "Yes" if value else "No"
+    if isinstance(value, (dict, list, tuple)):
+        return _compact_json(value)
+    return _text(value)
+
+
+def _case_summary(case: Dict[str, Any]) -> Tuple[str, str, bool]:
+    """(case kind, stored-result summary, payload readable) — no evaluation or interpolation."""
+    inputs, results = case.get("inputs"), case.get("results")
+    if not isinstance(inputs, dict) or not isinstance(results, dict):
+        return "Unknown", "Stored input or result payload is unreadable.", False
+    if _profile_case(case):
+        points, rows = _profile_points(case), _profile_inputs(case)
+        if points is None or rows is None:
+            return "Depth profile", "Stored profile inputs or points are unreadable.", False
+        narrowest = _result_value(results, "narrowest")
+        summary = f"{len(points)} stored depth point(s); {len(rows)} frozen input row(s)"
+        if isinstance(narrowest, dict):
+            summary += (f"; narrowest at TVD {_display(narrowest.get('tvd_m'))} m, "
+                        f"{_display(narrowest.get('lower_sg'))}–{_display(narrowest.get('upper_sg'))} SG")
+        elif not points:
+            summary += "; no plotted points"
+        return "Depth profile", summary, True
+    if not results:
+        return "Single depth", "No stored result fields; window state unknown; not a reported zero.", False
+    lower, upper = _result_value(results, "window_lower_sg"), _result_value(results, "window_upper_sg")
+    is_open = _result_value(results, "window_open")
+    window_state = "open" if is_open is True else "closed" if is_open is False else "unknown"
+    if lower is None or upper is None:
+        summary = f"Stored window bounds are not available; stored window state is {window_state}."
+    else:
+        summary = f"Stored window {window_state}: {_display(lower)}–{_display(upper)} SG"
+    planned = _result_value(results, "mud_weight_sg")
+    check = _result_value(results, "mud_weight_check")
+    if planned is not None:
+        summary += f"; planned MW {_display(planned)} SG ({_display(check)})"
+    return "Single depth", summary, True
+
+
+def workspace_section(data: Dict[str, Any]) -> SectionResult:
+    from core.report_sections import INCLUDED, NOT_RECORDED, QUERY_FAILED
+
+    if data.get("well_workspace_query_status") == "query-failed":
+        return SectionResult(WORKSPACE_KEY, WORKSPACE_TITLE, QUERY_FAILED,
+                             detail="well-workspace summary query failed; status is not assessed")
+    areas = data.get("well_workspace_areas")
+    if not isinstance(areas, list):
+        areas = []
+    rows = [{"Area": str(area.get("title") or area.get("key") or "Unknown area"),
+             "State": str(area.get("state") or "UNKNOWN"),
+             "Summary": str(area.get("summary") or "—")}
+            for area in areas if isinstance(area, dict)]
+    if not rows:
+        return SectionResult(WORKSPACE_KEY, WORKSPACE_TITLE, NOT_RECORDED,
+                             detail="no workspace area summary returned; not a reported zero")
+    headline = data.get("well_workspace_headline") or ""
+    detail = (f"{len(rows)} read-only area(s); current whole-well snapshot at report generation "
+              "(not narrowed by the EOWR date period)" + (f"; {headline}" if headline else ""))
+    return SectionResult(WORKSPACE_KEY, WORKSPACE_TITLE, INCLUDED, rows=rows, sources=len(rows), detail=detail)
+
+
+def stability_section(data: Dict[str, Any]) -> SectionResult:
+    from core.report_sections import INCLUDED, NOT_RECORDED, NOT_RENDERED, QUERY_FAILED
+
+    if data.get("wellbore_stability_query_status") == "query-failed":
+        return SectionResult(STABILITY_KEY, STABILITY_TITLE, QUERY_FAILED,
+                             detail="stored wellbore-stability case query failed; cases are not assessed")
+    cases = data.get("wellbore_stability_cases")
+    if not isinstance(cases, list):
+        cases = []
+    rows, unreadable, profile_count, point_count = [], [], 0, 0
+    for case in cases:
+        if not isinstance(case, dict):
+            unreadable.append("calculation_cases: unreadable case row")
+            continue
+        case_id = case.get("id")
+        kind, summary, readable = _case_summary(case)
+        if kind == "Depth profile":
+            profile_count += 1
+            points = _profile_points(case)
+            point_count += len(points or [])
+        if not readable:
+            unreadable.append(f"calculation_cases id {case_id}: stored inputs/results are unreadable")
+        input_text = (f"{len(_profile_inputs(case) or [])} frozen input row(s) in Stability Profile Inputs sheet"
+                      if kind == "Depth profile" else _compact_json(case.get("inputs")))
+        result_text = (f"{len(_profile_points(case) or [])} stored point(s) in Stability Depth Profile sheet"
+                       if kind == "Depth profile" else _compact_json(case.get("results")))
+        rows.append({
+            "Case ID": _display(case_id), "Name": _display(case.get("name")),
+            "Created at (UTC)": _display(case.get("created_at")), "Wellbore": _display(case.get("wellbore")),
+            "Case type": kind, "Method ID": _display(case.get("method")),
+            "Method version": _display(case.get("method_version")), "Scope": _display(case.get("scope")),
+            "Status": "STORED" if readable else NOT_RENDERED, "Summary": summary,
+            "Inputs (JSON or profile sheet)": input_text,
+            "Stored outputs (JSON or profile sheet)": result_text,
+            "Stored warnings": _display(_result_value(case.get("results"), "warnings")),
+            "Note": _display(case.get("note")),
+        })
+    if unreadable:
+        state = NOT_RENDERED
+    elif rows:
+        state = INCLUDED
+    else:
+        state = NOT_RECORDED
+    if not cases:
+        detail = "no stored wellbore-stability case for this scope; not a reported zero"
+    else:
+        detail = (f"{len(cases)} stored case(s); {profile_count} depth profile(s), {point_count} stored point(s); "
+                  "immutable historical outputs only — not recalculated or interpolated")
+        if unreadable:
+            detail += "; unreadable: " + "; ".join(unreadable)
+    return SectionResult(STABILITY_KEY, STABILITY_TITLE, state, rows=rows, sources=len(cases),
+                         unreadable=unreadable, detail=detail)
+
+
+def integrated_results(data: Dict[str, Any]) -> List[SectionResult]:
+    """The PF R-18 workspace and stored-stability sections, shared by every EOWR output format."""
+    return [workspace_section(data), stability_section(data)]
+
+
+def stability_profile_records(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Stored depth-window points for Excel/CSV/JSON plots; inputs are never re-evaluated."""
+    records = []
+    for case in data.get("wellbore_stability_cases") or []:
+        if not isinstance(case, dict) or not _profile_case(case):
+            continue
+        for index, point in enumerate(_profile_points(case) or [], 1):
+            records.append({
+                "Case ID": case.get("id"), "Case name": case.get("name"),
+                "Point row": point.get("row", index), "TVD (m)": point.get("tvd_m"),
+                "Pore pressure (SG)": point.get("pore_pressure_sg"),
+                "Shear collapse (SG)": point.get("collapse_sg"),
+                "Tensile initiation (SG)": point.get("tensile_initiation_sg"),
+                "Shmin (SG)": point.get("shmin_sg"),
+                "Window lower (SG)": point.get("window_lower_sg"),
+                "Window upper (SG)": point.get("window_upper_sg"),
+                "Window open": point.get("window_open"),
+                "Planned mud weight (SG)": point.get("mud_weight_sg"),
+                "Planned MW check": point.get("mud_weight_check"),
+            })
+    return records
+
+
+def stability_profile_input_records(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Frozen inputs and stored per-row validation states, including rows the calculation did not plot."""
+    records = []
+    for case in data.get("wellbore_stability_cases") or []:
+        if not isinstance(case, dict) or not _profile_case(case):
+            continue
+        statuses = _profile_row_statuses(case) or []
+        status_by_row = {status.get("row"): status for status in statuses if status.get("row") is not None}
+        for index, row in enumerate(_profile_inputs(case) or [], 1):
+            status = status_by_row.get(index) or {}
+            records.append({
+                "Case ID": case.get("id"), "Case name": case.get("name"), "Input row": index,
+                "TVD (m)": row.get("tvd_m"), "Sv (MPa)": row.get("sv_mpa"),
+                "SHmax (MPa)": row.get("shmax_mpa"), "Shmin (MPa)": row.get("shmin_mpa"),
+                "Pp (MPa)": row.get("pp_mpa"), "UCS (MPa)": row.get("ucs_mpa"),
+                "Friction angle (deg)": row.get("friction_angle_deg"),
+                "Tensile strength (MPa)": row.get("tensile_mpa"), "Poisson ratio (-)": row.get("poisson"),
+                "Planned MW (SG)": row.get("mud_weight_sg"), "Row status": status.get("status"),
+                "Status detail": status.get("message"),
+            })
+    return records
+
+
+def stability_profile_sheet_status(data: Dict[str, Any], records: List[Dict[str, Any]],
+                                   *, inputs: bool = False) -> Tuple[str, str]:
+    """Status for a profile sheet with no rows or incomplete stored cases; never infer a successful empty query."""
+    from core.report_sections import INCLUDED, NOT_RECORDED, NOT_RENDERED, QUERY_FAILED
+
+    if data.get("wellbore_stability_query_status") == "query-failed":
+        return QUERY_FAILED, "stored stability-case query failed; profile data is not assessed"
+    section = stability_section(data)
+    if section.status == NOT_RENDERED:
+        return NOT_RENDERED, "one or more stored stability cases are unreadable; see the case status above"
+    if records:
+        return INCLUDED, f"{len(records)} stored profile {'input row(s)' if inputs else 'point(s)'}"
+    profiles = [case for case in data.get("wellbore_stability_cases") or []
+                if isinstance(case, dict) and _profile_case(case)]
+    if not profiles:
+        return NOT_RECORDED, "no saved depth-profile case in this scope; not a reported zero"
+    return NOT_RECORDED, (f"saved depth-profile case(s) contain no stored {'input rows' if inputs else 'points'}; "
+                          "not a reported zero")
+
+
+def _plot_png(points: List[Dict[str, Any]], title: str) -> bytes:
+    """A static display of the stored profile points only (no fill between depths, no interpolation)."""
+    import io
+    import math
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=(7.4, 4.7), dpi=110)
+    canvas = FigureCanvasAgg(figure)
+    axis = figure.add_subplot(1, 1, 1)
+    def numeric(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+    depths = [point.get("tvd_m") if numeric(point.get("tvd_m")) else math.nan for point in points]
+
+    def series(key):
+        return [point.get(key) if numeric(point.get(key)) else math.nan for point in points]
+
+    axis.plot(series("pore_pressure_sg"), depths, "o", linestyle="None", label="pore pressure")
+    axis.plot(series("collapse_sg"), depths, "s", linestyle="None", label="shear collapse")
+    axis.plot(series("tensile_initiation_sg"), depths, "^", linestyle="None", label="tensile initiation")
+    axis.plot(series("shmin_sg"), depths, "v", linestyle="None", label="Shmin")
+    open_points = [point for point in points if point.get("window_open") is True and
+                   numeric(point.get("tvd_m")) and numeric(point.get("window_lower_sg")) and
+                   numeric(point.get("window_upper_sg"))]
+    if open_points:
+        axis.hlines([point["tvd_m"] for point in open_points],
+                    [point["window_lower_sg"] for point in open_points],
+                    [point["window_upper_sg"] for point in open_points], color="#5cb85c", alpha=0.7,
+                    linewidth=4, label="window at evaluated depths only")
+    if any(numeric(point.get("mud_weight_sg")) for point in points):
+        axis.plot(series("mud_weight_sg"), depths, "kD", linestyle="None", label="planned MW")
+    axis.invert_yaxis()
+    axis.set_xlabel("Equivalent mud weight (SG)")
+    axis.set_ylabel("True vertical depth (m)")
+    axis.set_title(title)
+    axis.grid(True, alpha=0.2)
+    axis.legend(fontsize=7)
+    figure.tight_layout()
+    output = io.BytesIO()
+    canvas.print_png(output)
+    return output.getvalue()
+
+
+def _table_html(headers: Sequence[str], rows: Sequence[Dict[str, Any]]) -> str:
+    e = _html.escape
+    out = ['<table class="table"><tr>' + "".join(f"<th>{e(h)}</th>" for h in headers) + "</tr>"]
+    for row in rows:
+        out.append("<tr>" + "".join(f"<td>{e(_display(row.get(h)))}</td>" for h in headers) + "</tr>")
+    return "".join(out) + "</table>"
+
+
+def _pairs_html(values: Dict[str, Any], *, unwrap: bool = False) -> str:
+    rows = []
+    for key, raw in values.items():
+        value = _result_value(values, key) if unwrap else raw
+        rows.append({"Field": key, "Value": _display(value)})
+    return _table_html(("Field", "Value"), rows)
+
+
+def html_integrated_sections(data: Dict[str, Any]) -> str:
+    """Escaped HTML for the R-18 sections; profile plots are embedded for HTML and Qt PDF output."""
+    from core.report_sections import NOT_RECORDED, QUERY_FAILED
+
+    e = _html.escape
+    workspace, stability = integrated_results(data)
+    parts = [f"<h1>{e(workspace.title)}</h1>", f"<p class=\"note\">{e(NOTES[WORKSPACE_KEY])}</p>"]
+    if workspace.status == QUERY_FAILED:
+        parts.append(f"<p class=\"note\">{e(workspace.detail)}.</p>")
+    elif workspace.status == NOT_RECORDED:
+        parts.append(f"<p class=\"note\">Not recorded: {e(workspace.detail)}.</p>")
+    else:
+        headline = data.get("well_workspace_headline") or ""
+        if headline:
+            parts.append(f"<p class=\"note\">{e(str(headline))}</p>")
+        parts.append(_table_html(WORKSPACE_COLUMNS, workspace.rows))
+
+    parts.extend((f"<h1>{e(stability.title)}</h1>", f"<p class=\"note\">{e(NOTES[STABILITY_KEY])}</p>"))
+    if stability.status == QUERY_FAILED:
+        parts.append(f"<p class=\"note\">Data unavailable — {e(stability.detail)}.</p>")
+    elif stability.status == NOT_RECORDED:
+        parts.append(f"<p class=\"note\">Not recorded: {e(stability.detail)}.</p>")
+    else:
+        if stability.detail:
+            parts.append(f"<p class=\"note\">{e(stability.detail)}.</p>")
+        for case in data.get("wellbore_stability_cases") or []:
+            if not isinstance(case, dict):
+                continue
+            case_id = _display(case.get("id"))
+            name = _display(case.get("name"))
+            kind, summary, readable = _case_summary(case)
+            parts.append(f"<h2>Case #{e(case_id)} — {e(name)}</h2>")
+            parts.append("<p>" + e(f"{kind}; {summary}; wellbore {_display(case.get('wellbore'))}; "
+                                    f"method {_display(case.get('method'))} {_display(case.get('method_version'))}; "
+                                    f"scope {_display(case.get('scope'))}; stored only, not recalculated") + "</p>")
+            if not readable:
+                parts.append("<p class=\"note\">This stored case payload is unreadable; no values or plot are inferred.</p>")
+                continue
+            if _profile_case(case):
+                points, inputs = _profile_points(case) or [], _profile_inputs(case) or []
+                if points:
+                    try:
+                        png = _plot_png(points, f"Saved mud-weight window profile — case #{case_id}")
+                        import base64
+                        encoded = base64.b64encode(png).decode("ascii")
+                        parts.append(f'<img alt="Saved stability profile {e(case_id)}" '
+                                     f'style="width:100%;max-width:700px" src="data:image/png;base64,{encoded}">')
+                    except (ImportError, ValueError, TypeError, RuntimeError):
+                        parts.append("<p class=\"note\">Plot rendering unavailable; the stored numeric points follow.</p>")
+                warnings = _result_value(case.get("results"), "warnings")
+                if isinstance(warnings, list) and warnings:
+                    parts.append("<p class=\"note\">Stored warnings: " + e("; ".join(str(w) for w in warnings)) + "</p>")
+                if inputs:
+                    parts.append("<h3>Frozen profile inputs and row status (stored values)</h3>")
+                    statuses = _profile_row_statuses(case) or []
+                    status_by_row = {status.get("row"): status for status in statuses
+                                     if status.get("row") is not None}
+                    input_rows = []
+                    for number, row in enumerate(inputs, 1):
+                        status = status_by_row.get(number) or {}
+                        input_rows.append({"Input row": number, **row,
+                                           "Row status": status.get("status"),
+                                           "Status detail": status.get("message")})
+                    headers = tuple(dict.fromkeys(key for row in input_rows for key in row))
+                    parts.append(_table_html(headers, input_rows))
+                if points:
+                    parts.append("<h3>Stored depth-profile results (no interpolation)</h3>")
+                    parts.append(_table_html(STABILITY_PROFILE_COLUMNS[2:], stability_profile_records(
+                        {"wellbore_stability_cases": [case]})))
+            else:
+                parts.append("<h3>Frozen inputs</h3>")
+                parts.append(_pairs_html(case.get("inputs") or {}))
+                results = case.get("results") or {}
+                parts.append("<h3>Stored results</h3>")
+                parts.append(_pairs_html(results, unwrap=True))
+                warnings = _result_value(results, "warnings")
+                if isinstance(warnings, list) and warnings:
+                    parts.append("<p class=\"note\">Warnings: " + e("; ".join(str(w) for w in warnings)) + "</p>")
+    return "".join(parts)
 
 
 # ------------------------------------------------------------------------------------------------------- output

@@ -16,11 +16,20 @@ sets the text direction (``ltr`` default, ``rtl`` on request) - Qt's rich-text P
 """
 from __future__ import annotations
 
+import base64
+import copy
 import csv
 import html as _html
+import json
+import math
 import os
 import tempfile
-from datetime import datetime, timezone
+from collections.abc import Mapping
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, time, timezone
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 PROVENANCE_VERSION = "M93 report provenance v1"
@@ -36,7 +45,8 @@ _WORKBOOK_SOURCES = ("wells", "daily_reports", "report_revisions", "approval_act
                      "logistics_personnel", "service_companies", "cost_records", "audit_logs",
                      "report sections (POB, fuel/water, equipment, look-ahead, BOP, waste, casing, cement, morning "
                      "operations, formations, downhole equipment)")
-TEMPLATES = {"workbook": "core/professional_export.py (M110 professional export template v1)",
+TEMPLATES = {"eowr": "core/report_engine.py (EOWR M464 source sections + PF R-18 integrated sections)",
+             "workbook": "core/professional_export.py (M110 professional export template v1)",
              "workbook_report": "core/professional_export.py (M110 professional export template v1)"}
 # Tables each report engine reads (core/report_engine.py), named by their database tables.
 SOURCES = {
@@ -44,7 +54,7 @@ SOURCES = {
     "eowr": ("daily_reports", "time_logs_24h", "time_logs_morning", "drilling_parameters", "bit_reports",
              "bha_reports", "mud_reports", "casing_reports", "cement_reports", "survey_points", "cost_records",
              "safety_reports", "equipment_logs", "material_requests", "logistics_personnel", "transport_logs",
-             "service_companies"),
+             "service_companies", "calculation_cases", "well workspace (read-only whole-well snapshot)"),
     "npt": ("daily_reports", "time_logs_24h", "cost_records"),
     "cost": ("daily_reports", "time_logs_24h", "cost_records"),
     "plan": ("well_plans", "planned_activities"),
@@ -223,7 +233,8 @@ def save_csv(engine, data, path: str, prov: Dict[str, Any], **excel_kwargs) -> L
         if not engine._save_excel(data, xlsx, **excel_kwargs):
             return []
         workbook = load_workbook(xlsx, read_only=True, data_only=True)
-        sheets = [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in workbook.worksheets]
+        sheets = [(ws.title, [list(r) for r in ws.iter_rows(values_only=True)]) for ws in workbook.worksheets
+                  if ws.sheet_state == "visible"]
         workbook.close()
     stem, _ext = os.path.splitext(path)
     written = []
@@ -244,10 +255,52 @@ def _safe(name: str) -> str:
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name)[:40] or "sheet"
 
 
-def emit(engine, kind: str, target_id: int, data, html: str, path: str, fmt: str,
-         excel_kwargs: Optional[Dict[str, Any]] = None) -> bool:
-    """The one output step of every report engine: provenance in every format."""
-    excel_kwargs = excel_kwargs or {}
+def _json_value(value: Any) -> Any:
+    """Convert report snapshots to JSON without dropping ORM columns or inventing values."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return value
+        return "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, Enum):
+        return _json_value(value.value)
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, bytes):
+        return {"encoding": "base64", "value": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, Mapping):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        items = list(value)
+        if isinstance(value, (set, frozenset)):
+            items.sort(key=repr)
+        return [_json_value(item) for item in items]
+    if is_dataclass(value) and not isinstance(value, type):
+        return _json_value(asdict(value))
+    table = getattr(value, "__table__", None)
+    if table is not None:
+        return {column.name: _json_value(getattr(value, column.name)) for column in table.columns}
+    raise TypeError(f"report JSON cannot serialize {type(value).__name__}")
+
+
+def _save_json(path: str, kind: str, data: Any, prov: Dict[str, Any]) -> bool:
+    payload = {"format": "DrillMaster report JSON v1", "kind": kind,
+               "provenance": prov, "report_data": _json_value(data)}
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
+        handle.write("\n")
+    return True
+
+
+def prepare_provenance(engine, kind: str, target_id: int, data) -> Dict[str, Any]:
+    """Build one immutable-by-convention provenance snapshot for a report's output set."""
     from core import report_sections
 
     prov = build(engine.db, kind, target_id, direction=getattr(engine, "direction", "ltr"))
@@ -256,10 +309,27 @@ def emit(engine, kind: str, target_id: int, data, html: str, path: str, fmt: str
         from core import eowr_consistency
 
         prov["consistency"] = eowr_consistency.analyze(data)
+        stored_methods = sorted({(case.get("method"), case.get("method_version"))
+                                 for case in data.get("wellbore_stability_cases") or []
+                                 if isinstance(case, dict) and case.get("method") and case.get("method_version")})
+        prov["methods"].extend(
+            f"stored wellbore-stability case method {method} — {version} (historical output; not recalculated)"
+            for method, version in stored_methods
+        )
     period = data.get("period") if isinstance(data, dict) and kind == "eowr" else None
     if period is not None:                                   # M465: a period-scoped EOWR states its period
         prov["scope"]["period"] = (f"{_iso(period[0])} – {_iso(period[1])} (requested period; "
                                    f"{len(data.get('daily_reports') or [])} daily report(s) inside it)")
+    return prov
+
+
+def emit(engine, kind: str, target_id: int, data, html: str, path: str, fmt: str,
+         excel_kwargs: Optional[Dict[str, Any]] = None,
+         prepared_provenance: Optional[Dict[str, Any]] = None) -> bool:
+    """The one output step of every report engine: provenance in every format."""
+    excel_kwargs = excel_kwargs or {}
+    prov = (copy.deepcopy(prepared_provenance) if prepared_provenance is not None
+            else prepare_provenance(engine, kind, target_id, data))
     engine.last_provenance = prov
     if fmt == "pdf":
         return engine._save_pdf(attach(html, prov), path)
@@ -269,4 +339,6 @@ def emit(engine, kind: str, target_id: int, data, html: str, path: str, fmt: str
         return bool(engine._save_excel(data, path, **excel_kwargs)) and add_sheet(path, prov)
     if fmt == "csv":
         return bool(save_csv(engine, data, path, prov, **excel_kwargs))
+    if fmt == "json":
+        return _save_json(path, kind, data, prov)
     return False

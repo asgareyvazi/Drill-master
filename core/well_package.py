@@ -3,9 +3,10 @@
 ``build_package`` (worker side, read-only database view) writes, into a NEW folder that never overwrites an
 existing one:
 
-* ``eowr.html`` (and ``eowr.pdf`` on request) — the W11 End-of-Well report with its M93 provenance block;
-  the PDF is Qt's rich-text writer (``QTextDocument`` + ``QPrinter``), the documented PDF boundary of this
-  build (no PyMuPDF);
+* ``eowr.html``, ``eowr.xlsx``, ``eowr_csv.zip``, ``eowr.json`` (and ``eowr.pdf`` on request) — the W11
+  End-of-Well report with M93 provenance. All formats are rendered from one read-only data and provenance
+  snapshot; the CSV ZIP contains each visible Excel-sheet export. The PDF is Qt's rich-text writer
+  (``QTextDocument`` + ``QPrinter``), the documented PDF boundary of this build (no PyMuPDF);
 * ``bit_runs.csv`` (M130), ``npt_reconciliation.csv`` (M134), ``mud_evaluation.csv`` (M133),
   ``calculation_history.csv`` (M67 history of the well);
 * ``approvals.csv`` — every daily report in scope with its workflow approval record (or "none"), latest
@@ -17,7 +18,8 @@ existing one:
 The folder is written as ``<name>.partial``; ``finalize_package`` (GUI thread) adds the mandatory audit record
 with the manifest SHA-256 and only then renames it to its final name — a package without its audit record is
 discarded (``discard_package``). ``verify_package`` re-hashes every file, reports changed, missing and
-unlisted files, and looks the manifest hash up in the audit log.
+unlisted files, and looks the manifest hash up in the audit log. An ``INCOMPLETE`` manifest or any ``FAILED``
+part is never reported as verified, even if the remaining file hashes match.
 
 Residual R2 (D59): the audit record is committed BEFORE the rename. A rename that fails after it (a folder held
 open on Windows, a name that appeared meanwhile) raises ``PackageAuditedNotRenamed`` and the folder is KEPT -
@@ -41,6 +43,8 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -173,10 +177,16 @@ def _bore_scope(scope: Dict[str, Any]) -> str:
 
 
 # ---- parts ----------------------------------------------------------------------------------------------------
-def _eowr(db, request: PackageRequest, scope, folder: str, fmt: str) -> Part:
+_NO_REPORT_SNAPSHOT = object()
+
+
+def _eowr(db, request: PackageRequest, scope, folder: str, fmt: str, *, engine=None,
+          snapshot=_NO_REPORT_SNAPSHOT, snapshot_error: str = "") -> Part:
     from core.report_engine import EOWRReportEngine
-    name = f"eowr.{fmt}"
-    part = Part(f"eowr_{fmt}", name, f"End-of-well report ({fmt.upper()})",
+
+    name = {"csv": "eowr_csv.zip", "excel": "eowr.xlsx"}.get(fmt, f"eowr.{fmt}")
+    title = "End-of-well report (CSV bundle, ZIP)" if fmt == "csv" else f"End-of-well report ({fmt.upper()})"
+    part = Part(f"eowr_{fmt}", name, title,
                 scope="whole well (the EOWR engine reads every wellbore of the well"
                       + (f"; the package scope {scope['wellbore']} does not narrow it)" if scope["wellbore_id"]
                          else ")"),
@@ -185,15 +195,57 @@ def _eowr(db, request: PackageRequest, scope, folder: str, fmt: str) -> Part:
     if fmt == "pdf" and not request.include_pdf:
         part.note = "not requested"
         return part
-    engine = EOWRReportEngine(db)
-    engine.direction = request.direction
-    if not engine.generate(request.well_id, os.path.join(folder, name), fmt):
+    if snapshot_error:
+        part.status = FAILED
+        part.note = snapshot_error
+        return part
+    if engine is None:
+        engine = EOWRReportEngine(db)
+        engine.direction = request.direction
+    if snapshot is _NO_REPORT_SNAPSHOT:
+        snapshot = engine.prepare_snapshot(request.well_id)
+    if snapshot is None:
+        part.status = FAILED
+        part.note = "the EOWR report snapshot could not be prepared"
+        return part
+    output = os.path.join(folder, name)
+    if fmt == "csv":
+        # The report engine writes one provenance-bearing CSV per workbook sheet. Keep the package flat and hash
+        # the complete set as one ZIP part so verify_package can account for every file.
+        with tempfile.TemporaryDirectory(prefix=".eowr-csv-", dir=folder) as temp_dir:
+            csv_path = os.path.join(temp_dir, "eowr.csv")
+            if engine.generate_snapshot(snapshot, csv_path, fmt):
+                csv_files = sorted(os.path.join(temp_dir, filename) for filename in os.listdir(temp_dir)
+                                   if filename.lower().endswith(".csv"))
+                if csv_files:
+                    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                        for csv_file in csv_files:
+                            archive.write(csv_file, arcname=os.path.basename(csv_file))
+                else:
+                    part.status = FAILED
+                    part.note = "the EOWR CSV exporter produced no CSV files"
+                    return part
+            else:
+                part.status = FAILED
+                part.note = "the EOWR engine produced no CSV bundle (see the application log)"
+                return part
+    elif not engine.generate_snapshot(snapshot, output, fmt):
+        if os.path.isfile(output):
+            os.remove(output)
         part.status = FAILED
         part.note = "the EOWR engine produced no file (see the application log)"
         return part
     part.status = INCLUDED
-    part.note = ("Qt rich-text PDF writer (QTextDocument + QPrinter); not byte-reproducible (embedded time)"
-                 if fmt == "pdf" else "M93 provenance block and label inside")
+    if fmt == "pdf":
+        part.note = "Qt rich-text PDF writer (QTextDocument + QPrinter); not byte-reproducible (embedded time)"
+    elif fmt == "csv":
+        part.note = "ZIP of all provenance-bearing EOWR sheet CSVs; stored profile points included as numeric rows"
+    elif fmt == "excel":
+        part.note = "M93 provenance; workspace/case sheets and saved-profile chart included"
+    elif fmt == "json":
+        part.note = "Structured whole-well EOWR data and provenance; saved results are not recalculated"
+    else:
+        part.note = "M93 provenance block and label inside"
     return part
 
 
@@ -337,8 +389,14 @@ def _approvals(db, request, scope, folder) -> Part:
     return part
 
 
+_EOWR_FORMATS = {"eowr_html": "html", "eowr_pdf": "pdf", "eowr_excel": "excel", "eowr_csv": "csv",
+                 "eowr_json": "json"}
+
 _STEPS = (("eowr_html", lambda db, r, s, f: _eowr(db, r, s, f, "html")),
           ("eowr_pdf", lambda db, r, s, f: _eowr(db, r, s, f, "pdf")),
+          ("eowr_excel", lambda db, r, s, f: _eowr(db, r, s, f, "excel")),
+          ("eowr_csv", lambda db, r, s, f: _eowr(db, r, s, f, "csv")),
+          ("eowr_json", lambda db, r, s, f: _eowr(db, r, s, f, "json")),
           ("bit_runs", _bit_runs), ("npt", _npt), ("mud", _mud), ("history", _history), ("approvals", _approvals))
 
 
@@ -365,14 +423,34 @@ def build_package(db, request: PackageRequest, cancel_event=None) -> PackageResu
     scope = _scope(db, request.well_id, request.wellbore_id)
     os.makedirs(partial, mode=0o700)       # M136: owner-only folder on POSIX (ignored on Windows)
     parts: List[Part] = []
+    eowr_engine = None
+    eowr_snapshot = None
+    eowr_snapshot_attempted = False
+    eowr_snapshot_error = ""
     written = False
     try:
         for key, step in _STEPS:
             _check(cancel_event)
             try:
-                part = step(db, request, scope, partial)
+                if key in _EOWR_FORMATS:
+                    if not eowr_snapshot_attempted:
+                        eowr_snapshot_attempted = True
+                        try:
+                            from core.report_engine import EOWRReportEngine
+
+                            eowr_engine = EOWRReportEngine(db)
+                            eowr_engine.direction = request.direction
+                            eowr_snapshot = eowr_engine.prepare_snapshot(request.well_id)
+                            if eowr_snapshot is None:
+                                eowr_snapshot_error = "the EOWR report snapshot could not be prepared"
+                        except Exception as exc:
+                            eowr_snapshot_error = (f"{type(exc).__name__} while preparing the shared EOWR snapshot")
+                    part = _eowr(db, request, scope, partial, _EOWR_FORMATS[key], engine=eowr_engine,
+                                 snapshot=eowr_snapshot, snapshot_error=eowr_snapshot_error)
+                else:
+                    part = step(db, request, scope, partial)
             except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
-                # Recorded in the manifest as FAILED with the type only (a message may quote report data).
+                # Recorded in the manifest with the type only (a message may quote report data).
                 part = Part(key, "", key, status=FAILED, note=f"{type(exc).__name__} while writing this part")
             if part.status in (INCLUDED, EMPTY):
                 path = os.path.join(partial, part.file)
@@ -587,10 +665,20 @@ def verify_package(folder: str, db=None) -> Verification:
         return Verification(False, [f"{MANIFEST} is unreadable (its parts are not a list of entries)"], "not checked",
                             manifest_sha)
     problems, listed, checked = [], {MANIFEST}, 0
+    manifest_status = manifest.get("status")
+    if manifest_status == INCOMPLETE:
+        problems.append("package status is INCOMPLETE; failed or unavailable parts are not verified")
+    elif manifest_status not in (None, COMPLETE):
+        problems.append(f"package status is unknown ({manifest_status!r})")
     for part in parts:
+        part_status = part.get("status")
+        name = part.get("file")
+        if part_status == FAILED:
+            problems.append(f"failed part: {part.get('key') or name or 'unnamed'}")
+        if part_status in (INCLUDED, EMPTY) and not part.get("sha256"):
+            problems.append(f"missing SHA-256 for {part.get('key') or name or 'included part'}")
         if not part.get("sha256"):
             continue
-        name = part.get("file")
         if not _plain_name(name):              # M140 (D54): never read a file outside the package folder
             problems.append(f"refused: manifest entry {name!r} is not a file name inside the package folder")
             continue

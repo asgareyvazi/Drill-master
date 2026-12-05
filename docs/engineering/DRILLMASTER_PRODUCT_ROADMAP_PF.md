@@ -15,19 +15,18 @@ Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cit
 
 | Item | What the engineer gets | Area |
 |---|---|---|
-| R-1 shell | Context bar on 21/21 tabs; no stale well pickers; no modal on opening a tab; 0 dead controls (launch probe); W13 / Calc History usable at 1.8× font; WITSML DNS-rebinding pin | A-1, A-2, A-3, A-8 |
+| R-1 shell + U-1 | Context bar on 21/21 tabs; no stale well pickers; no modal on opening a tab; 0 dead controls (launch probe); `ui.utils` uses `core.ui_scale`; current M686 audit at 1.8× measures W13 at 1685 px and Calc History at 1466 px; M352 guard passes without raising budgets; WITSML DNS-rebinding pin | A-1, A-2, A-3, A-8 |
 | R-2 workspace | Well Info › Well workspace: 9 areas with OK / ATTENTION / EMPTY and navigation; source-changed results visible in Calc History, never recalculated silently; `current_well` defect fixed | A-4, A-5 |
 | R-9 geomechanics | Planning › Wellbore Stability: single depth and depth profile, saved, re-checkable and re-runnable (SCREENING) | A-17 |
 | R-16 procedures | Stale references explained, current successor proposed and replaced only on confirmation; Well Info flags programs that rely on superseded results | A-25 |
+| R-18 integrated reporting | Read-only Well Workspace summary and stored P9 stability cases/profile plot in EOWR HTML, PDF, Excel, per-sheet CSV and JSON; package formats share one data/provenance snapshot and an incomplete package cannot verify | A-27 |
 
 ## Bucket 2 — NEXT: INTEGRATION GAPS IN EXISTING CAPABILITY
 *No new method needed; own code only.*
 
 | Pri | Item | Outcome | Area |
 |---|---|---|---|
-| P-A | R-18 report sections | Wellbore-stability cases (with the depth plot) and the well-workspace summary in the integrated report / end-of-well package (PDF, Excel, CSV, JSON) | A-27 |
-| P-A | R-3 architecture | Packers, float equipment and labels as typed components; longitudinal view; schematic PDF/image export from the revision; revision compare in the schematic | A-6, A-7 |
-| P-A | R-1 U-1 remainder | Replace the px `font_size_map` in `ui/utils.py` with the `core.ui_scale` path; lower the large-font budgets where the measurements allow (never raise) | A-3 |
+| P-A | R-3 architecture remainder | Typed packers/completion metadata, a longitudinal depth-axis schematic, and selected-vs-previous revision comparison are present. Still needed: first-class float-collar/shoe types, UI creation for standalone labels/annotations, and PDF/image export explicitly bound to a selected immutable revision; comparison currently uses the immediately previous revision | A-6, A-7 |
 | P-B | R-5 scenarios | Side-by-side comparison of saved hydraulics / hole-cleaning cases (deltas, units, method versions) in one workspace view | A-12 |
 | P-B | R-2 workspace | Casing runs, BHA and fluids as their own workspace areas; DDR-derived source freshness in the Sources column (today it covers survey / architecture revisions only) | A-4, A-5 |
 | P-B | PF-F1 | Decide whether W14 `evaluate_reference` should scope revision checks to the wellbore (as `source_freshness` does) or stay well-wide; then make one canonical check | A-25 |

@@ -93,10 +93,14 @@ def _audits(env):
 def test_a_whole_well_package_has_every_part_hashed_and_is_audited_before_it_is_named(env):
     result = wp.build_package(env["manager"], _request(env))
     parts = _parts(result)
-    assert [p.key for p in result.parts] == ["eowr_html", "eowr_pdf", "bit_runs", "npt", "mud", "history",
-                                            "approvals"]
+    assert [p.key for p in result.parts] == ["eowr_html", "eowr_pdf", "eowr_excel", "eowr_csv", "eowr_json",
+                                            "bit_runs", "npt", "mud", "history", "approvals"]
     assert parts["eowr_html"].status == wp.INCLUDED
     assert (parts["eowr_pdf"].status, parts["eowr_pdf"].note) == (wp.NOT_INCLUDED, "not requested")
+    assert all(parts[key].status == wp.INCLUDED for key in ("eowr_excel", "eowr_csv", "eowr_json"))
+    for key, filename in (("eowr_excel", "eowr.xlsx"), ("eowr_csv", "eowr_csv.zip"),
+                          ("eowr_json", "eowr.json")):
+        assert parts[key].file == filename and os.path.isfile(os.path.join(result.partial_dir, filename))
     assert (parts["bit_runs"].status, parts["bit_runs"].rows) == (wp.EMPTY, 0)      # no drilling parameters
     assert (parts["mud"].status, parts["mud"].rows) == (wp.INCLUDED, 2)
     assert (parts["approvals"].status, parts["approvals"].rows) == (wp.INCLUDED, 3)
@@ -165,7 +169,7 @@ def test_verification_finds_changed_missing_and_unlisted_files_and_the_audit_rec
     manager = env["manager"]
     final = wp.finalize_package(manager, wp.build_package(manager, _request(env)))
     ok = wp.verify_package(final, manager)
-    assert ok.ok and ok.checked == 6 and ok.audit.startswith("audit record #")
+    assert ok.ok and ok.checked == 9 and ok.audit.startswith("audit record #")
     assert wp.verify_package(final).audit == "not checked (no database)"
     with open(os.path.join(final, "npt_reconciliation.csv"), "a", encoding="utf-8") as handle:
         handle.write("edited\n")
@@ -202,6 +206,11 @@ def test_a_failing_part_is_recorded_as_failed_and_the_package_is_incomplete(env,
     assert (history.status, history.note, history.sha256) == (wp.FAILED, "OSError while writing this part", "")
     assert "report data" not in json.dumps(result.manifest)                # the type only, never the message
     assert result.status == wp.INCOMPLETE and _parts(result)["approvals"].status == wp.INCLUDED
+    final = wp.finalize_package(env["manager"], result)
+    verification = wp.verify_package(final, env["manager"])
+    assert not verification.ok
+    assert "package status is INCOMPLETE; failed or unavailable parts are not verified" in verification.problems
+    assert "failed part: history" in verification.problems
 
 
 def test_a_cancelled_build_leaves_no_folder(env):
@@ -248,10 +257,10 @@ def test_w11_builds_verifies_and_cleans_up_through_the_real_panel(app, env, monk
             [None, env["bore"], env["sidetrack"]]
         assert panel.build_into(str(env["out"]), wellbore_id=env["sidetrack"]) is not None
         assert panel.wait() and seen == [False]                  # written by a worker (read-only reader)
-        assert panel.final_dir and os.path.isdir(panel.final_dir) and panel.table.rowCount() == 7
+        assert panel.final_dir and os.path.isdir(panel.final_dir) and panel.table.rowCount() == 10
         assert panel.status.text().startswith("COMPLETE: ") and "audit record written" in panel.status.text()
         assert panel.verify(panel.final_dir) is not None and panel.wait()
-        assert panel.verification.ok and panel.status.text().startswith("VERIFIED: 6 file(s)")
+        assert panel.verification.ok and panel.status.text().startswith("VERIFIED: 9 file(s)")
         assert panel.build_into(str(env["out"]), wellbore_id=env["other_bore"]) is None
         tab.on_selection_cleared()
         assert panel.well_id is None and not panel.build_btn.isEnabled() and panel.table.rowCount() == 0

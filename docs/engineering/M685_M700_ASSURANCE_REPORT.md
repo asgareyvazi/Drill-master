@@ -61,6 +61,27 @@ metrics. **Audit only: no budget is enforced, and no layout budget was raised.**
 - **O-8 (OPEN):** at 1.8×, the Calc History tab needs 2076 px, which is wider than a 1920 px screen. The M352 guard
   holds it at 2076 and the budget was not raised. Exit criterion: roadmap R6.
 
+### R-1 follow-up audit against the current code
+
+The original M686 snapshot above predates the app-wide, repeatable pixel-font scaling path and records the earlier
+U-1/O-8 findings. The same synthetic Linux offscreen audit was rerun against current code; detailed output is
+`m601-m700-evidence/m686_ui_scale_audit_r1_followup.json`.
+
+| Surface | 1.0× px | 1.8× px | Growth | > 1920 px at 1.8× |
+|---|---:|---:|---:|---|
+| W13 tab | 992 | 1685 | 1.699 | no |
+| W13 finder toolbar | 224 | 378 | 1.688 | no |
+| W13 case bar | 866 | 1178 | 1.360 | no |
+| W14 program dialog | 1044 | 1769 | 1.694 | no |
+| Knowledge Assistant (M352) | 883 | 1275 | 1.444 | no |
+| Well architecture panel (M352) | 805 | 1333 | 1.656 | no |
+| Calculation history (M352) | 888 | 1466 | 1.651 | no |
+
+`ui/utils.py` no longer has a local `font_size_map`; styled helper buttons route their authored pixel sizes through
+`core.ui_scale`. The M352 pre-push guard passed at the existing 1466 px Calc History budget; the budget was not
+raised. This follow-up resolves U-1 and O-8 for the current synthetic/offscreen qualification only. Windows desktop
+acceptance remains **NOT RUN** (P17), and these measurements are not Windows font metrics.
+
 ## M687 Database migration and back-compatibility
 
 `tests/test_m687_db_backcompat.py` (2 tests) builds a schema-version-6 database and rewinds it to the shape it had

@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-MANIFEST_VERSION = "M320-D report section manifest v3"          # v2 (M333): + npt, cost, plan; v3 (M464): EOWR
-#                                                                  source-data sections rendered
+MANIFEST_VERSION = "M320-D report section manifest v4"          # v4 adds EOWR workspace + stored stability cases
+# v3 (M464): EOWR source-data sections rendered
 INCLUDED, NOT_RECORDED, SUMMARISED, QUERY_FAILED, NOT_RENDERED = (
     "INCLUDED", "NOT_RECORDED", "SUMMARISED", "QUERY_FAILED", "NOT_RENDERED")
 MANIFEST_KINDS = ("ddr", "eowr", "npt", "cost", "plan")
@@ -88,6 +88,10 @@ def eowr_manifest(data: Dict[str, Any]) -> List[Dict[str, Any]]:
     from core import eowr_sections
 
     for res in eowr_sections.analyse(data):
+        entries.append(_entry(res.title, res.status, None if res.status == QUERY_FAILED else len(res.rows),
+                              res.detail))
+    # PF R-18: report-time whole-well workspace statuses and saved wellbore-stability cases.
+    for res in eowr_sections.integrated_results(data):
         entries.append(_entry(res.title, res.status, None if res.status == QUERY_FAILED else len(res.rows),
                               res.detail))
     period = data.get("period")

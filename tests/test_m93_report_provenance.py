@@ -6,6 +6,7 @@ Synthetic records only. Offscreen Qt (PDF through QTextDocument; no PyMuPDF).
 from __future__ import annotations
 
 import csv
+import json
 import os
 from datetime import date
 from pathlib import Path
@@ -104,6 +105,19 @@ def test_every_engine_writes_provenance_in_every_format(env, tmp_path, kind, cls
     assert rows[0] == ["# status", rp.LABEL] and ["# scope.kind", kind] in rows
 
 
+@pytest.mark.parametrize("kind,cls", ENGINES)
+def test_every_report_kind_exports_structured_json_with_provenance(env, tmp_path, kind, cls):
+    manager, ids = env
+    engine = getattr(engines, cls)(manager)
+    path = tmp_path / f"{kind}.json"
+    assert engine.generate(_target(kind, ids), str(path), "json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["format"] == "DrillMaster report JSON v1" and payload["kind"] == kind
+    assert payload["provenance"]["label"] == rp.LABEL
+    assert payload["report_data"]
+    assert engine.last_provenance["scope"]["kind"] == kind
+
+
 def test_rtl_reaches_html_pdf_layout_and_excel(env, tmp_path):
     manager, ids = env
     engine = engines.NPTReportEngine(manager)
@@ -134,6 +148,7 @@ def test_rtl_reaches_html_pdf_layout_and_excel(env, tmp_path):
 def test_export_jobs_carry_direction_and_csv(env, tmp_path):
     manager, ids = env
     assert export_jobs.extension_for("csv") == ".csv"
+    assert export_jobs.extension_for("json") == ".json"
     job = export_jobs.ExportJob("cost", "Cost", str(tmp_path / "c.html"), ids["well"], "html", direction="rtl")
     assert export_jobs.GENERATORS["cost"](manager, job)
     assert 'dir="rtl"' in (tmp_path / "c.html").read_text(encoding="utf-8")
@@ -141,6 +156,9 @@ def test_export_jobs_carry_direction_and_csv(env, tmp_path):
                                   selected=["eowr", "ddr"], ddr_reports=[{"id": ids["report"], "report_number": 7}],
                                   direction="rtl")
     assert {j.direction for j in jobs} == {"rtl"} and all(j.path.endswith(".csv") for j in jobs)
+    json_jobs = export_jobs.plan_batch(well_id=ids["well"], folder=str(tmp_path), fmt="json", timestamp="T",
+                                       selected=["eowr"], direction="rtl")
+    assert len(json_jobs) == 1 and json_jobs[0].path.endswith(".json") and json_jobs[0].direction == "rtl"
 
 
 def test_w11_offers_csv_and_direction(env):
@@ -148,7 +166,7 @@ def test_w11_offers_csv_and_direction(env):
     manager, _ids = env
     tab = ExportWidget(db_manager=manager)
     try:
-        assert [tab.ddr_fmt.itemText(i) for i in range(tab.ddr_fmt.count())] == ["PDF", "HTML", "Excel", "CSV"]
+        assert [tab.ddr_fmt.itemText(i) for i in range(tab.ddr_fmt.count())] == ["PDF", "HTML", "Excel", "CSV", "JSON"]
         assert tab.direction() == "ltr"
         tab.direction_combo.setCurrentIndex(1)
         assert tab.direction() == "rtl"

@@ -113,7 +113,8 @@ def test_all_six_sections_render_with_sources_and_well_isolation(world, tmp_path
         assert source in text, source
     assert f"DDR id {refs['r1']} #7 2026-01-02" in text
     assert "no daily report" in text                       # the request without a DDR says so
-    assert "Not recorded" not in text.split("12. Bit records")[1]
+    bit_section = text.split("<h1>12. Bit records</h1>")[1].split("<h1>13. BHA components</h1>")[0]
+    assert "Not recorded" not in bit_section
 
 
 def test_chronology_units_missing_values_and_escaping(world, tmp_path):

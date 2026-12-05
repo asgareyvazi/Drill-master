@@ -133,7 +133,7 @@ class ExportWidget(DrillTabBase):
         hl.setContentsMargins(0, 0, 0, 0)
         hl.addWidget(QLabel("Format:"))
         combo = QComboBox()
-        combo.addItems(["PDF", "HTML", "Excel", "CSV"])
+        combo.addItems(["PDF", "HTML", "Excel", "CSV", "JSON"])
         hl.addWidget(combo)
         hl.addStretch()
         return w, combo

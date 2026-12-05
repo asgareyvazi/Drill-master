@@ -88,11 +88,11 @@ did not change the area.
 | 7 | budgets in `docs/engineering/large_font_budget_m352.json` (lowered only, never raised) |
 | 8 | – |
 | 9 | own code |
-| 10 | `tests/test_phase1_shell_repairs.py`; M686 audit: W13 at 1.8× 1188 → 1685 px (the text now grows); Calc History at 1.8× **2076 → 1466 px** (budget lowered) |
+| 10 | `tests/test_phase1_shell_repairs.py`, `tests/test_m686_ui_scale_audit.py`; latest synthetic M686 audit: W13 992 → 1685 px and Calc History 888 → 1466 px at 1.8×; M352 guard passes at the existing 1466 px Calc History budget |
 | 11 | measured on real widgets offscreen |
-| 12 | **IMPLEMENTED — PARTIAL** |
-| 13 | `ui/utils.py` still has its own px `font_size_map` (a future U-1 target); not measured on a Windows desktop |
-| 14 | "Phase 1: U-1 W13 fonts follow app font; O-8 calc history fits 1920px at 1.8x (budget 2076->1466); O-1 WITSML DNS-rebinding pin" |
+| 12 | **IMPLEMENTED — INTEGRATED** |
+| 13 | Linux offscreen/synthetic measurements only; Windows desktop acceptance remains pending under P17. M352 budgets were not raised. |
+| 14 | Follow-up R-1 audit: `ui.utils` uses `core.ui_scale`; W13 and Calc History fit the 1920 px reference at 1.8×; current M352 guard passes without a budget increase. Evidence: `docs/mission-reports/m601-m700-evidence/m686_ui_scale_audit_r1_followup.json` |
 
 ## 4. Unified well workspace overview
 | # | Value |
@@ -142,8 +142,8 @@ did not change the area.
 | 10 | M700 §7 |
 | 11 | M700 §7 |
 | 12 | **IMPLEMENTED — PARTIAL** |
-| 13 | Packers, float equipment and labels as first-class components, the longitudinal view and PDF export of the schematic are not complete (Phase 3 backlog, roadmap R-3) |
-| 14 | – |
+| 13 | R-3 audit: packers, typed completion metadata/labels, a vertical depth-axis (longitudinal) schematic, and selected-vs-immediately-previous revision comparison are present in the W3b workflow. Still missing: first-class float-collar/shoe component types (unrecognized equipment is retained as a generic annotation), an editor action for standalone depth labels/annotations, and PDF/image output explicitly bound to a selected immutable revision. Existing PNG/SVG/PDF export renders the mutable current drawing; loading a revision first is possible but is not a revision-bound export. |
+| 14 | R-3 remains partial after audit against `core/well_architecture.py`, `core/wellbore_schematic_engine.py`, `tabs/w3b_wellbore_schematic_tab.py`, and `tabs/well_architecture_panel.py`; synthetic evidence: `test_m74_well_architecture.py` (float collar currently annotation), `test_m311_architecture_diff.py`, `test_m205_m207_schematic_provenance.py` |
 
 ## 7. Wellbore schematic
 | # | Value |
@@ -498,9 +498,9 @@ did not change the area.
 | 9 | own code |
 | 10 | M700 §39–§40 |
 | 11 | M700 §40 |
-| 12 | **IMPLEMENTED — PARTIAL** |
-| 13 | Wellbore stability and the well workspace are not yet sections of the integrated report (roadmap R-18) |
-| 14 | – |
+| 12 | **IMPLEMENTED — INTEGRATED (R-18; synthetic qualification)** |
+| 13 | EOWR includes a current, read-only whole-well Workspace snapshot and immutable saved P9 single-depth/profile cases. Package formats share one data/provenance snapshot. Profile plots use stored points only; no historical case is recalculated or interpolated; open/closed/unknown windows and per-row missing/invalid states remain explicit. HTML/PDF, Excel, per-sheet CSV and structured JSON carry the sections and manifest. The audited package includes EOWR HTML, optional PDF, Excel, a ZIP of provenance-bearing sheet CSVs, JSON, and SHA-256/audit verification; an incomplete package cannot verify. |
+| 14 | `tests/test_r18_report_integration.py`; report-format tests in `tests/test_m93_report_provenance.py`; package tests in `tests/test_m135_well_package.py` |
 
 ## 28. Calculation history, workbench, replay
 | # | Value |

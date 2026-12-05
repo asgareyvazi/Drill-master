@@ -39,7 +39,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 logger = logging.getLogger(__name__)
 
-EXTENSIONS: Dict[str, str] = {"pdf": ".pdf", "html": ".html", "excel": ".xlsx", "csv": ".csv"}
+EXTENSIONS: Dict[str, str] = {"pdf": ".pdf", "html": ".html", "excel": ".xlsx", "csv": ".csv", "json": ".json"}
 
 # Batch order (unchanged): professional pair, then EOWR, NPT, Cost, Plan, DDRs.
 BATCH_KINDS: Tuple[str, ...] = ("professional", "eowr", "npt", "cost", "plan", "ddr")
