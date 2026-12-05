@@ -231,7 +231,10 @@ def test_thirty_step_journey_through_the_real_window(window, monkeypatch):
     step("20 a changed file is detected")
     manifest = Path(package.final_dir) / "manifest.json"
     victim = next(p for p in Path(package.final_dir).iterdir() if p.is_file() and p != manifest)
-    victim.write_text(victim.read_text(encoding="utf-8") + "\nSYN tamper", encoding="utf-8")
+    # The package also contains XLSX and ZIP parts; tamper at the byte level rather than guessing that the first
+    # directory entry is UTF-8 text (Windows enumeration can return a binary file first).
+    with victim.open("ab") as handle:
+        handle.write(b"\nSYN tamper")
     package.verify(package.final_dir)
     assert package.wait() and package.status.text().startswith("NOT VERIFIED")
 

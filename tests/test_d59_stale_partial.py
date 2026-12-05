@@ -43,6 +43,14 @@ def _actions(env, action):
     return _raw(env["path"], "SELECT details FROM audit_logs WHERE action=?", action)
 
 
+# The current whole-well package contains nine non-PDF parts (the PDF is explicitly not requested here) plus its
+# manifest. Pin the exact safe file set, not just a count: R18 added the Excel, CSV bundle and JSON EOWR outputs.
+EXPECTED_DEFAULT_PARTIAL_FILES = frozenset({
+    "eowr.html", "eowr.xlsx", "eowr_csv.zip", "eowr.json", "bit_runs.csv", "npt_reconciliation.csv",
+    "mud_evaluation.csv", "calculation_history.csv", "approvals.csv", wp.MANIFEST,
+})
+
+
 def _audited_not_renamed(env, monkeypatch, name="pkg"):
     """End state of a process killed after the audit commit and before the rename."""
     result = wp.build_package(env["manager"], _request(env, name))
@@ -134,7 +142,9 @@ def test_a_build_killed_before_finalize_is_unaudited_and_removed_with_an_audit_r
     try:
         found = {os.path.basename(f.path): f for f in panel.scan_stale(str(env["out"]))}
         assert sorted(found) == ["finished.partial", "killed.partial"]          # the finalized folder is not listed
-        assert found["killed.partial"].state == wp.STALE_UNAUDITED and found["killed.partial"].files == 7
+        assert set(os.listdir(kept.partial_dir)) == EXPECTED_DEFAULT_PARTIAL_FILES
+        assert (found["killed.partial"].state == wp.STALE_UNAUDITED
+                and found["killed.partial"].files == len(EXPECTED_DEFAULT_PARTIAL_FILES))
         assert found["finished.partial"].state == wp.STALE_AUDITED
         assert panel.remove_stale_btn.isEnabled() and panel.recover_stale_btn.isEnabled()
         monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
@@ -144,7 +154,8 @@ def test_a_build_killed_before_finalize_is_unaudited_and_removed_with_an_audit_r
         panel.remove_stale_btn.click()
         assert not os.path.exists(kept.partial_dir) and os.path.isdir(finished.partial_dir) and os.path.isdir(final)
         removed = [json.loads(r[0]) for r in _actions(env, wp.AUDIT_STALE_REMOVED)]
-        assert removed == [{"files": 7, "manifest_sha256": kept.manifest_sha256, "package": "killed"}]
+        assert removed == [{"files": len(EXPECTED_DEFAULT_PARTIAL_FILES),
+                            "manifest_sha256": kept.manifest_sha256, "package": "killed"}]
         assert [f.state for f in panel.stale] == [wp.STALE_AUDITED] and not panel.remove_stale_btn.isEnabled()
     finally:
         tab.cleanup()

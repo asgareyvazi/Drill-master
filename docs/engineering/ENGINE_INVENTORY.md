@@ -71,6 +71,6 @@ Methods, limits and references are in `ENGINEERING_METHODS_AND_LIMITATIONS.md`.
 | `core/w13_hydraulics.py` | `w13.hydraulics.circulating_system` | M126 circulating-system hydraulics v1 | - | 2 |
 | `core/well_control_volumetric.py` | `m373.volumetric_method` | M373 volumetric method worksheet v1 | TRAINING AID | 3 |
 | `core/well_volumes.py` | `w13.volume.well_volumes` | M126 well volumes v1 | - | 2 |
-| `core/wellbore_stability.py` | `p9.wellbore_stability.kirsch_mc_vertical` | P9 Kirsch + Mohr-Coulomb vertical-well mud-weight window v1 | SCREENING | 3 |
+| `core/wellbore_stability.py` | `p9.wellbore_stability.kirsch_mc_vertical` | P9 Kirsch + Mohr-Coulomb vertical-well mud-weight window v1 | SCREENING | 4 |
 
 Hydraulics functions named by no test file: 0
