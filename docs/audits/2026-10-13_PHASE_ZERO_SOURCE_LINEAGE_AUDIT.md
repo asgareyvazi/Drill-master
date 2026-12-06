@@ -6,6 +6,8 @@
 
 **Baseline inspected:** `b08f03bf6294ae52f45df72235e134aa7c44d6ec`
 
+**Implementation commits:** `ee64a80` (structured lineage) and `0b09ac6` (coverage boundaries and UI reporting)
+
 **Product boundary:** PARTIAL — UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED
 
 ## Determination
@@ -92,6 +94,14 @@ foreign source and warning on unassessed freshness, M130/M133 source changes and
 Workspace's 2,000-entry cap and new lineage-state counts. The tests use synthetic database records; they are not
 real-field source acceptance.
 
+**Local verification (offscreen Qt test environment):** `test_source_freshness_p2`, `test_procedure_stale_p16`,
+`test_m130_bit_runs`, `test_m133_mud_engineering`, `test_m70_integrity`, `test_well_workspace_p2`,
+`test_m665_w14_program`, and `test_m672_w14_program_journey` ran with 148 passed, 14 warnings in 146.62 seconds.
+The warnings were Matplotlib/PyParsing deprecations; D74 also logged three retained `MainWindow` instances after GUI
+tests (diagnostic not suppressed). After the final message-text edit, the four ownership / aggregation / Workspace /
+W14 edge tests passed again. Targeted Ruff, the M700 registry check, and `git diff --check` passed. This was not an
+exact-SHA CI run.
+
 No confidential workbook was opened. No owner or real-field data was used. Local offscreen tests and static checks
-are software evidence only—not exact-SHA CI, native Windows desktop acceptance, owner approval, release approval, or
-field qualification. Phase Zero remains partial until the explicit coverage gaps above are accepted or addressed.
+are software evidence only—not native Windows desktop acceptance, owner approval, release approval, or field
+qualification. Phase Zero remains partial until the explicit coverage gaps above are accepted or addressed.
