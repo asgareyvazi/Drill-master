@@ -13,9 +13,10 @@
 ## Determination
 
 `core.source_freshness` is the read-only assessment path called by Calculation History, the Well Workspace, and W14
-calculation-reference evaluation. It does not replay a calculation, mutate its saved result, repoint a program
-reference, or silently promote an unsupported source to CURRENT. It assesses only the source paths described below;
-reproducibility, record integrity, provenance links, and current-source freshness are separate properties.
+calculation-reference evaluation. It does not replay a calculation, mutate its saved result, or repoint a program
+reference. A recognized source whose identity cannot be assessed stays NOT LINKED; the service only sees the source
+paths described below, so an unparsed direct reference can remain outside its assessment. Reproducibility, record
+integrity, provenance links, and current-source freshness are separate properties.
 
 The audit reviewed all eleven calculation-history adapters in `core.calculation_history.COVERAGE`, the revision
 reference parsers, M130/M133 DDR snapshots, structured M70 case links, and the D87 `record_identity` table. The
