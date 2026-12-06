@@ -7,7 +7,8 @@ links are checked against D87 content fingerprints where the source table has an
 replaced, changed or foreign source is distinguished, while legacy timestamp-only and unsupported source types stay
 NOT LINKED. The same canonical results appear in Calc History, the Well Workspace and W14.
 
-* ``CURRENT``        - every linked source remains consistent with the source snapshot used;
+* ``CURRENT``        - every source reference recognized by this service was assessable and matched its pin; this is
+  not a claim that every engineering input has a source link;
 * ``SOURCE CHANGED`` - a newer relevant revision exists or a pinned source's content changed;
 * ``SOURCE REPLACED`` - a source id now resolves to a record created after the immutable lineage link;
 * ``SOURCE FOREIGN`` - a source record or wellbore belongs to a different well / wellbore;
@@ -29,7 +30,9 @@ SOURCE_MISSING = "SOURCE MISSING"
 SOURCE_REPLACED = "SOURCE REPLACED"
 SOURCE_FOREIGN = "SOURCE FOREIGN"
 NOT_LINKED = "NOT LINKED"
-SEVERITY = {NOT_LINKED: 0, CURRENT: 1, SOURCE_CHANGED: 2, SOURCE_REPLACED: 3,
+# CURRENT is only the aggregate result when every named source was assessable and matched. A known stale finding
+# outranks an unassessed source, but NOT LINKED outranks CURRENT so partial evidence is never reported as all-current.
+SEVERITY = {CURRENT: 0, NOT_LINKED: 1, SOURCE_CHANGED: 2, SOURCE_REPLACED: 3,
             SOURCE_FOREIGN: 4, SOURCE_MISSING: 5}
 
 SURVEY = "survey_revisions"
@@ -235,19 +238,19 @@ def _source_link_state(link, source, entry, *, model_registered: bool, identity_
     if source is None:
         return SourceState(CALCULATION_LINK, key, SOURCE_MISSING,
                            f"Lineage source {key} no longer exists; the saved calculation copy was not changed.")
-    if not identity_supported:
-        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
-                           f"Lineage source {key} exists, but its record type has no supported content-identity "
-                           "contract; freshness not assessed.")
 
+    # Scope ownership can be checked even when the source table has no fingerprint contract. Do that first so a
+    # known cross-well / cross-wellbore link is not hidden by the separate NOT LINKED content-freshness result.
     target_well = entry.well_id
     source_well = getattr(source, "well_id", None)
     linked_well = link.source_well_id
     if ((target_well is not None and source_well is not None and source_well != target_well) or
             (linked_well is not None and target_well is not None and linked_well != target_well)):
+        owner = (f"belongs to well {source_well}" if source_well is not None
+                 else f"was recorded as belonging to well {linked_well}")
         return SourceState(CALCULATION_LINK, key, SOURCE_FOREIGN,
-                           f"Lineage source {key} belongs to well {source_well}; the calculation is scoped to well "
-                           f"{target_well}. Foreign-well sources are not treated as current.")
+                           f"Lineage source {key} {owner}; the calculation is scoped to well {target_well}. "
+                           "Foreign-well sources are not treated as current.")
     if linked_well is not None and source_well != linked_well:
         return SourceState(CALCULATION_LINK, key, SOURCE_CHANGED,
                            f"Lineage source {key} no longer has the well identity recorded with the link.")
@@ -268,6 +271,10 @@ def _source_link_state(link, source, entry, *, model_registered: bool, identity_
     if (entry.wellbore_id is not None and source_bore is None and hasattr(source, "wellbore_id")):
         return SourceState(CALCULATION_LINK, key, NOT_LINKED,
                            f"Lineage source {key} has no wellbore identity; wellbore-specific freshness not assessed.")
+    if not identity_supported:
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} exists and its recorded scope is consistent, but its record type has "
+                           "no supported content-identity contract; content freshness not assessed.")
 
     linked_at, created_at = link.created_at, getattr(source, "created_at", None)
     created_after_link = (created_at is not None and linked_at is not None and created_at > linked_at)

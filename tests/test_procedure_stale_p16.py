@@ -40,6 +40,23 @@ def test_a_current_reference_has_no_proposal(db):  # noqa: F811
     assert pp.suggested_replacement(db, wid, ref) is None
 
 
+def test_w14_reports_unassessed_source_freshness_without_blocking_reference(db):  # noqa: F811
+    from core import source_freshness as sf
+
+    wid = db.test_well_id
+    case = _case(db, wid, "SYN typed-input case")
+    ref = pp.reference_for_case(db, case["id"])
+    evaluated = pp.evaluate_reference(db, wid, ref)
+    assert evaluated["state"] == pp.CURRENT
+    assert evaluated["source_freshness"] == sf.NOT_LINKED
+    content = _blank("SYN unassessed source program")
+    content["steps"][0]["calc_refs"] = [ref]
+    readiness = pp.readiness(db, wid, content)
+    assert not any(f"case {case['id']}" in item for item in readiness["blocking"])
+    assert any(f"case {case['id']}" in item and "NOT LINKED / not assessed" in item
+               for item in readiness["warnings"])
+
+
 def test_w14_blocks_a_case_with_a_foreign_structured_lineage_source(db):  # noqa: F811
     from core import record_identity
 
@@ -141,7 +158,8 @@ def test_workspace_flags_an_approved_program_whose_reference_went_stale(db, peop
                   confirmation=pp.approval_phrase(row))
     area = {a.key: a for a in ww.overview(db, wid)}["programs"]
     assert area.state == ww.OK
-    assert area.summary == "1 program(s) (Approved: 1); every calculation reference is current"
+    assert area.summary == ("1 program(s) (Approved: 1); no known blocking calculation-reference finding "
+                            "(unassessed sources remain warnings)")
     _case(db, wid, "SYN hyd 2")
     area = {a.key: a for a in ww.overview(db, wid)}["programs"]
     assert area.state == ww.ATTENTION and area.target == "procedure_widget"

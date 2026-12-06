@@ -429,6 +429,7 @@ def evaluate_reference(db, well_id: int, ref: Dict[str, Any], *, labels: Optiona
     labels = _catalogue_labels() if labels is None else labels
     out = {"case_id": ref.get("case_id"), "method": ref.get("method", ""),
            "method_version": ref.get("method_version", ""), "state": CURRENT, "reasons": [],
+           "source_freshness": "NOT ASSESSED", "source_notes": [],
            "label": labels.get(ref.get("method", ""), "")}
     entry = None
     reasons: List[str] = []
@@ -490,6 +491,8 @@ def evaluate_reference(db, well_id: int, ref: Dict[str, Any], *, labels: Optiona
     from core import source_freshness as sf
 
     freshness = sf.assess(db, entry)
+    out["source_freshness"] = freshness.state
+    out["source_notes"] = [source.text for source in freshness.sources if source.state == sf.NOT_LINKED]
     blocking_source_states = (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN, sf.SOURCE_MISSING)
     if freshness.state in blocking_source_states:
         reasons.extend(source.text for source in freshness.sources if source.state in blocking_source_states)
@@ -611,10 +614,15 @@ def readiness(db, well_id: int, content: Dict[str, Any]) -> Dict[str, List[str]]
             if not flag["resolution"].strip():
                 blocking.append(f"checklist item {number}: legacy template number {flag['text']!r} is not resolved "
                                 "for this well (confirm or replace it, with a note)")
+    from core import source_freshness as sf
+
     for ref in evaluate_references(db, well_id, content):
         tag = f"step {ref['step']}: calculation case {ref['case_id']} ({ref['method'] or 'unknown method'})"
         if ref["state"] in BLOCKING_REF_STATES:
             blocking.append(f"{tag} is {ref['state']}: {'; '.join(ref['reasons'])}")
+        elif ref.get("source_freshness") == sf.NOT_LINKED:
+            detail = "; ".join(ref.get("source_notes") or ()) or "no supported source identity was assessed"
+            warnings.append(f"{tag} source freshness is NOT LINKED / not assessed: {detail}")
         if ref["label"] in CAUTION_LABELS:
             warnings.append(f"{tag} is a {ref['label']} result - not a design approval")
     if content["template"]:
@@ -831,7 +839,9 @@ def render_html(db, row: Dict[str, Any]) -> str:
     by_step: Dict[int, List[str]] = {}
     for ref in refs:
         label = f" [{ref['label']}]" if ref["label"] else ""
-        by_step.setdefault(ref["step"], []).append(f"case {ref['case_id']} {ref['method']}{label}: {ref['state']}")
+        by_step.setdefault(ref["step"], []).append(
+            f"case {ref['case_id']} {ref['method']}{label}: {ref['state']} "
+            f"(source freshness: {ref.get('source_freshness', 'NOT ASSESSED')})")
     for number, step in enumerate(content["steps"], 1):
         flags = "; ".join(f"{f['text']}: {f['resolution'] or 'UNRESOLVED'}" for f in step["legacy_flags"])
         parts.append(f"<tr><td>{number}</td><td>{_esc(step['phase'])}</td><td>{_esc(step['activity'])}</td>"

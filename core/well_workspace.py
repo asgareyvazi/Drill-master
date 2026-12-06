@@ -1,20 +1,14 @@
-"""Phase 2: the well workspace overview — one read-only summary of everything a well holds, with status.
+"""Phase 2: the read-only well workspace overview, with status and actionable navigation.
 
-``overview(db, well_id)`` returns one :class:`Area` per data area of the selected well (sections, daily reports,
-survey, architecture, casing/tubular runs, BHA/bit/equipment, mud reports, formations, directional plans, stored
-calculations, data quality, linked documents and operational programs).
-Each area states what exists, a status and the screen that owns it:
+``overview(db, well_id)`` returns 13 areas from actual records: sections, daily reports, survey, architecture,
+casing/tubular runs, BHA/drillstring/bit, drilling fluids/mud reports, formation data, directional plans, linked
+documents, stored calculations, data quality, and operational programs. Each area has a state, summary, and owning
+screen. The overview never writes or recalculates.
 
-* ``OK``        - data present and nothing flagged;
-* ``ATTENTION`` - data present but something needs review (validation errors, survey stations not frozen as a
-  revision, results whose source revision changed, data-quality errors, open review items);
-* ``EMPTY``     - nothing recorded yet (never shown as zero quality: it is simply absent).
-
-Read-only: counts and the existing services (``source_freshness``, ``data_quality_workspace``) only. Nothing is
-recalculated or written. Stored-result freshness uses the newest 2,000 history entries, and names that partial scope
-when more entries exist; supported M130 bit-run and M133 mud cases compare their frozen DDR source snapshots without
-re-running engineering methods. ``target`` names the main-window attribute of the owning tab (or ``data_quality``
-for the Data Quality Workspace dialog), so the overview can navigate there.
+Calculation-source freshness is checked for at most the newest 2,000 history entries; the summary discloses this
+scope when the well has more results. It includes supported survey/architecture references, M130/M133 frozen DDR
+source checks, and structured calculation-case lineage where a content-identity contract exists. It is not a scan
+of every engineering input: legacy, typed, unsupported, or incomplete source identities remain NOT LINKED.
 """
 from __future__ import annotations
 
@@ -227,11 +221,15 @@ def _calculations(db, well_id: int) -> Area:
                     "calculation_history_tab")
     entries = ch.load_history(db, well_id=well_id, limit=FRESHNESS_SCAN_LIMIT)
     counts = sf.summary(sf.assess_many(db, entries))
-    changed, missing = counts[sf.SOURCE_CHANGED], counts[sf.SOURCE_MISSING]
+    findings = {state: counts[state] for state in
+                (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN, sf.SOURCE_MISSING)}
+    needs_review = any(findings.values())
     scope = "" if total <= FRESHNESS_SCAN_LIMIT else f" (sources checked for the newest {len(entries)})"
-    summary = (f"{total} result(s); source changed: {changed}, source missing: {missing}, current: "
-               f"{counts[sf.CURRENT]}, not linked: {counts[sf.NOT_LINKED]}{scope}")
-    return Area("calculations", "Stored calculations", ATTENTION if changed or missing else OK, summary,
+    summary = (f"{total} result(s); source changed: {findings[sf.SOURCE_CHANGED]}, "
+               f"source replaced: {findings[sf.SOURCE_REPLACED]}, source foreign: {findings[sf.SOURCE_FOREIGN]}, "
+               f"source missing: {findings[sf.SOURCE_MISSING]}, current: {counts[sf.CURRENT]}, "
+               f"not linked: {counts[sf.NOT_LINKED]}{scope}")
+    return Area("calculations", "Stored calculations", ATTENTION if needs_review else OK, summary,
                 "calculation_history_tab")
 
 
@@ -258,8 +256,8 @@ def _programs(db, well_id: int) -> Area:
     statuses = ", ".join(f"{k}: {v}" for k, v in sorted(info["by_status"].items()))
     if not info["blocked"]:
         return Area("programs", "Operational programs", OK,
-                    f"{info['count']} program(s) ({statuses}); every calculation reference is current",
-                    "procedure_widget")
+                    f"{info['count']} program(s) ({statuses}); no known blocking calculation-reference finding "
+                    "(unassessed sources remain warnings)", "procedure_widget")
     worst = "; ".join(f"{b['title']!r} r{b['revision']} {b['status']}: {'/'.join(b['states'])}"
                       for b in info["blocked"][:3])
     more = f" (+{len(info['blocked']) - 3} more)" if len(info["blocked"]) > 3 else ""

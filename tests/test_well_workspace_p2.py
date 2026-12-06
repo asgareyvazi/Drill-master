@@ -84,9 +84,9 @@ def test_calculation_freshness_scan_is_bounded_and_discloses_partial_scope(env, 
     area = _by_key(ww.overview(manager, ids["A"][0]))["calculations"]
     assert observed == {"requested_limit": ww.FRESHNESS_SCAN_LIMIT, "assessed": ww.FRESHNESS_SCAN_LIMIT}
     assert area.state == ww.OK
-    assert area.summary == (f"{total} result(s); source changed: 0, source missing: 0, current: "
-                            f"{ww.FRESHNESS_SCAN_LIMIT}, not linked: 0 (sources checked for the newest "
-                            f"{ww.FRESHNESS_SCAN_LIMIT})")
+    assert area.summary == (f"{total} result(s); source changed: 0, source replaced: 0, source foreign: 0, "
+                            f"source missing: 0, current: {ww.FRESHNESS_SCAN_LIMIT}, not linked: 0 "
+                            f"(sources checked for the newest {ww.FRESHNESS_SCAN_LIMIT})")
 
 
 def test_populated_well_states_summaries_and_targets(env):
@@ -145,13 +145,15 @@ def test_populated_well_states_summaries_and_targets(env):
     calc = got["calculations"]
     assert calc.state == ww.OK
     # 3 results: the case, the survey revision and the architecture revision (both are history entries)
-    assert calc.summary == "3 result(s); source changed: 0, source missing: 0, current: 2, not linked: 1"
+    assert calc.summary == ("3 result(s); source changed: 0, source replaced: 0, source foreign: 0, source missing: 0, "
+                           "current: 2, not linked: 1")
 
     sr.save_revision(manager, well, J + [{"md": 900.0, "inc": 40.0, "azi": 5.0}], mode="replace",
                      parent_id=first["id"], depth_datum="RKB", azimuth_reference="true")
     got = _by_key(ww.overview(manager, well))
     assert got["calculations"].state == ww.ATTENTION
-    assert got["calculations"].summary.startswith("4 result(s); source changed: 2, source missing: 0")
+    assert got["calculations"].summary.startswith(
+        "4 result(s); source changed: 2, source replaced: 0, source foreign: 0, source missing: 0")
     assert ww.headline(list(got.values())).startswith("Needs review: Stored calculations, Data quality.")
     targets = {k: a.target for k, a in got.items()}
     assert targets == {"sections": "section_data_tab", "daily_reports": "daily_report_tab",
@@ -165,6 +167,49 @@ def test_populated_well_states_summaries_and_targets(env):
     assert all(a.state == ww.EMPTY for k, a in other.items() if k != "data_quality")
 
 
+def test_workspace_counts_replaced_and_foreign_lineage_findings(env):
+    from datetime import datetime
+
+    from core import record_identity
+    from core.database import CalculationCase, CalculationSourceLink
+
+    manager, ids = env
+    well_a, well_b = ids["A"][0], ids["B"][0]
+    source = save_case(manager, calculator="SYN", name="SYN local source", inputs={"x": 1}, results={"y": 1},
+                       method="syn.method", method_version="v1", well_id=well_a)
+    replaced = save_case(manager, calculator="SYN", name="SYN replaced link", inputs={"x": 2}, results={"y": 2},
+                         method="syn.method", method_version="v1", well_id=well_a)
+    foreign_source = save_case(manager, calculator="SYN", name="SYN foreign source", inputs={"x": 3}, results={"y": 3},
+                               method="syn.method", method_version="v1", well_id=well_b)
+    foreign_target = save_case(manager, calculator="SYN", name="SYN foreign link", inputs={"x": 4}, results={"y": 4},
+                               method="syn.method", method_version="v1", well_id=well_a)
+
+    with manager.session_scope() as session:
+        source_row = session.get(CalculationCase, source["id"])
+        foreign_row = session.get(CalculationCase, foreign_source["id"])
+        session.add_all([
+            CalculationSourceLink(
+                case_id=replaced["id"], link_type="rerun_of", source_table="calculation_cases",
+                source_id=source["id"], source_well_id=well_a, source_wellbore_id=None,
+                source_method=source_row.method, source_method_version=source_row.method_version,
+                recalc_method="syn.method", recalc_method_version="v1", verification_status="SYNTHETIC",
+                method_changed=False, source_fingerprint=record_identity.fingerprint("calculation_cases", source_row),
+                created_at=datetime(2000, 1, 1)),
+            CalculationSourceLink(
+                case_id=foreign_target["id"], link_type="rerun_of", source_table="calculation_cases",
+                source_id=foreign_source["id"], source_well_id=well_b, source_wellbore_id=None,
+                source_method=foreign_row.method, source_method_version=foreign_row.method_version,
+                recalc_method="syn.method", recalc_method_version="v1", verification_status="SYNTHETIC",
+                method_changed=False,
+                source_fingerprint=record_identity.fingerprint("calculation_cases", foreign_row)),
+        ])
+
+    area = _by_key(ww.overview(manager, well_a))["calculations"]
+    assert area.state == ww.ATTENTION
+    assert area.summary == ("3 result(s); source changed: 0, source replaced: 1, source foreign: 1, "
+                            "source missing: 0, current: 0, not linked: 1")
+
+
 def test_well_info_workspace_panel_navigates_in_the_main_window(window):  # noqa: F811
     win, _db, ids = window
     win.navigate_to({"type": "well", "id": ids["alpha"]})
@@ -176,8 +221,9 @@ def test_well_info_workspace_panel_navigates_in_the_main_window(window):  # noqa
     row = [a.key for a in panel.areas].index("calculations")
     assert panel.table.item(row, 0).text() == "Stored calculations"
     # the fixture stores one calculation case and one directional plan revision for the well (both history)
-    assert panel.table.item(row, 2).text() == "2 result(s); source changed: 0, source missing: 0, current: 0, " \
-                                              "not linked: 2"
+    assert panel.table.item(row, 2).text() == (
+        "2 result(s); source changed: 0, source replaced: 0, source foreign: 0, source missing: 0, current: 0, "
+        "not linked: 2")
     plans = [a.key for a in panel.areas].index("plans")
     assert panel.table.item(plans, 1).text() == "OK" and panel.table.item(plans, 2).text() == "1 plan revision(s)"
     panel.table.selectRow(row)

@@ -148,9 +148,9 @@ def test_typed_inputs_are_not_linked_and_a_missing_revision_is_reported(env):
                                sf.SOURCE_REPLACED: 0, sf.SOURCE_FOREIGN: 0, sf.SOURCE_MISSING: 1}
 
 
-def _link_case(manager, target_well, source_table, source_id, *, linked_at=None, source_well_id=None,
+def _link_case(manager, target_well, source_table, source_id, *, target=None, linked_at=None, source_well_id=None,
                source_wellbore_id=None, fingerprint=None):
-    target = _case_using(manager, target_well, name=f"SYN linked to {source_table}:{source_id}")
+    target = target or _case_using(manager, target_well, name=f"SYN linked to {source_table}:{source_id}")
     from core.calculation_cases import _source_row
 
     with manager.session_scope() as session:
@@ -221,7 +221,37 @@ def test_lineage_without_supported_source_identity_is_honestly_not_linked(env):
     target = _link_case(manager, well, "daily_reports", report_id)
     got = _freshness_for_case(manager, well, target)
     assert got.state == sf.NOT_LINKED
-    assert "no supported content-identity contract" in got.text and "freshness not assessed" in got.text
+    assert "no supported content-identity contract" in got.text and "content freshness not assessed" in got.text
+
+    well_b = ids["B"][0]
+    with manager.session_scope() as session:
+        foreign_report = DailyReport(well_id=well_b, report_date=datetime(2026, 1, 3).date(), report_number=2)
+        session.add(foreign_report)
+        session.flush()
+        foreign_report_id = foreign_report.id
+    foreign = _link_case(manager, well, "daily_reports", foreign_report_id)
+    foreign_state = _freshness_for_case(manager, well, foreign)
+    assert foreign_state.state == sf.SOURCE_FOREIGN
+    assert "Foreign-well sources are not treated as current" in foreign_state.text
+
+    unregistered = _case_using(manager, well, name="SYN unregistered lineage")
+    with manager.session_scope() as session:
+        session.add(CalculationSourceLink(
+            case_id=unregistered["id"], link_type="rerun_of", source_table="synthetic_unregistered_table",
+            source_id=123, source_well_id=well, source_wellbore_id=None, source_method=None,
+            source_method_version=None, recalc_method="syn.method", recalc_method_version="v1",
+            verification_status="SYNTHETIC", method_changed=False, source_fingerprint=None,
+        ))
+    unknown_state = _freshness_for_case(manager, well, unregistered)
+    assert unknown_state.state == sf.NOT_LINKED
+    assert "unregistered record type" in unknown_state.text and "cannot be assessed" in unknown_state.text
+
+    supported_source = _case_using(manager, well, name="SYN supported source")
+    mixed = _link_case(manager, well, "daily_reports", report_id)
+    _link_case(manager, well, "calculation_cases", supported_source["id"], target=mixed)
+    mixed_state = _freshness_for_case(manager, well, mixed)
+    assert mixed_state.state == sf.NOT_LINKED
+    assert {source.state for source in mixed_state.sources} == {sf.CURRENT, sf.NOT_LINKED}
 
 
 def test_latest_revision_id_per_well(env):
