@@ -16,7 +16,7 @@ from core import mud_engineering as me
 from core import procedure_program as pp
 from core import survey_revisions as sr
 from core import well_workspace as ww
-from core.database import DailyReport, MudReport
+from core.database import CalculationCase, CalculationSourceLink, DailyReport, MudReport, Well
 from test_m70_selection_audit import _pump, window  # noqa: F401  (module fixture reused)
 from tests.test_m665_w14_program import _blank, allow, people  # noqa: F401
 from tests.test_m73_contracts_history import db  # noqa: F401
@@ -38,6 +38,37 @@ def test_a_current_reference_has_no_proposal(db):  # noqa: F811
     ref = pp.reference_for_case(db, _case(db, wid, "SYN a")["id"])
     assert pp.evaluate_reference(db, wid, ref)["state"] == pp.CURRENT
     assert pp.suggested_replacement(db, wid, ref) is None
+
+
+def test_w14_blocks_a_case_with_a_foreign_structured_lineage_source(db):  # noqa: F811
+    from core import record_identity
+
+    wid = db.test_well_id
+    with db.session_scope() as session:
+        original_well = session.get(Well, wid)
+        foreign = Well(name="SYN-C-02", code="SYN-C-02", project_id=original_well.project_id)
+        session.add(foreign)
+        session.flush()
+        foreign_well_id = foreign.id
+    source = _case(db, foreign_well_id, "SYN foreign source")
+    target = _case(db, wid, "SYN target with foreign source")
+    with db.session_scope() as session:
+        source_row = session.get(CalculationCase, source["id"])
+        session.add(CalculationSourceLink(
+            case_id=target["id"], link_type="recalculation_of", source_table="calculation_cases",
+            source_id=source["id"], source_well_id=foreign_well_id, source_wellbore_id=None,
+            source_method=source_row.method, source_method_version=source_row.method_version,
+            recalc_method="syn.method", recalc_method_version="v1", verification_status="SYNTHETIC",
+            method_changed=False, source_fingerprint=record_identity.fingerprint("calculation_cases", source_row),
+        ))
+    ref = pp.reference_for_case(db, target["id"])
+    state = pp.evaluate_reference(db, wid, ref)
+    assert state["state"] == pp.STALE
+    assert any("Foreign-well sources are not treated as current" in reason for reason in state["reasons"])
+    content = _blank("SYN foreign-source program")
+    content["steps"][0]["calc_refs"] = [ref]
+    readiness = pp.readiness(db, wid, content)
+    assert any("is STALE" in issue and "Foreign-well sources" in issue for issue in readiness["blocking"])
 
 
 def test_newer_case_of_the_same_calculator_is_proposed(db):  # noqa: F811

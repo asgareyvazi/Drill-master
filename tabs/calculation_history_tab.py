@@ -229,9 +229,16 @@ class CalculationHistoryTab(QWidget):
         self.archived_keys = set()
         self.freshness = sf.assess_many(self.db, self.entries) if self.db is not None else {}
         counts = sf.summary(self.freshness)
-        if counts[sf.SOURCE_CHANGED] or counts[sf.SOURCE_MISSING]:       # Phase 2: visible, never recalculated
-            self.status.setText(f"{self.status.text()} Source changed: {counts[sf.SOURCE_CHANGED]}, source missing: "
-                                f"{counts[sf.SOURCE_MISSING]} (see the Sources column; nothing was recalculated).")
+        if self.entries:
+            self.status.setText(f"{self.status.text()} Sources on this page — CURRENT: {counts[sf.CURRENT]}, "
+                                f"NOT LINKED / not assessable: {counts[sf.NOT_LINKED]}.")
+        source_findings = {state: counts[state] for state in
+                           (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN, sf.SOURCE_MISSING)}
+        source_findings = {state: count for state, count in source_findings.items() if count}
+        if source_findings:       # Phase 2: visible, never recalculated
+            detail = ", ".join(f"{state.lower()}: {count}" for state, count in source_findings.items())
+            self.status.setText(f"{self.status.text()} Source findings — {detail} (see the Sources column; "
+                                "nothing was recalculated).")
         if self.db is not None and self.entries:
             with self.db.session_scope() as session:
                 hidden = wb.archived_ids(session, {e.table for e in self.entries})
@@ -246,7 +253,8 @@ class CalculationHistoryTab(QWidget):
             fresh = self.freshness.get(entry.key)
             item = QTableWidgetItem(fresh.short if fresh else sf.NOT_LINKED)
             item.setToolTip(fresh.text if fresh else "")
-            if fresh is not None and fresh.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING):
+            if fresh is not None and fresh.state in (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN,
+                                                     sf.SOURCE_MISSING):
                 item.setForeground(QColor("#a94400"))
             self.table.setItem(row, len(COLUMNS) - 1, item)
         self.detail.clear()

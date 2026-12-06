@@ -6,6 +6,7 @@ assigned by the database 1, 2, 3 ... per well, so the expected texts are written
 from __future__ import annotations
 
 import os
+from datetime import datetime
 
 import pytest
 from sqlalchemy import text
@@ -16,7 +17,9 @@ from core import calculation_history as ch  # noqa: E402
 from core import source_freshness as sf  # noqa: E402
 from core import survey_revisions as sr  # noqa: E402
 from core import well_architecture as wa  # noqa: E402
+from core import record_identity  # noqa: E402
 from core.calculation_cases import save_case  # noqa: E402
+from core.database import CalculationSourceLink, DailyReport  # noqa: E402
 from tests.test_m70_integrity import _open, _seed  # noqa: E402
 from tests.test_m74_well_architecture import ARCH  # noqa: E402
 
@@ -141,7 +144,84 @@ def test_typed_inputs_are_not_linked_and_a_missing_revision_is_reported(env):
     assert typed_state.state == sf.NOT_LINKED and "freshness not assessed" in typed_state.text
     ghost_state = got[f"calculation_cases:{ghost['id']}"]
     assert ghost_state.state == sf.SOURCE_MISSING and "id 987654 it used no longer exists" in ghost_state.text
-    assert sf.summary(got) == {sf.NOT_LINKED: 1, sf.CURRENT: 0, sf.SOURCE_CHANGED: 0, sf.SOURCE_MISSING: 1}
+    assert sf.summary(got) == {sf.NOT_LINKED: 1, sf.CURRENT: 0, sf.SOURCE_CHANGED: 0,
+                               sf.SOURCE_REPLACED: 0, sf.SOURCE_FOREIGN: 0, sf.SOURCE_MISSING: 1}
+
+
+def _link_case(manager, target_well, source_table, source_id, *, linked_at=None, source_well_id=None,
+               source_wellbore_id=None, fingerprint=None):
+    target = _case_using(manager, target_well, name=f"SYN linked to {source_table}:{source_id}")
+    from core.calculation_cases import _source_row
+
+    with manager.session_scope() as session:
+        source = _source_row(session, source_table, source_id)
+        if source is not None:
+            source_well_id = getattr(source, "well_id", source_well_id)
+            source_wellbore_id = getattr(source, "wellbore_id", source_wellbore_id)
+            if fingerprint is None:
+                fingerprint = record_identity.fingerprint(source_table, source)
+            source_method = getattr(source, "method", None)
+            source_version = getattr(source, "method_version", None)
+        else:
+            source_method = source_version = None
+        session.add(CalculationSourceLink(
+            case_id=target["id"], link_type="rerun_of", source_table=source_table, source_id=source_id,
+            source_well_id=source_well_id, source_wellbore_id=source_wellbore_id,
+            source_method=source_method, source_method_version=source_version,
+            recalc_method="syn.method", recalc_method_version="v1", verification_status="SYNTHETIC",
+            method_changed=False, source_fingerprint=fingerprint, created_at=linked_at or datetime.now(),
+        ))
+    return target
+
+
+def _freshness_for_case(manager, well, case):
+    return sf.assess(manager, _entry(manager, f"calculation_cases:{case['id']}", well))
+
+
+def test_structured_lineage_with_a_content_fingerprint_is_current(env):
+    manager, ids = env
+    well = ids["A"][0]
+    source = _case_using(manager, well, name="SYN lineage source")
+    target = _link_case(manager, well, "calculation_cases", source["id"])
+    got = _freshness_for_case(manager, well, target)
+    assert got.state == sf.CURRENT
+    assert got.sources[0].kind == sf.CALCULATION_LINK
+    assert got.text == (f"Lineage source calculation_cases:{source['id']} matches the immutable content fingerprint "
+                        "captured with the link.")
+
+
+def test_structured_lineage_distinguishes_changed_missing_replaced_and_foreign_sources(env):
+    manager, ids = env
+    well_a, well_b = ids["A"][0], ids["B"][0]
+    source = _case_using(manager, well_a, name="SYN lineage source")
+    changed = _link_case(manager, well_a, "calculation_cases", source["id"],
+                         linked_at=datetime(2999, 1, 1), fingerprint="D87fp1:" + "0" * 64)
+    missing = _link_case(manager, well_a, "calculation_cases", 987654)
+    replaced = _link_case(manager, well_a, "calculation_cases", source["id"],
+                          linked_at=datetime(2000, 1, 1))
+    foreign_source = _case_using(manager, well_b, name="SYN foreign lineage source")
+    foreign = _link_case(manager, well_a, "calculation_cases", foreign_source["id"])
+
+    assert _freshness_for_case(manager, well_a, changed).state == sf.SOURCE_CHANGED
+    assert _freshness_for_case(manager, well_a, missing).state == sf.SOURCE_MISSING
+    assert _freshness_for_case(manager, well_a, replaced).state == sf.SOURCE_REPLACED
+    foreign_freshness = _freshness_for_case(manager, well_a, foreign)
+    assert foreign_freshness.state == sf.SOURCE_FOREIGN
+    assert "belongs to well" in foreign_freshness.text and "Foreign-well" in foreign_freshness.text
+
+
+def test_lineage_without_supported_source_identity_is_honestly_not_linked(env):
+    manager, ids = env
+    well = ids["A"][0]
+    with manager.session_scope() as session:
+        report = DailyReport(well_id=well, report_date=datetime(2026, 1, 2).date(), report_number=1)
+        session.add(report)
+        session.flush()
+        report_id = report.id
+    target = _link_case(manager, well, "daily_reports", report_id)
+    got = _freshness_for_case(manager, well, target)
+    assert got.state == sf.NOT_LINKED
+    assert "no supported content-identity contract" in got.text and "freshness not assessed" in got.text
 
 
 def test_latest_revision_id_per_well(env):
@@ -176,7 +256,7 @@ def test_calc_history_tab_shows_the_sources_column_and_status(env, app):
         row = next(i for i, e in enumerate(tab.entries) if e.key == f"calculation_cases:{case['id']}")
         cell = tab.table.item(row, len(COLUMNS) - 1)
         assert cell.text() == "SOURCE CHANGED (survey)" and "newest is revision 2" in cell.toolTip()
-        assert "Source changed: 1" in tab.status.text() and "nothing was recalculated" in tab.status.text()
+        assert "source changed: 1" in tab.status.text() and "nothing was recalculated" in tab.status.text()
         tab.select_rows([row])
         assert "Sources: Uses survey revision 1; 1 newer revision(s) exist" in tab.statuses_label.text()
     finally:

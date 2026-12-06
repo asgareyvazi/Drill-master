@@ -1,14 +1,19 @@
 """Read-only source freshness for stored results — no silent recalculation or history rewrite.
 
 Revision-linked calculations compare survey and architecture sources within the same well / wellbore lineage.
-M130 bit-run cost scenarios and M133 mud evaluations also expose their frozen DDR source records here, using the
-method-specific input fingerprint checks (without re-running the engineering method). The same result appears in
-Calc History, the Well Workspace, and W14 program-reference evaluation.
+M130 bit-run cost scenarios and M133 mud evaluations expose their frozen DDR source records here, using the
+method-specific input fingerprint checks (without re-running the engineering method). Structured M70 case-lineage
+links are checked against D87 content fingerprints where the source table has an identity contract; a missing,
+replaced, changed or foreign source is distinguished, while legacy timestamp-only and unsupported source types stay
+NOT LINKED. The same canonical results appear in Calc History, the Well Workspace and W14.
 
 * ``CURRENT``        - every linked source remains consistent with the source snapshot used;
-* ``SOURCE CHANGED`` - a newer relevant revision exists, or the source record / fingerprint / identity changed;
+* ``SOURCE CHANGED`` - a newer relevant revision exists or a pinned source's content changed;
+* ``SOURCE REPLACED`` - a source id now resolves to a record created after the immutable lineage link;
+* ``SOURCE FOREIGN`` - a source record or wellbore belongs to a different well / wellbore;
 * ``SOURCE MISSING`` - a named source revision or row no longer exists;
-* ``NOT LINKED``     - source freshness cannot be assessed (for example, typed inputs or an incomplete snapshot).
+* ``NOT LINKED``     - source freshness cannot be assessed (typed inputs, unsupported source identity, or an
+  incomplete snapshot). A legacy timestamp-only lineage link is not called CURRENT.
 
 Read-only. Nothing is recalculated, re-pointed or marked: a changed source is shown, and re-running stays an
 explicit user action (Calc History > Recalculate / Save recalculation), which creates a NEW linked record.
@@ -21,15 +26,19 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 CURRENT = "CURRENT"
 SOURCE_CHANGED = "SOURCE CHANGED"
 SOURCE_MISSING = "SOURCE MISSING"
+SOURCE_REPLACED = "SOURCE REPLACED"
+SOURCE_FOREIGN = "SOURCE FOREIGN"
 NOT_LINKED = "NOT LINKED"
-SEVERITY = {NOT_LINKED: 0, CURRENT: 1, SOURCE_CHANGED: 2, SOURCE_MISSING: 3}
+SEVERITY = {NOT_LINKED: 0, CURRENT: 1, SOURCE_CHANGED: 2, SOURCE_REPLACED: 3,
+            SOURCE_FOREIGN: 4, SOURCE_MISSING: 5}
 
 SURVEY = "survey_revisions"
 ARCHITECTURE = "well_architecture_revisions"
 DDR_BIT_RUN = "ddr_bit_run"
 DDR_MUD_REPORT = "ddr_mud_report"
+CALCULATION_LINK = "calculation_source_link"
 KIND_LABELS = {SURVEY: "survey", ARCHITECTURE: "architecture", DDR_BIT_RUN: "DDR bit run",
-               DDR_MUD_REPORT: "DDR mud report"}
+               DDR_MUD_REPORT: "DDR mud report", CALCULATION_LINK: "lineage"}
 _USES_REFS = ("casing_calculations", "torque_drag_calculations", "calculation_cases")
 
 
@@ -49,8 +58,8 @@ class Freshness:
     @property
     def short(self) -> str:
         """Table cell text: the state plus the changed kinds."""
-        if self.state in (SOURCE_CHANGED, SOURCE_MISSING):
-            kinds = sorted({KIND_LABELS[s.kind] for s in self.sources if s.state == self.state})
+        if self.state in (SOURCE_CHANGED, SOURCE_REPLACED, SOURCE_FOREIGN, SOURCE_MISSING):
+            kinds = sorted({KIND_LABELS.get(s.kind, s.kind) for s in self.sources if s.state == self.state})
             return f"{self.state} ({', '.join(kinds)})"
         return self.state
 
@@ -213,8 +222,116 @@ def _assess_ddr_sources(db, entries) -> Dict[str, SourceState]:
     return out
 
 
+def _source_link_state(link, source, entry, *, model_registered: bool, identity_supported: bool) -> SourceState:
+    """Assess one immutable calculation-source link without replaying either calculation."""
+    from core import record_identity
+
+    table = str(link.source_table or "")
+    key = f"{table}:{link.source_id}"
+    if not model_registered:
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} uses an unregistered record type; its existence and freshness "
+                           "cannot be assessed.")
+    if source is None:
+        return SourceState(CALCULATION_LINK, key, SOURCE_MISSING,
+                           f"Lineage source {key} no longer exists; the saved calculation copy was not changed.")
+    if not identity_supported:
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} exists, but its record type has no supported content-identity "
+                           "contract; freshness not assessed.")
+
+    target_well = entry.well_id
+    source_well = getattr(source, "well_id", None)
+    linked_well = link.source_well_id
+    if ((target_well is not None and source_well is not None and source_well != target_well) or
+            (linked_well is not None and target_well is not None and linked_well != target_well)):
+        return SourceState(CALCULATION_LINK, key, SOURCE_FOREIGN,
+                           f"Lineage source {key} belongs to well {source_well}; the calculation is scoped to well "
+                           f"{target_well}. Foreign-well sources are not treated as current.")
+    if linked_well is not None and source_well != linked_well:
+        return SourceState(CALCULATION_LINK, key, SOURCE_CHANGED,
+                           f"Lineage source {key} no longer has the well identity recorded with the link.")
+    if target_well is not None and source_well is None and hasattr(source, "well_id"):
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} has no well identity; same-well freshness not assessed.")
+
+    source_bore = getattr(source, "wellbore_id", None)
+    linked_bore = link.source_wellbore_id
+    if (target_well is not None and entry.wellbore_id is not None and source_bore is not None and
+            source_bore != entry.wellbore_id):
+        return SourceState(CALCULATION_LINK, key, SOURCE_FOREIGN,
+                           f"Lineage source {key} belongs to wellbore {source_bore}; the calculation is scoped to "
+                           f"wellbore {entry.wellbore_id}.")
+    if linked_bore != source_bore:
+        return SourceState(CALCULATION_LINK, key, SOURCE_CHANGED,
+                           f"Lineage source {key} no longer has the wellbore identity recorded with the link.")
+    if (entry.wellbore_id is not None and source_bore is None and hasattr(source, "wellbore_id")):
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} has no wellbore identity; wellbore-specific freshness not assessed.")
+
+    linked_at, created_at = link.created_at, getattr(source, "created_at", None)
+    created_after_link = (created_at is not None and linked_at is not None and created_at > linked_at)
+    identity = record_identity.compare(table, link.source_fingerprint, source)
+    if created_after_link:
+        return SourceState(CALCULATION_LINK, key, SOURCE_REPLACED,
+                           f"Lineage source {key} was created after the immutable link; the old source id was "
+                           "replaced/reused. The saved calculation retains its snapshot.")
+    if identity == record_identity.DIFFERENT:
+        return SourceState(CALCULATION_LINK, key, SOURCE_CHANGED,
+                           f"Lineage source {key} no longer matches its pinned content fingerprint; its content "
+                           "changed or the id was reused. The saved calculation was not recalculated.")
+    if identity == record_identity.MATCH:
+        return SourceState(CALCULATION_LINK, key, CURRENT,
+                           f"Lineage source {key} matches the immutable content fingerprint captured with the link.")
+    if identity == record_identity.NOT_PINNED:
+        return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                           f"Lineage source {key} is a legacy timestamp-only link without a content fingerprint; "
+                           "freshness not assessed.")
+    return SourceState(CALCULATION_LINK, key, NOT_LINKED,
+                       f"Lineage source {key} has no supported content-identity contract; freshness not assessed.")
+
+
+def _assess_calculation_links(db, entries) -> Dict[str, Tuple[SourceState, ...]]:
+    """Assess structured M70 lineage for cases whose source rows have a D87 identity contract."""
+    cases = [entry for entry in entries if entry.table == "calculation_cases"]
+    if not cases or db is None:
+        return {}
+    from core import database as d
+    from core import record_identity
+
+    by_table = {mapper.class_.__tablename__: mapper.class_ for mapper in d.Base.registry.mappers}
+    out: Dict[str, Tuple[SourceState, ...]] = {}
+    with db.session_scope() as session:
+        from core.database import CalculationSourceLink
+
+        links = (session.query(CalculationSourceLink).filter(
+            CalculationSourceLink.case_id.in_(sorted({entry.record_id for entry in cases})))
+            .order_by(CalculationSourceLink.id).all())
+        case_by_id = {entry.record_id: entry for entry in cases}
+        grouped: Dict[str, set] = {}
+        for link in links:
+            grouped.setdefault(str(link.source_table or ""), set()).add(link.source_id)
+        source_rows = {}
+        for table, ids in grouped.items():
+            model = by_table.get(table)
+            if model is None:
+                continue
+            source_rows[table] = {row.id: row for row in session.query(model).filter(model.id.in_(sorted(ids))).all()}
+        for link in links:
+            entry = case_by_id.get(link.case_id)
+            if entry is None:
+                continue
+            table = str(link.source_table or "")
+            source = source_rows.get(table, {}).get(link.source_id)
+            state = _source_link_state(link, source, entry, model_registered=table in by_table,
+                                       identity_supported=table in record_identity.IDENTITY_COLUMNS)
+            out.setdefault(entry.key, tuple())
+            out[entry.key] += (state,)
+    return out
+
+
 def assess_many(db, entries) -> Dict[str, Freshness]:
-    """entry.key -> Freshness for every entry (batched revision lookups plus scoped DDR source checks)."""
+    """entry.key -> Freshness for every entry (batched revision, DDR, and structured-lineage checks)."""
     entries = list(entries)
     refs_by_key = {e.key: source_refs(e) for e in entries}
     every = [ref for refs in refs_by_key.values() for ref in refs]
@@ -223,10 +340,12 @@ def assess_many(db, entries) -> Dict[str, Freshness]:
         with db.session_scope() as session:
             rows = _load(session, every)
     ddr = _assess_ddr_sources(db, entries)
+    links = _assess_calculation_links(db, entries)
     out: Dict[str, Freshness] = {}
     for entry in entries:
         refs = refs_by_key[entry.key]
         states = tuple([_assess_ref(rows.get(kind, {}), kind, rid) for kind, rid in refs] +
+                       list(links.get(entry.key, ())) +
                        ([ddr[entry.key]] if entry.key in ddr else []))
         worst = max((s.state for s in states), key=SEVERITY.__getitem__, default=NOT_LINKED)
         out[entry.key] = Freshness(worst, states)

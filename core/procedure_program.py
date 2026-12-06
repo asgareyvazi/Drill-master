@@ -490,9 +490,9 @@ def evaluate_reference(db, well_id: int, ref: Dict[str, Any], *, labels: Optiona
     from core import source_freshness as sf
 
     freshness = sf.assess(db, entry)
-    if freshness.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING):
-        reasons.extend(source.text for source in freshness.sources
-                       if source.state in (sf.SOURCE_CHANGED, sf.SOURCE_MISSING))
+    blocking_source_states = (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN, sf.SOURCE_MISSING)
+    if freshness.state in blocking_source_states:
+        reasons.extend(source.text for source in freshness.sources if source.state in blocking_source_states)
     if reasons:
         out.update(state=STALE, reasons=reasons)
     return out
