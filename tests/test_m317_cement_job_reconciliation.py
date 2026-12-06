@@ -11,7 +11,9 @@ import datetime as dt
 import pytest
 
 from core import calculation_cases as cc
+from core import calculation_history as ch
 from core import cement_job_reconciliation as cj
+from core import source_freshness as sf
 from core import well_architecture as wa
 from core.database import CementReport
 from synthetic_operations import build_synthetic_operations, make_file_database
@@ -148,6 +150,25 @@ def test_save_stores_a_case_linked_to_the_cement_report_and_changes_nothing(worl
     entry = [e for e in ch.load_history(db, sources=["Calculation case"]) if e.record_id == case["id"]][0]
     assert ch.entry_status(entry)["reproducible"] == "REPRODUCIBLE"       # M328 replay adapter
     assert ch.recalculate_entry(entry, db)["status"] == "MATCH"
+    assert link["source_fingerprint"].startswith("D87fp1:")
+
+
+def test_source_freshness_detects_a_changed_cement_report_row(world):
+    db, ids, rev = world
+    job_id = _job(db, ids["dev"])
+    result = cj.reconcile(db, job_id, rev["id"], "9-5/8 csg", yield_unit="ft3/sk")
+    case = cj.save_case(db, result)
+    entry = next(e for e in ch.load_history(db, sources=["Calculation case"]) if e.record_id == case["id"])
+    current = sf.assess(db, entry)
+    assert current.state == sf.CURRENT
+    assert [source.kind for source in current.sources] == [sf.ARCHITECTURE, sf.CALCULATION_LINK]
+    with db.session_scope() as session:
+        row = session.get(CementReport, job_id)
+        row.cement_volume += 1.0
+    changed = sf.assess(db, entry)
+    source = next(source for source in changed.sources if source.kind == sf.CALCULATION_LINK)
+    assert changed.state == sf.SOURCE_CHANGED and source.state == sf.SOURCE_CHANGED
+    assert "content fingerprint" in source.text
 
 
 def test_summary_states_unknowns_as_unknown(world):

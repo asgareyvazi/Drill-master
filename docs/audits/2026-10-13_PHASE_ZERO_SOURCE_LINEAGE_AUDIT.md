@@ -4,9 +4,11 @@
 
 **Branch:** `arena/72010272-drill-master`
 
-**Baseline inspected:** `b08f03bf6294ae52f45df72235e134aa7c44d6ec`
+**Initial audit baseline:** `b08f03bf6294ae52f45df72235e134aa7c44d6ec`
 
-**Implementation commits:** `ee64a80` (structured lineage) and `0b09ac6` (coverage boundaries and UI reporting)
+**Follow-up review base:** `274672d504072027c6eb84140657c0ea760b8fa4` (active branch HEAD at the start of this follow-up review)
+
+**Prior implementation commits:** `ee64a80` (structured lineage) and `0b09ac6` (coverage boundaries and UI reporting). The follow-up changes described below are separate from those commits; their exact-SHA CI has not been verified.
 
 **Product boundary:** PARTIAL — UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED
 
@@ -18,19 +20,22 @@ reference. A recognized source whose identity cannot be assessed stays NOT LINKE
 paths described below, so an unparsed direct reference can remain outside its assessment. Reproducibility, record
 integrity, provenance links, and current-source freshness are separate properties.
 
-The audit reviewed all eleven calculation-history adapters in `core.calculation_history.COVERAGE`, the revision
-reference parsers, M130/M133 DDR snapshots, structured M70 case links, and the D87 `record_identity` table. The
-existence of a revision ID, a history adapter, or a D87 fingerprint contract does not by itself mean that every
-calculation input is freshness-checked.
+The initial audit reviewed all eleven calculation-history adapters in `core.calculation_history.COVERAGE`, the
+revision-reference parsers, M130/M133 DDR snapshots, structured M70 case links, and the D87 `record_identity` table.
+The follow-up adds root M318/M368 survey links, directional-plan tie-in / M368 plan references, and mutable DDR
+source identity for M314/M317. A revision ID, history adapter, or D87 fingerprint contract does not by itself mean
+every calculation input is freshness-checked.
 
 ## What the canonical freshness service assesses
 
 | Path | Identity and ownership evidence | States and checks | Explicit limit |
 |---|---|---|---|
-| Survey revision references | Survey revision ID plus the referenced revision's well, optional wellbore, revision number and parent chain. Parsed from `survey_source.revision_id` or `extra:survey.revision_id` on torque/drag and calculation-case entries, and from `survey_revision_id` on a well-architecture revision. | Missing revision → SOURCE MISSING. A newer relevant revision in the same well / compatible wellbore scope → SOURCE CHANGED; the message distinguishes a continuation from another branch. Otherwise CURRENT. | Only the listed adapters and input shapes are parsed. A typed station list, absent ID, or unparsed ID is NOT LINKED, not proof of a current source. |
-| Well-architecture revision references | Architecture revision ID plus well, optional wellbore, revision number and parent chain. Parsed from the supported casing / calculation-case input fields by `architecture_ref`. | Missing, newer same-scope, branch, and current states are assessed as above. Architecture's own content integrity is separately checked by its verifier. | Only records carrying a parseable architecture reference in those paths are covered. |
+| Survey revision references | Survey revision ID plus the referenced revision's well, optional wellbore, revision number and parent chain. Parsed from `survey_source.revision_id` or `extra:survey.revision_id` on torque/drag and calculation-case entries, root `survey_revision_id` on calculation cases (including M318/M368), `tie_in.survey_revision_id` on directional plans, and `survey_revision_id` on a well-architecture revision. Where the input carries a station SHA, it is checked against the referenced row. | Missing revision → SOURCE MISSING. A newer relevant revision in the same well / compatible wellbore scope → SOURCE CHANGED; the message distinguishes a continuation from another branch. Foreign scope → SOURCE FOREIGN. Otherwise CURRENT. | A typed station list, absent ID, or unparsed ID is NOT LINKED, not proof of a current source. References without a stored station SHA cannot detect an identical-ID/content-reuse case beyond their revision/scope evidence. |
+| Directional-plan revision references | M368 root `plan_revision_id`, plus the stored plan key, revision number and result SHA when present. Same-plan revisions are selected by `plan_key`, not by the well's highest plan revision. | Missing row → SOURCE MISSING; plan key/revision identity mismatch → SOURCE REPLACED; mismatched results SHA or a newer revision of that same plan → SOURCE CHANGED; foreign well / compatible-bore scope checks are applied. | Other calculation cases are only covered if they carry this recognized reference shape. M368 replay still uses its SHA-checked frozen plan/survey snapshot; freshness is a separate current-source check. |
+| Well-architecture revision references | Architecture revision ID plus well, optional wellbore, revision number and parent chain. Parsed from the supported casing / calculation-case input fields by `architecture_ref`. | Missing, newer same-scope, branch, foreign and current states are assessed as above. Architecture's own content integrity is separately checked by its verifier. | Only records carrying a parseable architecture reference in those paths are covered. |
 | M130 bit-run scenario | Frozen well / wellbore, bit number / rerun, source `drilling_parameters` row IDs, DDR IDs, a row SHA-256 over row/date/depth/drilled/hours values, and saved size / footage / hours. | Re-reads the same bit-run scope. A missing run or changed row, report link, size, footage, hours, or scope is SOURCE CHANGED; a matching snapshot is CURRENT; incomplete identity or read failure is NOT LINKED. | A scope mismatch is reported as SOURCE CHANGED, not as the distinct SOURCE FOREIGN state. This is a method-specific comparison of persisted scenario inputs, not a hash of every DDR field or a replay of cost arithmetic. |
 | M133 mud evaluation | Frozen mud-report ID, well, DDR report / wellbore identity, date, sample time, mud type, recorded values and a values SHA-256. | Re-reads the mud row and its daily-report relation. Deleted row → SOURCE MISSING; changed values or moved / foreign scope or report link → SOURCE CHANGED; exact match → CURRENT; absent / unverifiable snapshot or read failure → NOT LINKED. | Foreign scope is surfaced as SOURCE CHANGED in this adapter, not as SOURCE FOREIGN. The check does not infer unrecorded fluid properties or user-entered rheology readings. |
+| M314 DDR hydraulics | The direct lineage link pins the selected `drilling_parameters` row by D87 fingerprint. The frozen M314 snapshot also stores every `mud_reports` row ID and D87 fingerprint for the daily report from which mud weight was gathered. | Changed direct-row fingerprint → SOURCE CHANGED (or SOURCE FOREIGN for foreign ownership); deleted report / row → SOURCE MISSING; changed report scope → SOURCE CHANGED / SOURCE FOREIGN; moved mud row → SOURCE CHANGED; added or changed row → SOURCE CHANGED; foreign mud row → SOURCE FOREIGN; complete matching row set → CURRENT. No engineering formula is replayed during freshness assessment. | Legacy cases without the mud-row identity list are NOT LINKED for this source. These checks do not imply that other DDR-derived methods are covered. |
 | Structured M70 calculation-source links | For each `CalculationSourceLink`, source table / ID, link-time well / wellbore, link timestamp, and a D87 fingerprint when that table has a content-identity contract. | For a registered model, checks row existence and available well / wellbore scope first. Scope mismatch → SOURCE FOREIGN; changed link-time scope or changed supported fingerprint → SOURCE CHANGED; a row created after its immutable link → SOURCE REPLACED; absent registered row → SOURCE MISSING; matching fingerprint → CURRENT. | A live row with no supported identity contract, a legacy timestamp-only link, or an unregistered table is NOT LINKED. A foreign owner can still be detected for a registered row with scope fields, even when content identity is unsupported. This is provenance identity, not proof that the source was consumed as a live engineering input. |
 | Saved trajectory-view drift (separate service) | Named view revision with well / wellbore, optional survey revision or report scope, source SHA-256, and station-snapshot SHA-256. | `core.trajectory_views.drift` recaptures the source and returns MATCH, DIFFERENT, NOT_REPRODUCIBLE, or UNREADABLE. | A presentation snapshot, not a calculation-history entry or `source_freshness` result. |
 
@@ -41,41 +46,45 @@ Per-source details remain available in the Sources tooltip.
 
 ## D87 identity map is not universal source coverage
 
-`core.record_identity.IDENTITY_COLUMNS` supports these eleven tables for fingerprints on structured links:
+`core.record_identity.HISTORY_IDENTITY_COLUMNS` supports the eleven calculation-history tables for archive/clone
+identity. The broader `IDENTITY_COLUMNS` map additionally supports three mutable DDR source tables for new
+structured calculation links and method-specific snapshots:
 
 - Engine snapshots: `torque_drag_calculations`, `casing_calculations`, `cement_calculations`,
   `mse_calculations`, `mud_volume_calculations`, `well_control_kill_sheet_calculations`.
-- Other records: `trajectory_calculations`, `calculation_cases`, `directional_plan_revisions`, `survey_revisions`,
-  `well_architecture_revisions`.
+- Other history records: `trajectory_calculations`, `calculation_cases`, `directional_plan_revisions`,
+  `survey_revisions`, `well_architecture_revisions`.
+- Mutable DDR source rows: `drilling_parameters`, `cement_reports`, `mud_reports`.
 
 The fingerprint map defines immutable content identity for a structured link; it does **not** make every direct
-reference inside every input payload a freshness dependency. For registered source rows outside that map (for
-example `daily_reports`, `drilling_parameters`, and `cement_reports`), the structured-link assessor can report a
-known missing row or a detectable scope mismatch, but a present row's content remains NOT LINKED / not assessed.
-For an unregistered table, even existence is not asserted.
+reference inside every input payload a freshness dependency. New M314/M317 links can fingerprint their mutable
+source rows, while legacy links without fingerprints remain NOT LINKED / not assessed; they are not silently
+upgraded from current row content. Other registered tables without an identity contract (for example
+`daily_reports`) can still have row existence and available scope assessed, but a present row's content remains
+NOT LINKED. For an unregistered table, even existence is not asserted.
 
-## Known unassessed direct-reference paths
+## Initial gaps and follow-up status
 
-These are explicit boundaries found during the inventory, not claims that their frozen calculations cannot be
-reproduced:
+The following gaps were found in the initial inventory; the first three are addressed by the current follow-up
+implementation. Their frozen calculations remain replayable from saved inputs, and source freshness still does not
+recalculate them:
 
-- `source_refs()` does not parse a directional plan's `inputs.tie_in.survey_revision_id`. `directional_plans` checks
-the pinned survey's well / wellbore, integrity, station hash and tie-in at save time, but the canonical freshness
-service does not compare a later survey revision against that saved plan.
-- Some calculation cases store root-level `survey_revision_id` fields (including M318 T&D sensitivity and M368
-survey-plan deviation). The current `survey_ref()` parser recognizes `survey_source` / `extra:survey`, not these root
-fields. M368 also stores `plan_revision_id`, which is not a freshness dependency parsed by this service. Their
-replay paths verify frozen snapshots; that is not a current-source comparison.
-- M314 DDR hydraulics cases link to `drilling_parameters`, and M317 cement reconciliation cases link to
-`cement_reports`. Those registered rows have no D87 content fingerprint contract. The link assessor can check
-available ownership and row existence, but a present row's value changes are NOT LINKED. M317's separate
-`architecture_revision_id` input is recognized by the architecture-reference parser.
+- Directional-plan `inputs.tie_in.survey_revision_id` is now parsed and compared against later relevant survey
+  revisions, including compatible wellbore scope and the tie-in station SHA.
+- Root-level `survey_revision_id` in M318 and M368 cases is now parsed (alongside the prior `survey_source` and
+  `extra:survey` forms). M368 `plan_revision_id` is now a separate source reference, pinned by plan key, revision
+  and result SHA where captured, and checked only against revisions of that same plan.
+- M314 `drilling_parameters` and M317 `cement_reports` now have D87 content-identity contracts for newly created
+  structured links. M314 additionally snapshots and checks all mud-report row IDs/fingerprints used to gather mud
+  weight. Existing links without a fingerprint and old M314 snapshots without mud-row identities remain NOT LINKED;
+  they are not retroactively pinned to the current row contents. M317's architecture revision remains separately
+  assessed.
 - MSE records a report ID as user-selected lineage context, but its saved numeric inputs are the manually entered,
-self-contained W13 snapshot, with no source-table fingerprint. That report ID is not treated as the origin of those
-five consumed values.
-- The eleven calculation-history adapters distinguish readability, comparability and reproducibility; those
-statuses alone do not establish source freshness. In particular, a stored numeric snapshot is not proof that a
-mutable DDR, catalog, or user-entered value is unchanged.
+  self-contained W13 snapshot. That report ID is not treated as the origin of those five consumed values, so this is
+  not a claim that the report itself supplies those fields.
+- Other direct or typed dependencies outside the recognized reference shapes remain unassessed. The eleven
+  calculation-history adapters distinguish readability, comparability and reproducibility; none is source freshness.
+  A frozen numeric snapshot alone does not prove that mutable DDR, catalog or user-entered values are unchanged.
 
 ## W14 meaning
 
@@ -88,20 +97,24 @@ rather than “every calculation reference is current.”
 
 ## Regression and acceptance evidence
 
-Synthetic regression coverage includes same-well survey / architecture revision changes and branches, missing
-revision IDs, current / changed / missing / replaced / foreign structured links, unsupported and unregistered
-source types, ownership checks for unsupported live rows, mixed CURRENT + NOT LINKED aggregation, W14 blocking a
-foreign source and warning on unassessed freshness, M130/M133 source changes and scope / link movement, and the
-Workspace's 2,000-entry cap and new lineage-state counts. The tests use synthetic database records; they are not
-real-field source acceptance.
+Synthetic regression coverage includes same-well survey / architecture / plan revision changes and branches,
+missing revision IDs, root-level M318/M368 references, directional-plan tie-in survey changes, current / changed /
+missing / replaced / foreign structured links, D87 fingerprints on mutable DDR sources, M314 mud-row addition and
+mutation, unsupported and unregistered source types, mixed CURRENT + NOT LINKED aggregation, W14 blocking a foreign
+source and warning on unassessed freshness, M130/M133 source changes and scope / link movement, and the Workspace's
+2,000-entry cap. The tests use synthetic database records; they are not real-field source acceptance.
 
-**Local verification (offscreen Qt test environment):** `test_source_freshness_p2`, `test_procedure_stale_p16`,
-`test_m130_bit_runs`, `test_m133_mud_engineering`, `test_m70_integrity`, `test_well_workspace_p2`,
-`test_m665_w14_program`, and `test_m672_w14_program_journey` ran with 148 passed, 14 warnings in 146.62 seconds.
-The warnings were Matplotlib/PyParsing deprecations; D74 also logged three retained `MainWindow` instances after GUI
-tests (diagnostic not suppressed). After the final message-text edit, the four ownership / aggregation / Workspace /
-W14 edge tests passed again. Targeted Ruff, the M700 registry check, and `git diff --check` passed. This was not an
-exact-SHA CI run.
+**Follow-up local verification (offscreen Qt test environment):** the focused source-freshness / M314 / M317 /
+M318 / M368 / D87 set passed **103 tests**; the broader 15-file regression set passed **269 tests** across
+`test_source_freshness_p2`, `test_procedure_stale_p16`, `test_well_workspace_p2`, `test_m130_bit_runs`,
+`test_m133_mud_engineering`, `test_m314_ddr_hydraulics_check`, `test_m317_cement_job_reconciliation`,
+`test_m318_td_friction_sensitivity`, `test_m368_survey_plan_deviation`, `test_m365_d87_identity`,
+`test_m70_integrity`, `test_m67_calculation_history`, `test_m70_verification_lineage`, `test_m665_w14_program`,
+and `test_m672_w14_program_journey`. The broader run emitted Matplotlib/PyParsing deprecations; D74 logged three
+retained `MainWindow` instances after GUI tests (diagnostic not suppressed). A separate M112/M75/M694 invocation
+passed **18 tests**. Ruff passed on the edited Python sources, and canonical M112/M75/M694 `--check` commands passed.
+These local runs use disposable no-op headless Qt system-library stubs; they are not native rendering or Windows
+desktop acceptance. Exact-SHA CI for the follow-up changes has not been verified.
 
 No confidential workbook was opened. No owner or real-field data was used. Local offscreen tests and static checks
 are software evidence only—not native Windows desktop acceptance, owner approval, release approval, or field

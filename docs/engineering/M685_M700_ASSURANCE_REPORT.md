@@ -230,12 +230,17 @@ Corrections to earlier missions found in M601–M700:
 ## M694 Method registry
 
 `tools/quality/method_registry_m700.py` regenerates `DRILLMASTER_METHOD_REGISTRY_M700.md` from
-`core/method_catalogue.py`, and `test_m694_method_registry.py` fails if the file drifts from the code. The registry
-holds 70 method entries (not the 58 capability domains):
+`core/method_catalogue.py`, and `test_m694_method_registry.py` fails if the file drifts from the code. The **70**
+method entries and status/label counts below are the historical M700-era snapshot recorded by this report; they are
+not the current live count. The current catalogue and generated registry contain **71 method entries**, after the
+P9 wellbore-stability method was added. The M700 capability catalogue's **58 domains** remain a separate count;
+domains, methods, and GUI product areas are different inventories.
 
-- status: IMPLEMENTED 63, NOT SUPPORTED 4, OWNER REVIEW REQUIRED 2, NOT IMPLEMENTED 1;
-- labels: SCREENING 28, WORKSHEET 7, PLANNING AID 3, TRAINING AID 3, REFERENCE-ONLY 1, none 28;
-- **all 70 are NOT APPROVED — OWNER REVIEW REQUIRED**.
+- M700-era snapshot status: IMPLEMENTED 63, NOT SUPPORTED 4, OWNER REVIEW REQUIRED 2, NOT IMPLEMENTED 1;
+- M700-era snapshot labels: SCREENING 28, WORKSHEET 7, PLANNING AID 3, TRAINING AID 3, REFERENCE-ONLY 1, none 28;
+- **all 70 in that historical snapshot were NOT APPROVED — OWNER REVIEW REQUIRED**. The current live registry has
+  71 unapproved methods (64 IMPLEMENTED; the other status counts remain 1 NOT IMPLEMENTED, 4 NOT SUPPORTED,
+  and 2 OWNER REVIEW REQUIRED).
 
 **Gaps the registry makes visible (OPEN, recorded rather than hidden):**
 

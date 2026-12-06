@@ -274,7 +274,8 @@ def build_snapshot(db, survey_id: int, plan_id: int, *, tolerance_m: Optional[fl
     return {
         "survey": {"id": survey["id"], "revision": survey["revision"], "stations_sha256": survey["stations_sha256"],
                    "stations": actual},
-        "plan": {"id": plan["id"], "name": plan["name"], "revision": plan["revision"], "result_sha256": recorded,
+        "plan": {"id": plan["id"], "plan_key": plan["plan_key"], "name": plan["name"],
+                 "revision": plan["revision"], "result_sha256": recorded,
                  "tie_in_survey_revision_id": pinned_id, "tie_in_md": tie_md, "stations": plan_stations,
                  "targets": list(inputs.get("targets") or [])},
         "references": {"azimuth_reference": refs["azimuth_reference"], "depth_datum": refs["depth_datum"]},
@@ -326,6 +327,9 @@ def case_payload(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, A
         "survey_stations_sha256": {"value": snap["survey"]["stations_sha256"], "unit": "",
                                    "label": "survey stations SHA-256"},
         "plan_revision_id": {"value": snap["plan"]["id"], "unit": "", "label": "plan revision record"},
+        "plan_key": {"value": snap["plan"]["plan_key"], "unit": "", "label": "directional plan identity"},
+        "plan_revision": {"value": snap["plan"]["revision"], "unit": "", "label": "directional plan revision"},
+        "plan_result_sha256": {"value": snap["plan"]["result_sha256"], "unit": "", "label": "plan results SHA-256"},
         "tolerance_m": {"value": snap["tolerance_m"], "unit": "m", "label": "declared deviation tolerance",
                         "source": "DECLARED" if snap["tolerance_m"] is not None else "NOT_DECLARED"},
     }

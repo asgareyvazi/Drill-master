@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """M694: the M700 method registry, generated from the live method catalogue (``core.method_catalogue``).
 
-One row per catalogue method (the 70 METHOD entries; NOT the capability domains of the catalogue document). The
-identity columns are copied from the code. The assurance columns are COMPUTED from the repository, never typed:
+One row per live catalogue method (the method count is read from the source; it is NOT the capability-domain count
+of the catalogue document). The identity columns are copied from the code. The assurance columns are COMPUTED from
+the repository, never typed:
 
 * ``tests``     - test files that import the method's module (import lines only);
 * ``mutation``  - mutation tools whose mutants target the module file;

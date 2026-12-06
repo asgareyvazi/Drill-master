@@ -5,7 +5,7 @@
 - Written against the M601–M700 code.
 - Supersedes `DRILLMASTER_ENGINEERING_ROADMAP_M600.md` for ordering. That file is kept unchanged as the M600 record.
 - Capability states (58 domains): `DRILLMASTER_COMPLETE_ENGINEERING_CAPABILITY_CATALOGUE_M700.md`.
-- Methods (70 entries): `DRILLMASTER_METHOD_REGISTRY_M700.md`.
+- Current methods: 71 live catalogue entries in `DRILLMASTER_METHOD_REGISTRY_M700.md`; M700-era delivery records describe the historical 70-entry snapshot.
 - Backlog: `M601_M700_CANONICAL_BACKLOG.md`. Assurance: `M685_M700_ASSURANCE_REPORT.md`.
 - Evidence: `docs/mission-reports/M601_M700_INTEGRATED_ENGINEERING_DELIVERY_REPORT.md`.
 - No item here approves an owner decision (P1–P19) or adopts external code or data.

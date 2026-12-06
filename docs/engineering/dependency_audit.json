@@ -995,7 +995,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 5,
+    "evidence_tests": 6,
     "licence": "own code (product licence)",
     "method_id": "m318.td_friction_sensitivity",
     "status": "IMPLEMENTED",
@@ -1004,7 +1004,8 @@
      "test_m323_m328_residuals_and_replay.py",
      "test_m349_benchmarks_d92.py",
      "test_m367_m369_m396_engineering.py",
-     "test_m375_main_window_journey.py"
+     "test_m375_main_window_journey.py",
+     "test_source_freshness_p2.py"
     ]
    },
    {
@@ -1929,7 +1930,7 @@
    "file": "core/procedure_program.py",
    "guarded": false,
    "lines": [
-    860
+    870
    ],
    "module": "PySide6"
   },
@@ -2468,7 +2469,7 @@
     16,
     17,
     18,
-    430
+    438
    ],
    "module": "PySide6"
   },
@@ -3470,6 +3471,14 @@
    "guarded": false,
    "lines": [
     148
+   ],
+   "module": "sqlalchemy"
+  },
+  {
+   "file": "core/ddr_hydraulics_check.py",
+   "guarded": false,
+   "lines": [
+    224
    ],
    "module": "sqlalchemy"
   },

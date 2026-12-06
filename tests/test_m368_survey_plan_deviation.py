@@ -19,6 +19,7 @@ import pytest
 
 from core import calculation_history as ch
 from core import directional_plans as dp
+from core import source_freshness as sf
 from core import survey_plan_deviation as spd
 from core import survey_revisions as sr
 from tests.test_m70_integrity import _open, _seed
@@ -158,6 +159,31 @@ def test_untied_plan_other_well_and_bad_tolerance_are_refused(env):
     for bad in (0, -1.0, float("nan")):
         assert "positive number" in spd.run(m, env["survey"]["id"], env["plan"]["id"], tolerance_m=bad)["reason"]
     assert "does not exist" in spd.run(m, 99999, env["plan"]["id"])["reason"]
+
+
+def test_m368_case_source_freshness_tracks_its_root_survey_and_plan_references(env):
+    m = env["manager"]
+    actual = _actual(env, ROWS[:3] + [{"md": 1300, "inc": 28, "azi": 95}])
+    result = spd.run(m, actual["id"], env["plan"]["id"], tolerance_m=5.0)
+    case = spd.save_case(m, result, well_id=env["well"])
+    entry = next(e for e in ch.load_history(m, sources=["Calculation case"]) if e.record_id == case["id"])
+    assert ch.survey_ref(entry.inputs) == actual["id"]
+    assert ch.plan_ref(entry.inputs) == env["plan"]["id"]
+    assert case["inputs"]["plan_key"]["value"] == env["plan"]["plan_key"]
+    links = ch.lineage(m, entry)
+    assert {item["key"] for item in links if item["direction"] == "uses"} >= {
+        f"survey_revisions:{actual['id']}", f"directional_plan_revisions:{env['plan']['id']}"}
+    current = sf.assess(m, entry)
+    assert current.state == sf.CURRENT
+    assert [source.kind for source in current.sources] == [sf.SURVEY, sf.DIRECTIONAL_PLAN]
+    revised = dp.revise_plan(m, env["plan"]["id"], env["plan"]["inputs"])
+    assert revised["revision"] == 2
+    stale = sf.assess(m, entry)
+    assert stale.state == sf.SOURCE_CHANGED
+    assert [source.state for source in stale.sources] == [sf.CURRENT, sf.SOURCE_CHANGED]
+    assert "newer revision(s) of that plan" in stale.text
+    assert sf.latest_revision_id(m, sf.DIRECTIONAL_PLAN, env["well"], plan_key=env["plan"]["plan_key"]) == \
+        revised["id"]
 
 
 def test_saved_case_replays_match_and_a_tampered_snapshot_is_unreadable(env):

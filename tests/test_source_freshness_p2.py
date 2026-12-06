@@ -14,6 +14,7 @@ from sqlalchemy import text
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from core import calculation_history as ch  # noqa: E402
+from core import directional_plans as dp  # noqa: E402
 from core import source_freshness as sf  # noqa: E402
 from core import survey_revisions as sr  # noqa: E402
 from core import well_architecture as wa  # noqa: E402
@@ -252,6 +253,49 @@ def test_lineage_without_supported_source_identity_is_honestly_not_linked(env):
     mixed_state = _freshness_for_case(manager, well, mixed)
     assert mixed_state.state == sf.NOT_LINKED
     assert {source.state for source in mixed_state.sources} == {sf.CURRENT, sf.NOT_LINKED}
+
+
+def test_m318_root_survey_revision_reference_is_assessed(env):
+    manager, ids = env
+    well = ids["A"][0]
+    first = _survey(manager, well)
+    case = save_case(manager, calculator="SYN M318", name="SYN root survey reference",
+                     inputs={"survey_revision_id": {"value": first["id"]},
+                             "survey_stations_sha256": {"value": first["stations_sha256"]}},
+                     results={"x": {"value": 1.0}}, method="m318.td_friction_sensitivity",
+                     method_version="SYN v1", well_id=well)
+    entry = _entry(manager, f"calculation_cases:{case['id']}", well)
+    assert ch.survey_ref(entry.inputs) == first["id"]
+    current = sf.assess(manager, entry)
+    assert current.state == sf.CURRENT and current.sources[0].kind == sf.SURVEY
+    _survey(manager, well, J2, mode="replace", parent_id=first["id"])
+    changed = sf.assess(manager, entry)
+    assert changed.state == sf.SOURCE_CHANGED and "newer revision(s) exist" in changed.text
+
+    foreign_survey = _survey(manager, ids["B"][0])
+    foreign_case = save_case(manager, calculator="SYN M318", name="SYN foreign root survey",
+                             inputs={"survey_revision_id": {"value": foreign_survey["id"]}},
+                             results={"x": {"value": 1.0}}, method="m318.td_friction_sensitivity",
+                             method_version="SYN v1", well_id=well)
+    foreign_entry = _entry(manager, f"calculation_cases:{foreign_case['id']}", well)
+    foreign = sf.assess(manager, foreign_entry)
+    assert foreign.state == sf.SOURCE_FOREIGN and "belongs to well" in foreign.text
+
+
+def test_directional_plan_tie_in_survey_is_checked_after_plan_save(env):
+    manager, ids = env
+    well, bore = ids["A"]
+    survey = _survey(manager, well)
+    tie = sr.tie_in_from_revision(survey, md=300.0)
+    plan = dp.save_plan(manager, well_id=well, wellbore_id=bore, name="SYN tied plan",
+                        inputs=dp.plan_inputs([{"type": "hold", "length": 100.0}], tie_in=tie,
+                                              azimuth_reference="true", depth_datum="RKB"))
+    entry = _entry(manager, f"directional_plan_revisions:{plan['id']}", well)
+    assert sf.source_refs(entry) == [(sf.SURVEY, survey["id"])]
+    assert sf.assess(manager, entry).state == sf.CURRENT
+    _survey(manager, well, J2, mode="replace", parent_id=survey["id"])
+    stale = sf.assess(manager, entry)
+    assert stale.state == sf.SOURCE_CHANGED and "survey revision 1" in stale.text
 
 
 def test_latest_revision_id_per_well(env):

@@ -88,7 +88,10 @@ def gather(db, report_id: int) -> Dict[str, Any]:
         well_id = report.well_id
         dp_rows = [{c: getattr(r, c) for c in ("id", "bit_no", "bit_size", "tfa", "nozzles_json", "pump_output_min",
                                                 "pump_output_max", "hsi", "pump_pressure_max")} for r in dp]
-        mud_rows = [{"id": m.id, "mw": m.mw, "sample_time": m.sample_time} for m in muds]
+        from core import record_identity
+
+        mud_rows = [{"id": m.id, "mw": m.mw, "sample_time": m.sample_time,
+                     "fingerprint": record_identity.fingerprint("mud_reports", m)} for m in muds]
     inputs: Dict[str, Dict[str, Any]] = {}
     problems: List[str] = []
     if len(dp_rows) > 1:
@@ -116,7 +119,8 @@ def gather(db, report_id: int) -> Dict[str, Any]:
         if entry["value"] is None and entry["status"] == "RECORDED":
             entry["status"] = "MISSING"
     return {"report_id": report_id, "well_id": well_id, "inputs": inputs, "problems": problems,
-            "drilling_parameters_id": row.get("id")}
+            "drilling_parameters_id": row.get("id"),
+            "mud_report_rows": [{"id": item["id"], "fingerprint": item["fingerprint"]} for item in mud_rows]}
 
 
 def check(db, report_id: int) -> Dict[str, Any]:
@@ -165,7 +169,9 @@ def evaluate(data: Dict[str, Any]) -> Dict[str, Any]:
                                 + (f"–{high:g}" if high != low else "") + f" hp/in² (±{HSI_TOLERANCE:.0%})")}
     return {"contract": CONTRACT, "method": METHOD_ID, "method_version": METHOD_VERSION, "scope": SCOPE,
             "report_id": report_id, "well_id": data["well_id"],
-            "drilling_parameters_id": data["drilling_parameters_id"], "inputs": inputs, "problems": data["problems"],
+            "drilling_parameters_id": data["drilling_parameters_id"],
+            "mud_report_rows": list(data.get("mud_report_rows") or []),
+            "inputs": inputs, "problems": data["problems"],
             "missing": missing, "tfa_used": tfa, "tfa_basis": tfa_basis, "tfa_check": tfa_check,
             "computed": computed, "hsi_check": hsi_check, "status": "COMPUTED" if computed else "NOT_COMPUTED"}
 
@@ -183,7 +189,8 @@ def save_check(db, result: Dict[str, Any], *, user_id: Optional[int] = None) -> 
     inputs["snapshot"] = {"value": {"inputs": result["inputs"], "problems": list(result["problems"]),
                                     "report_id": result["report_id"],
                                     "well_id": result["well_id"],
-                                    "drilling_parameters_id": result["drilling_parameters_id"]},
+                                    "drilling_parameters_id": result["drilling_parameters_id"],
+                                    "mud_report_rows": list(result.get("mud_report_rows") or [])},
                           "unit": "", "label": "frozen gathered inputs (M328 replay)", "source": "SNAPSHOT"}
     results = case_results(result)
     return cc.save_case(db, calculator="DDR hydraulics check", name=f"Hydraulics check report #{result['report_id']}",
@@ -205,6 +212,137 @@ def case_results(result: Dict[str, Any]) -> Dict[str, Any]:
     results["hsi_check"] = {"value": result["hsi_check"]["status"], "label": result["hsi_check"]["reason"]}
     results["tfa_check"] = {"value": result["tfa_check"]["status"], "label": result["tfa_check"]["reason"]}
     return results
+
+
+def source_assessments(db, entries) -> Dict[str, Dict[str, Any]]:
+    """Compare saved M314 mud-report identities with current rows, without recalculating the check.
+
+    The calculation-source link pins the drilling-parameter row. This companion snapshot records every mud-report
+    row on the report because M314 derives mud weight from that set (including duplicate, missing, or conflicting
+    rows). Legacy snapshots without those row identities remain NOT LINKED.
+    """
+    from sqlalchemy import or_
+
+    from core import record_identity
+    from core.database import DailyReport, MudReport
+
+    entries = list(entries)
+    out: Dict[str, Dict[str, Any]] = {}
+    requests = {}
+    report_ids, mud_ids = set(), set()
+    for entry in entries:
+        inputs = entry.inputs if isinstance(entry.inputs, dict) else {}
+        raw_snapshot = inputs.get("snapshot")
+        snapshot = raw_snapshot.get("value") if isinstance(raw_snapshot, dict) else None
+        rows = snapshot.get("mud_report_rows") if isinstance(snapshot, dict) else None
+        report_id = snapshot.get("report_id") if isinstance(snapshot, dict) else None
+        if (not isinstance(report_id, int) or isinstance(report_id, bool) or not isinstance(rows, list) or
+                not isinstance(snapshot.get("well_id"), int) or isinstance(snapshot.get("well_id"), bool)):
+            out[entry.key] = {"state": "NOT LINKED", "source_id": report_id,
+                              "text": "The saved M314 case lacks a complete report scope or mud-row identity "
+                                      "snapshot; DDR mud-source freshness not assessed."}
+            continue
+        normalized = []
+        valid = True
+        for item in rows:
+            if (not isinstance(item, dict) or not isinstance(item.get("id"), int) or
+                    isinstance(item.get("id"), bool) or not isinstance(item.get("fingerprint"), str) or
+                    not item["fingerprint"].startswith(f"{record_identity.FINGERPRINT_VERSION}:")):
+                valid = False
+                break
+            normalized.append({"id": item["id"], "fingerprint": item["fingerprint"]})
+        if not valid or len({item["id"] for item in normalized}) != len(normalized):
+            out[entry.key] = {"state": "NOT LINKED", "source_id": report_id,
+                              "text": "The saved M314 case has an incomplete or unsupported mud-row identity "
+                                      "snapshot; DDR mud-source freshness not assessed."}
+            continue
+        requests[entry.key] = {"report_id": report_id, "well_id": snapshot["well_id"], "rows": normalized,
+                               "entry_well_id": entry.well_id}
+        report_ids.add(report_id)
+        mud_ids.update(item["id"] for item in normalized)
+
+    if not requests:
+        return out
+    if db is None:
+        return {**out, **{key: {"state": "NOT LINKED", "source_id": request["report_id"],
+                                "text": "DDR report and mud rows were not re-read because no database is available; "
+                                        "freshness not assessed."}
+                           for key, request in requests.items()}}
+
+    with db.session_scope() as session:
+        reports = {row.id: row.well_id for row in session.query(DailyReport).filter(
+            DailyReport.id.in_(sorted(report_ids))).all()}
+        clauses = []
+        if report_ids:
+            clauses.append(MudReport.report_id.in_(sorted(report_ids)))
+        if mud_ids:
+            clauses.append(MudReport.id.in_(sorted(mud_ids)))
+        mud_rows = session.query(MudReport).filter(or_(*clauses)).all() if clauses else []
+        current = {row.id: {"report_id": row.report_id, "well_id": row.well_id,
+                            "fingerprint": record_identity.fingerprint("mud_reports", row)} for row in mud_rows}
+        by_report: Dict[int, set] = {}
+        for row in mud_rows:
+            if row.report_id in report_ids:
+                by_report.setdefault(row.report_id, set()).add(row.id)
+
+    for key, request in requests.items():
+        report_id = request["report_id"]
+        report_well = reports.get(report_id)
+        if report_id not in reports:
+            out[key] = {"state": "SOURCE MISSING", "source_id": report_id,
+                        "text": f"Daily report #{report_id} used by M314 no longer exists; the stored result was "
+                                "not changed."}
+            continue
+        target_well, saved_well = request["entry_well_id"], request["well_id"]
+        if target_well is not None and report_well != target_well:
+            out[key] = {"state": "SOURCE FOREIGN", "source_id": report_id,
+                        "text": f"Daily report #{report_id} now belongs to well {report_well}; the M314 case is "
+                                f"scoped to well {target_well}. Foreign-well sources are not treated as current."}
+            continue
+        if report_well != saved_well:
+            out[key] = {"state": "SOURCE CHANGED", "source_id": report_id,
+                        "text": f"Daily report #{report_id} no longer has the well identity captured with the "
+                                "M314 snapshot; the stored result was not recalculated."}
+            continue
+        stored = {item["id"]: item["fingerprint"] for item in request["rows"]}
+        live_ids = by_report.get(report_id, set())
+        missing = sorted(source_id for source_id in stored if source_id not in current)
+        if missing:
+            out[key] = {"state": "SOURCE MISSING", "source_id": report_id,
+                        "text": f"M314 mud-report row(s) {', '.join(map(str, missing))} no longer exist; the stored "
+                                "result was not changed."}
+            continue
+        moved = sorted(source_id for source_id in stored if current[source_id]["report_id"] != report_id)
+        if moved:
+            out[key] = {"state": "SOURCE CHANGED", "source_id": report_id,
+                        "text": f"M314 mud-report row(s) {', '.join(map(str, moved))} no longer belong to daily "
+                                f"report #{report_id}; the stored result was not recalculated."}
+            continue
+        foreign = sorted(source_id for source_id in stored if target_well is not None and
+                         current[source_id]["well_id"] != target_well)
+        if foreign:
+            out[key] = {"state": "SOURCE FOREIGN", "source_id": report_id,
+                        "text": f"M314 mud-report row(s) {', '.join(map(str, foreign))} now belong to another well; "
+                                "foreign sources are not treated as current."}
+            continue
+        if live_ids != set(stored):
+            added = sorted(live_ids - set(stored))
+            out[key] = {"state": "SOURCE CHANGED", "source_id": report_id,
+                        "text": f"The mud-report row set on daily report #{report_id} changed"
+                                + (f" (new row(s) {', '.join(map(str, added))})" if added else "")
+                                + "; the stored result was not recalculated."}
+            continue
+        changed = sorted(source_id for source_id, fingerprint in stored.items()
+                         if current[source_id]["fingerprint"] != fingerprint)
+        if changed:
+            out[key] = {"state": "SOURCE CHANGED", "source_id": report_id,
+                        "text": f"M314 mud-report row(s) {', '.join(map(str, changed))} no longer match the "
+                                "content fingerprints captured with the case; the stored result was not recalculated."}
+            continue
+        out[key] = {"state": "CURRENT", "source_id": report_id,
+                    "text": f"The mud-report rows on daily report #{report_id} match the M314 case's immutable "
+                            "content fingerprints."}
+    return out
 
 
 def summary_lines(result: Dict[str, Any]) -> List[str]:

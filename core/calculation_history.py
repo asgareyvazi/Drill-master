@@ -658,11 +658,27 @@ def architecture_ref(inputs: Dict[str, Any]) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def survey_ref(inputs: Dict[str, Any]) -> Optional[int]:
-    """M127: the survey revision a T&D run (snapshot ``survey_source``) or a Weight case (``extra:survey``) used."""
-    source = inputs.get("survey_source") if isinstance(inputs.get("survey_source"), dict) else {}
-    value = (source or _case_extra(inputs, "survey")).get("revision_id")
+def _reference_id(value) -> Optional[int]:
+    """An integer record id, including the ``{label, value}`` fields used by calculation cases."""
+    if isinstance(value, dict):
+        value = value.get("value")
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def survey_ref(inputs: Dict[str, Any]) -> Optional[int]:
+    """The pinned survey revision in supported T&D, W13, M318 and M368 input shapes."""
+    source = inputs.get("survey_source") if isinstance(inputs.get("survey_source"), dict) else {}
+    extra = _case_extra(inputs, "survey")
+    for candidate in (source.get("revision_id"), extra.get("revision_id"), inputs.get("survey_revision_id")):
+        revision_id = _reference_id(candidate)
+        if revision_id is not None:
+            return revision_id
+    return None
+
+
+def plan_ref(inputs: Dict[str, Any]) -> Optional[int]:
+    """M368: the directly referenced directional-plan revision, if the case carries one."""
+    return _reference_id(inputs.get("plan_revision_id"))
 
 
 def _survey_users(session, d, revision_id: int, well_id: Optional[int]) -> List[str]:
@@ -694,9 +710,20 @@ def _revision_links(db, entry: HistoryEntry) -> List[Dict[str, Any]]:
         items.append({"direction": "uses", "key": f"well_architecture_revisions:{used}",
                       "label": f"Uses: architecture revision id {used}"})
     surveyed = survey_ref(entry.inputs) if entry.table in ("torque_drag_calculations", "calculation_cases") else None
-    if surveyed is not None:                                   # M127
+    if surveyed is not None:                                   # M127 / M318 / M368
         items.append({"direction": "uses", "key": f"survey_revisions:{surveyed}",
                       "label": f"Uses: survey revision id {surveyed}"})
+    planned = plan_ref(entry.inputs) if entry.table == "calculation_cases" else None
+    if planned is not None:                                    # M368
+        items.append({"direction": "uses", "key": f"directional_plan_revisions:{planned}",
+                      "label": f"Uses: directional plan revision id {planned}"})
+    if entry.table == "directional_plan_revisions":
+        tie_in = entry.inputs.get("tie_in") if isinstance(entry.inputs, dict) else None
+        tie_in = tie_in if isinstance(tie_in, dict) else {}
+        surveyed = _reference_id(tie_in.get("survey_revision_id"))
+        if surveyed is not None:
+            items.append({"direction": "uses", "key": f"survey_revisions:{surveyed}",
+                          "label": f"Uses: tie-in survey revision id {surveyed}"})
     models = {"survey_revisions": d.SurveyRevision, "well_architecture_revisions": d.WellArchitectureRevision,
               "directional_plan_revisions": d.DirectionalPlanRevision, "calculation_cases": d.CalculationCase}
     model = models.get(entry.table)

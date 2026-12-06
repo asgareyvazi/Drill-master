@@ -1,4 +1,8 @@
-"""M365 (D87): content fingerprints that pin an archive mark or a lineage link to one exact source record.
+"""M365 (D87): content fingerprints that pin archive marks and lineage links to exact source records.
+
+The eleven calculation-history tables have identity contracts for archive and clone workflows. A small set of
+mutable DDR source tables also has contracts so new structured calculation links can detect changed source content;
+those additional contracts do not make the rows calculation-history entries.
 
 Background. Archive marks (``calculation_archive_marks``) and lineage links (``calculation_source_links``) address
 their source by table name and integer id. SQLite without AUTOINCREMENT reuses the highest deleted id, so a later
@@ -35,7 +39,7 @@ from typing import Any, Dict, Optional, Tuple
 FINGERPRINT_VERSION = "D87fp1"
 
 _ENGINE_SNAPSHOT = ("well_id", "method", "snapshot_schema_version", "input_snapshot_json", "result_json")
-IDENTITY_COLUMNS: Dict[str, Tuple[str, ...]] = {
+HISTORY_IDENTITY_COLUMNS: Dict[str, Tuple[str, ...]] = {
     "torque_drag_calculations": _ENGINE_SNAPSHOT,
     "casing_calculations": _ENGINE_SNAPSHOT,
     "cement_calculations": _ENGINE_SNAPSHOT,
@@ -50,6 +54,31 @@ IDENTITY_COLUMNS: Dict[str, Tuple[str, ...]] = {
     "survey_revisions": ("well_id", "revision", "stations_sha256", "results_sha256", "method", "method_version"),
     "well_architecture_revisions": ("well_id", "revision", "components_sha256", "schema_version"),
 }
+
+# M314/M317/M318 source rows are mutable operational records, not calculation-history adapters. Their fingerprints
+# include ownership and the full recorded engineering payload, excluding lifecycle/audit metadata and display text.
+_SOURCE_IDENTITY_COLUMNS: Dict[str, Tuple[str, ...]] = {
+    "drilling_parameters": (
+        "well_id", "report_id", "report_date", "bit_no", "bit_rerun", "bit_size", "bit_type", "manufacturer",
+        "iadc_code", "nozzles_json", "tfa", "depth_in", "depth_out", "bit_drilled", "cum_drilled",
+        "hours_on_bottom", "cum_hours", "wob_min", "wob_max", "rpm_min", "rpm_max", "torque_min", "torque_max",
+        "pump_pressure_min", "pump_pressure_max", "pump_output_min", "pump_output_max", "pump1_spm", "pump1_spp",
+        "pump2_spm", "pump2_spp", "pump3_spm", "pump3_spp", "pump_liner_size", "avg_rop", "hsi",
+        "annular_velocity", "bit_revolution",
+    ),
+    "cement_reports": (
+        "well_id", "section_id", "report_id", "report_date", "cement_type", "job_type", "materials_json",
+        "slurry_density", "slurry_yield", "mix_water", "thickening_time", "compressive_strength", "fluid_loss",
+        "cement_volume", "displacement_volume", "top_of_cement", "bottom_of_cement",
+    ),
+    "mud_reports": (
+        "well_id", "report_id", "report_date", "mud_type", "sample_time", "mw", "pv", "yp", "funnel_vis",
+        "gel_10s", "gel_10m", "fl", "cake_thickness", "ph", "temperature", "solid_percent", "oil_percent",
+        "water_percent", "chloride", "calcium", "kcl", "mbt", "pf_mf", "total_hardness", "flowline_temp",
+        "pit_volumes_json", "volume_hole", "total_circulated", "loss_downhole", "loss_surface", "chemicals_json",
+    ),
+}
+IDENTITY_COLUMNS: Dict[str, Tuple[str, ...]] = {**HISTORY_IDENTITY_COLUMNS, **_SOURCE_IDENTITY_COLUMNS}
 
 # identity outcomes
 MATCH, DIFFERENT, NOT_PINNED, NOT_SUPPORTED = "MATCH", "DIFFERENT", "NOT_PINNED", "NOT_SUPPORTED"

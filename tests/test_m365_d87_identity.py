@@ -71,7 +71,8 @@ def test_fingerprint_covers_engineering_content_not_labels(world):  # noqa: F811
         session.rollback()
     assert first.startswith("D87fp1:") and len(first) == len("D87fp1:") + 64
     assert ri.fingerprint("no_such_table", object()) is None
-    assert set(ri.IDENTITY_COLUMNS) == set(ccc.ADAPTER_MATRIX)                     # every history table covered
+    assert set(ri.HISTORY_IDENTITY_COLUMNS) == set(ccc.ADAPTER_MATRIX)            # every history adapter covered
+    assert {"drilling_parameters", "cement_reports", "mud_reports"} <= set(ri.IDENTITY_COLUMNS)
 
 
 def test_json_text_and_native_json_fingerprint_identically():

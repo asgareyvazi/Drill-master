@@ -125,9 +125,8 @@ def test_catalogue_evidence_is_counted_per_method(audit):
 
     rows = audit["catalogue"]["rows"]
     assert [r["method_id"] for r in rows] == [e.method_id for e in mc.catalogue()]
-    # 62 at M400 + 4 M401-M460 services (m416 HB slot, m420 surge/swab, m423 fitted drill-off, m427 dull grade)
-    # + m475 robust drill-off (M475) = 67; + m538 exact laminar HB concentric annulus (M538) = 68
-    # + m617 open-ended steady laminar surge/swab (M617) = 69; + m627 HB eccentric annulus (M627) = 70
+    # The older M700 assurance snapshot said 70; the live catalogue now has 71 after the P9 wellbore-stability
+    # method was added. The M700 capability catalogue's 58 domains are a separate inventory, not method entries.
     assert audit["catalogue"]["entries"] == len(rows) == 71 and audit["catalogue"]["approved"] == 0
     assert all(r["approval"] == "NOT APPROVED — OWNER REVIEW REQUIRED" for r in rows)
     missing = audit["catalogue"]["without_test_evidence"]

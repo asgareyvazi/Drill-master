@@ -9,15 +9,21 @@
 This is the present-tense, whole-product summary for the active working branch, not a reproduction of the earlier Product-First delivery report.
 
 - **Branch:** `arena/72010272-drill-master` (active)
-- **Committed baseline reviewed:** `e2e1ee496d6e507226604598721d6794286466d7`
-- **Working-tree boundary:** the review also includes uncommitted M130/M133 DDR-source freshness and scope checks, their tests, and related documentation. Local results below apply to that working tree. The CI evidence refers to the committed baseline only; no CI run for these uncommitted changes is claimed. A document cannot name the commit that eventually contains itself.
-- **Detail sources:** the M700 engineering catalogue describes 58 capability domains; the method registry lists 71 method entries; the PF product catalogue groups the GUI into 30 product areas. These are different inventories. The PF roadmap records outstanding outcomes. The PF delivery report is historical and does not override this status.
+- **Reviewed starting SHA:** `274672d504072027c6eb84140657c0ea760b8fa4`, the verified remote tip before this repair. The checkout was advanced to it with a forward-only ref update; the worktree then matched the remote tree.
+- **Status scope:** this update includes canonical M112/M75 regeneration, current method-count corrections, survey/plan reference parsing, M314/M317 mutable-source identity, and M314 mud-row freshness. The exact-SHA CI status below applies only to the baseline; the follow-up commit's CI is not yet verified.
+- **Inventory counts:** the M700 engineering catalogue describes 58 capability domains; the current live method registry has 71 method entries; the PF product catalogue groups the GUI into 30 product areas. The M685–M700 assurance report's 70-method figure is an older historical snapshot, superseded after the P9 wellbore-stability entry was added. These are different inventories. The PF roadmap records outstanding outcomes. The PF delivery report is historical and does not override this status.
 
 ## Executive determination
 
 DrillMaster is a broad desktop application for well data, drilling operations, engineering calculations, planning, analysis, and reporting. Many capabilities are integrated from the GUI through a canonical service or engine to persistence, provenance, and review workflows. The current codebase and test suite demonstrate substantial implementation, but **they do not demonstrate release approval, owner approval, Windows-desktop acceptance, real-data acceptance, or field qualification**.
 
 The method registry currently records **64 IMPLEMENTED, 1 NOT IMPLEMENTED, 4 NOT SUPPORTED, and 2 OWNER REVIEW REQUIRED** entries. **None of the 71 method entries is owner-approved** (`OWNER_APPROVALS` is empty), and none is validated against field data. “Implemented” is an implementation inventory state—not proof of a complete design method, standards compliance, or suitability for operational decisions. Screening, worksheet, planning-aid, and training-aid limits remain controlling. There is no general COMPLETE or FIELD-ACCEPTED state.
+
+## Phase Zero repair and exact-SHA evidence
+
+At the reviewed baseline `274672d504072027c6eb84140657c0ea760b8fa4`, Source release gate run [`47634499538`](https://github.com/asgareyvazi/Drill-master/actions/runs/47634499538) failed: GitHub run metadata shows the Python 3.12 leg failed and the 3.11/3.13 legs were cancelled. The failed-step log could not be retrieved in this session (GitHub returned EOF), so no exact traceback or test totals are asserted. The Windows Release Validation run [`47634499534`](https://github.com/asgareyvazi/Drill-master/actions/runs/47634499534) succeeded at the same SHA through automated checks; this is not human desktop acceptance or proof of a signed release.
+
+The repair uses the canonical generators, not hand-edited output: `dependency_audit.py --write/--check` now reports 26 lock entries, 199 imports, 71 method entries and zero findings; `engine_inventory.py --write/--check` refreshes the generated test-file references. The live M700 registry generator/check also produces 71 methods. Focused local M112/M75/M694 verification passed **18 tests**. New exact-SHA CI for the follow-up commit is required before calling the Source gate green; no such result is claimed here.
 
 ## Product capability map
 
@@ -52,35 +58,34 @@ These are bounded summaries, not substitutes for the method registry, source not
 
 ## Source freshness, history, and program references
 
-`core/source_freshness.py` is a read-only assessment service used by Calculation History, the Well Workspace, and W14 reference evaluation. It checks supported survey/architecture revision links and the method-specific frozen sources for M130 bit-run cost cases and M133 mud evaluations.
+`core/source_freshness.py` is a read-only assessment service used by Calculation History, the Well Workspace, and W14 reference evaluation. It checks supported survey/architecture revisions, directional-plan tie-in and M368 plan references, and method-specific frozen DDR sources for M130, M133 and M314.
 
-- M130 checks the saved well/wellbore scope, run identity, DDR row fingerprint and identities, report links, bit size, footage, and hours.
-- M133 checks the saved well scope and the mud-report values plus report, wellbore, and source identity. If a source has moved across scope, its values are not disclosed as though they still belonged to the calculation.
+- Survey pins include supported `survey_source` / W13 references, root `survey_revision_id` in M318/M368 cases, and `tie_in.survey_revision_id` in directional plans. M368's `plan_revision_id` is assessed within its `plan_key`; newer revisions of another plan do not stale the case.
+- M130 checks saved well/wellbore scope, run identity, DDR row fingerprints and identities, report links, bit size, footage and hours. M133 checks saved well scope and mud-report values plus report/wellbore/source identity.
+- New M314 cases pin their `drilling_parameters` source row with a D87 content fingerprint and store fingerprints for all `mud_reports` rows used to gather mud weight. New M317 cases pin the mutable `cement_reports` source row and separately assess the architecture revision. Older links without fingerprints and older M314 snapshots without mud-row identities remain `NOT LINKED`; they are not upgraded using current values.
 - A source change is reported; it does not silently re-run the engineering method, retarget the stored calculation, or rewrite history. Recalculation remains an explicit action producing a new linked record.
 - W14 consumes the same assessment through `procedure_program.evaluate_reference`; a supported source change makes a referenced case stale and blocks readiness until reviewed. Replacement is explicit and saved as a new program revision.
-- This is **not** universal DDR lineage coverage. Other DDR-derived methods need their own verifiable immutable source snapshots. Typed or incomplete inputs remain `NOT LINKED` / not assessed. A status of `NOT LINKED` must not be interpreted as `CURRENT`.
+- This is **not** universal DDR lineage coverage. Other DDR-derived methods and typed/incomplete inputs remain `NOT LINKED` / not assessed unless they have a verifiable source identity. `NOT LINKED` must not be interpreted as `CURRENT`.
 
-The focused regression test also verifies that a changed M133 source makes a W14 program `ATTENTION`, appears as stale in readiness, and blocks submission without changing the stored case.
+The regression set verifies M314/M317 source changes, M368 survey/plan revisions and W14 stale-reference behavior without changing the stored case.
 
 ## Acceptance and release evidence
 
 | Gate | Current evidence | Determination |
 |---|---|---|
 | Automated implementation tests | Synthetic databases and Linux offscreen Qt tests exist across the product. The current working-tree runs are listed below. | Useful regression evidence; not field or desktop acceptance. |
-| Exact-commit Source CI | Run `47500601216` was cancelled/incomplete at the Python 3.12 60-minute limit; Python 3.11 and 3.13 passed, while the 3.12 outcome is unknown. | Not a fully green matrix. |
-| Exact-commit Windows CI | Run `47500601127` succeeded with an unsigned result (`tests=1894/1898`, lifecycle `PASS`, signing `UNSIGNED`). | CI success only; not a human Windows-desktop acceptance. |
+| Exact-commit Source CI | Baseline `274672d`: run [`47634499538`](https://github.com/asgareyvazi/Drill-master/actions/runs/47634499538) failed in the Python 3.12 leg; the 3.11/3.13 legs were cancelled. The failed-step log was unavailable, so the exact failure trace is not asserted. The follow-up commit's exact-SHA matrix is pending. | Not green until a new exact-SHA run succeeds on every matrix leg. |
+| Exact-commit Windows CI | Baseline `274672d`: run [`47634499534`](https://github.com/asgareyvazi/Drill-master/actions/runs/47634499534) succeeded through automated Windows validation. | CI success only; not human Windows-desktop acceptance, signing approval, or field acceptance. |
 | Supported Windows desktop acceptance (P17) | No human acceptance evidence recorded. | **PENDING.** |
 | Real DDR acceptance | Confidential `08-DDR` files were not opened or used for acceptance. | **NOT RUN.** |
 | Field qualification / operator approval | No field qualification or method-owner approvals recorded. | **NOT ACCEPTED.** |
 | Signed release | Release remains unsigned and not release-approved. | **NOT APPROVED.** |
 
-### Working-tree verification performed for this status
+### Local verification evidence
 
-- Source freshness / M130 / M133 / Workspace / W14 regression set: **66 passed** across `test_m130_bit_runs.py`, `test_m133_mud_engineering.py`, `test_source_freshness_p2.py`, `test_well_workspace_p2.py`, and `test_procedure_stale_p16.py`.
-- Additional targeted groups passed: **34** NPT/package/report tests, **42** W14/cross-module workflow tests, and **271** knowledge/citation tests. These are separate invocations, not an aggregate or full-suite count; the W14 group overlaps the primary regression set.
-- Ruff on the changed Python files and `git diff --check`: **passed**.
-- The 66-test offscreen run emitted 14 matplotlib/Pyparsing deprecation warnings and a D74 diagnostic reporting two retained `MainWindow` instances. This lifecycle observation remains subject to the pinned PySide6 6.8.1.1 policy.
-- These local checks used Python 3.11 and the sandbox's headless Qt stubs. They do not establish native Windows GUI acceptance. The complete repository test suite was **not** run against this uncommitted working tree.
+- M112/M75/M694: **18 passed**; canonical dependency-audit, engine-inventory and method-registry generator checks pass. The current generator reports 26 lock entries, 199 imports, 71 methods and zero findings.
+- Source-freshness / M130–M133 / M314 / M317 / M318 / M368 / D87 / History / Workspace / W14 regression: **269 passed** across the 15 targeted test files listed in the [Phase Zero audit](../audits/2026-10-13_PHASE_ZERO_SOURCE_LINEAGE_AUDIT.md). The offscreen run emitted Matplotlib/PyParsing deprecations, and D74 logged three retained `MainWindow` instances after GUI tests; these diagnostics were not suppressed.
+- Phase Zero test groups ran with Python 3.11.2, pinned PySide6/shiboken6 6.8.1.1 and disposable no-op headless Qt system-library stubs because this sandbox lacks GL/EGL/D-Bus/xkbcommon system libraries. This is synthetic/offscreen evidence, not native rendering or Windows desktop acceptance. The full local repository suite has not been run on the follow-up tree.
 
 ## Open gates and priorities
 

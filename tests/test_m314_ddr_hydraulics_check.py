@@ -11,7 +11,9 @@ import math
 import pytest
 
 from core import calculation_cases as cc
+from core import calculation_history as ch
 from core import ddr_hydraulics_check as hc
+from core import source_freshness as sf
 from core.database import DrillingParameters, MudReport
 from synthetic_operations import build_synthetic_operations, make_file_database
 
@@ -153,6 +155,51 @@ def test_save_stores_an_immutable_case_with_lineage_to_the_source_row(world):
     status = ch.entry_status(entry)
     assert status["reproducible"] == "REPRODUCIBLE", status       # M328: frozen-snapshot replay adapter
     assert ch.recalculate_entry(entry, db)["status"] == "MATCH"
+
+
+def test_source_freshness_pins_the_drilling_parameter_and_all_mud_rows(world):
+    db, ids = world
+    report_id = _record(db, ids)
+    case = hc.save_check(db, hc.check(db, report_id))
+    entry = next(e for e in ch.load_history(db, sources=["Calculation case"]) if e.record_id == case["id"])
+    links = cc.source_links(db, case["id"])
+    assert len(links) == 1 and links[0]["source_table"] == "drilling_parameters"
+    assert links[0]["source_fingerprint"].startswith("D87fp1:")
+    initial = sf.assess(db, entry)
+    assert initial.state == sf.CURRENT
+    assert {source.kind for source in initial.sources} == {sf.CALCULATION_LINK, sf.DDR_HYDRAULICS}
+    snapshot = entry.inputs["snapshot"]["value"]
+    assert len(snapshot["mud_report_rows"]) == 1
+    assert snapshot["mud_report_rows"][0]["fingerprint"].startswith("D87fp1:")
+
+    with db.session_scope() as session:
+        row = session.query(DrillingParameters).filter_by(report_id=report_id).one()
+        row.hsi += 1.0
+    changed_dp = sf.assess(db, entry)
+    link_state = next(source for source in changed_dp.sources if source.kind == sf.CALCULATION_LINK)
+    assert changed_dp.state == sf.SOURCE_CHANGED and link_state.state == sf.SOURCE_CHANGED
+    assert "content fingerprint" in link_state.text
+
+    with db.session_scope() as session:
+        row = session.query(MudReport).filter_by(report_id=report_id).one()
+        row.mw = 80.0
+    changed = sf.assess(db, entry)
+    mud_state = next(source for source in changed.sources if source.kind == sf.DDR_HYDRAULICS)
+    assert changed.state == sf.SOURCE_CHANGED and mud_state.state == sf.SOURCE_CHANGED
+    assert "no longer match" in mud_state.text and "not recalculated" in mud_state.text
+
+
+def test_added_mud_row_changes_m314_source_set(world):
+    db, ids = world
+    report_id = _record(db, ids)
+    case = hc.save_check(db, hc.check(db, report_id))
+    entry = next(e for e in ch.load_history(db, sources=["Calculation case"]) if e.record_id == case["id"])
+    with db.session_scope() as session:
+        daily = session.query(MudReport).filter_by(report_id=report_id).one()
+        session.add(MudReport(well_id=daily.well_id, report_id=report_id, report_date=daily.report_date, mw=MW_PCF))
+    changed = sf.assess(db, entry)
+    mud_state = next(source for source in changed.sources if source.kind == sf.DDR_HYDRAULICS)
+    assert changed.state == sf.SOURCE_CHANGED and "row set" in mud_state.text and "new row" in mud_state.text
 
 
 def test_summary_lines_name_scope_and_status(world):
