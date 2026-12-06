@@ -1,15 +1,14 @@
-"""Phase 2: source freshness of stored results — is the source revision a result used still the newest one?
+"""Read-only source freshness for stored results — no silent recalculation or history rewrite.
 
-A stored calculation (casing run, torque & drag run, calculation case, well architecture revision) may name the
-source revision it was computed from: a survey revision (``calculation_history.survey_ref`` / the architecture
-revision's ``survey_revision_id``) or a well architecture revision (``calculation_history.architecture_ref``).
-This module compares that revision with the revisions of the same kind that exist NOW for the same well:
+Revision-linked calculations compare survey and architecture sources within the same well / wellbore lineage.
+M130 bit-run cost scenarios and M133 mud evaluations also expose their frozen DDR source records here, using the
+method-specific input fingerprint checks (without re-running the engineering method). The same result appears in
+Calc History, the Well Workspace, and W14 program-reference evaluation.
 
-* ``CURRENT``        - every named source revision is still the highest-numbered revision of its kind for the well;
-* ``SOURCE CHANGED`` - a newer revision of that kind exists for the same wellbore (or at well level). The text says whether the newer revision descends
-  from the one used (a correction / append of it) or is on another branch, so the engineer can judge it;
-* ``SOURCE MISSING`` - the named revision no longer exists (deleted with its well, or never stored);
-* ``NOT LINKED``     - the result names no source revision (typed inputs): freshness cannot be assessed.
+* ``CURRENT``        - every linked source remains consistent with the source snapshot used;
+* ``SOURCE CHANGED`` - a newer relevant revision exists, or the source record / fingerprint / identity changed;
+* ``SOURCE MISSING`` - a named source revision or row no longer exists;
+* ``NOT LINKED``     - source freshness cannot be assessed (for example, typed inputs or an incomplete snapshot).
 
 Read-only. Nothing is recalculated, re-pointed or marked: a changed source is shown, and re-running stays an
 explicit user action (Calc History > Recalculate / Save recalculation), which creates a NEW linked record.
@@ -27,14 +26,17 @@ SEVERITY = {NOT_LINKED: 0, CURRENT: 1, SOURCE_CHANGED: 2, SOURCE_MISSING: 3}
 
 SURVEY = "survey_revisions"
 ARCHITECTURE = "well_architecture_revisions"
-KIND_LABELS = {SURVEY: "survey", ARCHITECTURE: "architecture"}
+DDR_BIT_RUN = "ddr_bit_run"
+DDR_MUD_REPORT = "ddr_mud_report"
+KIND_LABELS = {SURVEY: "survey", ARCHITECTURE: "architecture", DDR_BIT_RUN: "DDR bit run",
+               DDR_MUD_REPORT: "DDR mud report"}
 _USES_REFS = ("casing_calculations", "torque_drag_calculations", "calculation_cases")
 
 
 @dataclass(frozen=True)
 class SourceState:
-    kind: str                       # SURVEY | ARCHITECTURE
-    revision_id: int
+    kind: str                       # survey / architecture revision, or a DDR source record/run key
+    revision_id: Any                # legacy field name; identifies the source record (not always a revision)
     state: str
     text: str
 
@@ -140,8 +142,79 @@ def _assess_ref(rows: Dict[int, Dict[str, Any]], kind: str, rid: int) -> SourceS
                        "it and re-run explicitly if the change matters.")
 
 
+def _assess_ddr_sources(db, entries) -> Dict[str, SourceState]:
+    """Assess the frozen DDR input links used by M130 bit-run and M133 mud cases, without replaying engines."""
+    from core import calculation_history as ch
+
+    out: Dict[str, SourceState] = {}
+    bit_groups = {}
+    mud_entries = []
+    for entry in entries:
+        if entry.table != "calculation_cases":
+            continue
+        inputs = entry.inputs if isinstance(entry.inputs, dict) else {}
+        if entry.method == ch.BIT_RUN_METHOD:
+            run = inputs.get("run") if isinstance(inputs, dict) else None
+            source_id = (f"{run.get('bit_no')} / rerun {run.get('rerun')}" if isinstance(run, dict) else "")
+            if entry.well_id is None:
+                out[entry.key] = SourceState(DDR_BIT_RUN, source_id, NOT_LINKED,
+                                             "The saved bit-run case has no well scope; DDR freshness not assessed.")
+            elif inputs.get("well_id") != entry.well_id or inputs.get("wellbore_id") != entry.wellbore_id:
+                out[entry.key] = SourceState(DDR_BIT_RUN, source_id, SOURCE_CHANGED,
+                                             "The saved DDR bit-run scope does not match the calculation record; "
+                                             "source values were not inspected.")
+            else:
+                bit_groups.setdefault((entry.well_id, entry.wellbore_id), []).append(entry)
+        elif entry.method == ch.MUD_METHOD:
+            mud_entries.append(entry)
+
+    if bit_groups:
+        from core import bit_runs as br
+
+        for (well_id, wellbore_id), group in bit_groups.items():
+            if db is None:
+                current = None
+                failure = "DDR source was not re-read because no database is available; freshness not assessed"
+            else:
+                try:
+                    current = br.load_runs(db, well_id, wellbore_id)
+                except Exception as exc:  # silent-ok: expose the source-read failure in the Sources tooltip; never CURRENT
+                    current = None
+                    failure = (f"DDR bit-run source could not be read ({type(exc).__name__}: {exc}); "
+                               "freshness not assessed")
+                else:
+                    failure = ""
+            for entry in group:
+                inputs = entry.inputs if isinstance(entry.inputs, dict) else {}
+                run = inputs.get("run") if isinstance(inputs.get("run"), dict) else {}
+                source_id = f"{run.get('bit_no')} / rerun {run.get('rerun')}"
+                if current is None:
+                    out[entry.key] = SourceState(DDR_BIT_RUN, source_id, NOT_LINKED, failure)
+                    continue
+                from core import bit_runs as br
+
+                result = br.assess_source_snapshot(inputs, current, expected_well_id=entry.well_id,
+                                                   expected_wellbore_id=entry.wellbore_id)
+                state = NOT_LINKED if result["state"] == "NOT ASSESSED" else result["state"]
+                out[entry.key] = SourceState(DDR_BIT_RUN, source_id, state, result["text"])
+
+    if mud_entries:
+        try:
+            from core import mud_engineering as me
+
+            assessments = me.source_assessments(
+                db, [(entry.inputs if isinstance(entry.inputs, dict) else {}, entry.well_id) for entry in mud_entries])
+        except Exception as exc:  # silent-ok: expose the source-read failure in the Sources tooltip; never CURRENT
+            assessments = [{"state": NOT_LINKED, "source_id": None,
+                            "text": f"DDR mud-report source could not be read ({type(exc).__name__}: {exc}); "
+                                    "freshness not assessed"} for _entry in mud_entries]
+        for entry, result in zip(mud_entries, assessments):
+            out[entry.key] = SourceState(DDR_MUD_REPORT, result.get("source_id"), result["state"], result["text"])
+    return out
+
+
 def assess_many(db, entries) -> Dict[str, Freshness]:
-    """entry.key -> Freshness for every entry (one query per revision kind)."""
+    """entry.key -> Freshness for every entry (batched revision lookups plus scoped DDR source checks)."""
     entries = list(entries)
     refs_by_key = {e.key: source_refs(e) for e in entries}
     every = [ref for refs in refs_by_key.values() for ref in refs]
@@ -149,11 +222,14 @@ def assess_many(db, entries) -> Dict[str, Freshness]:
     if every and db is not None:
         with db.session_scope() as session:
             rows = _load(session, every)
+    ddr = _assess_ddr_sources(db, entries)
     out: Dict[str, Freshness] = {}
-    for key, refs in refs_by_key.items():
-        states = tuple(_assess_ref(rows.get(kind, {}), kind, rid) for kind, rid in refs)
+    for entry in entries:
+        refs = refs_by_key[entry.key]
+        states = tuple([_assess_ref(rows.get(kind, {}), kind, rid) for kind, rid in refs] +
+                       ([ddr[entry.key]] if entry.key in ddr else []))
         worst = max((s.state for s in states), key=SEVERITY.__getitem__, default=NOT_LINKED)
-        out[key] = Freshness(worst, states)
+        out[entry.key] = Freshness(worst, states)
     return out
 
 

@@ -40,6 +40,7 @@ COST_TOLERANCE = 0.01                             # the engine rounds money to 2
 OPEN, SUPERSEDED = "OPEN", "SUPERSEDED"
 COMPLETE, INCOMPLETE = "COMPLETE", "INCOMPLETE"
 ASSESSED, NOT_ASSESSED = "ASSESSED", "NOT ASSESSED"
+_UNSET = object()
 
 RUN_COLUMNS = ("Bit #", "Rerun", "Size (in)", "Type", "Manufacturer", "IADC", "Depth in (m)", "Depth out (m)",
                "Footage (m)", "Footage basis", "Hours on bottom", "ROP (m/h)", "ROP basis", "First DDR", "Last DDR",
@@ -359,7 +360,9 @@ def save_rerun(db, source_case_id: int, inputs: Dict[str, Any], outcome: Dict[st
                      "verification_status": outcome["status"], "method_changed": False})
 
 
-def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: str) -> Dict[str, Any]:
+def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: str, *,
+                expected_well_id: Any = _UNSET,
+                expected_wellbore_id: Any = _UNSET) -> Dict[str, Any]:
     """Repeat the cost from the frozen figures; report a DDR change since saving (never silently re-based)."""
     blank = {"method_matches": None, "current_method": f"{COST_METHOD} {COST_VERSION}", "values": {},
              "differences": [], "not_compared": []}
@@ -379,26 +382,91 @@ def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: st
         if not isinstance(stored, (int, float)) or abs(stored - value) > COST_TOLERANCE:
             differences.append({"field_id": key, "stored": stored, "current": value})
     detail = f"{len(differences)} field(s) differ" if differences else "cost repeated from the frozen run figures"
-    source = ddr_source_status(db, inputs)
+    source = ddr_source_status(db, inputs, expected_well_id=expected_well_id,
+                               expected_wellbore_id=expected_wellbore_id)
     return {"status": "DIFFERENT" if differences else "MATCH", "method_matches": True,
             "current_method": f"{COST_METHOD} {COST_VERSION}", "detail": f"{detail}; {source}. {COST_LABEL}.",
             "values": {"total_cost": fresh.total_cost, "cost_per_m": fresh.cost_per_m},
             "differences": differences, "not_compared": [], "ddr_source": source}
 
 
-def ddr_source_status(db, inputs: Dict[str, Any]) -> str:
+def assess_source_snapshot(inputs: Dict[str, Any], current_runs: Sequence[BitRun], *,
+                           expected_well_id: Optional[int],
+                           expected_wellbore_id: Optional[int]) -> Dict[str, str]:
+    """Compare a frozen bit-run reference with already-loaded current DDR runs (no engineering re-run).
+
+    This read-only check is shared by Calc History and the method-specific replay. The row fingerprint covers
+    the drilling-parameter values used for footage / hours; row, report, bit-size and scope identities are checked
+    separately so an unchanged arithmetic result cannot hide a moved or relabelled source.
+    """
+    unavailable = {"state": NOT_ASSESSED, "text": "the saved DDR bit-run source snapshot is incomplete; "
+                                                   "freshness was not assessed"}
+    if not isinstance(inputs, dict) or not isinstance(inputs.get("run"), dict):
+        return unavailable
+    run = inputs["run"]
+    saved_well_id = inputs.get("well_id")
+    saved_wellbore_id = inputs.get("wellbore_id")
+    if (expected_well_id is None or saved_well_id != expected_well_id or
+            saved_wellbore_id != expected_wellbore_id):
+        return {"state": "SOURCE CHANGED", "text": "the saved DDR bit-run scope does not match the calculation "
+                                                      "record; source values were not inspected"}
+    bit_no = run.get("bit_no")
+    rerun = run.get("rerun")
+    fingerprint = run.get("rows_sha256")
+    row_ids, report_ids = run.get("rows"), run.get("reports")
+    if (not isinstance(bit_no, str) or not bit_no.strip() or rerun is None or
+            not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint) or
+            not isinstance(row_ids, list) or not row_ids or not isinstance(report_ids, list)):
+        return unavailable
+    key = f"{bit_no} / rerun {rerun}"
+    current = {item.key: item for item in current_runs}.get(key)
+    if current is None:
+        return {"state": "SOURCE CHANGED", "text": f"DDR SOURCE CHANGED: bit run {key} is no longer present "
+                                                      "in the saved well / wellbore scope"}
+
+    changed = []
+    current_hash = rows_sha256(current.details)
+    if current_hash != fingerprint:
+        changed.append("drilling-parameter rows")
+    if tuple(row_ids) != current.rows:
+        changed.append("source row identity")
+    if tuple(report_ids) != tuple(r for r in current.reports if r is not None):
+        changed.append("daily-report link")
+    if run.get("size_in") != current.size:
+        changed.append("bit size")
+    if run.get("footage_m") != current.footage:
+        changed.append("footage")
+    if run.get("hours_on_bottom") != current.hours:
+        changed.append("hours on bottom")
+    if changed:
+        details = []
+        if run.get("footage_m") != current.footage:
+            details.append(f"footage {run.get('footage_m')} → {current.footage} m")
+        if run.get("hours_on_bottom") != current.hours:
+            details.append(f"hours {run.get('hours_on_bottom')} → {current.hours}")
+        details.extend(label for label in changed if label not in ("footage", "hours on bottom"))
+        return {"state": "SOURCE CHANGED", "text": "DDR SOURCE CHANGED: bit run " + key + " changed since "
+                                                      "saving (" + ", ".join(details) + ")"}
+    return {"state": "CURRENT", "text": f"DDR bit run {key}: rows and source identity unchanged since saving"}
+
+
+def ddr_source_status(db, inputs: Dict[str, Any], *, expected_well_id: Any = _UNSET,
+                      expected_wellbore_id: Any = _UNSET) -> str:
     """Whether the run's DDR rows still hold the values the scenario froze."""
-    run = inputs.get("run") or {}
-    if db is None or not inputs.get("well_id"):
+    if db is None or not isinstance(inputs, dict):
         return "DDR rows not re-read here"
-    current = {r.key: r for r in load_runs(db, inputs["well_id"], inputs.get("wellbore_id"))}
-    match = current.get(f"{run.get('bit_no')} / rerun {run.get('rerun')}")
-    if match is None:
-        return "DDR SOURCE CHANGED: the run is no longer in the DDRs"
-    if rows_sha256(match.details) != run.get("rows_sha256"):
-        return (f"DDR SOURCE CHANGED: the run's DDR rows differ now (footage {run.get('footage_m')} → "
-                f"{match.footage} m, hours {run.get('hours_on_bottom')} → {match.hours})")
-    return "DDR rows unchanged since saving"
+    well_id = inputs.get("well_id") if expected_well_id is _UNSET else expected_well_id
+    wellbore_id = inputs.get("wellbore_id") if expected_wellbore_id is _UNSET else expected_wellbore_id
+    if not isinstance(well_id, int) or isinstance(well_id, bool) or well_id <= 0:
+        return "DDR source not assessed: the calculation has no valid well scope"
+    current_runs = load_runs(db, well_id, wellbore_id)
+    assessment = assess_source_snapshot(inputs, current_runs, expected_well_id=well_id,
+                                        expected_wellbore_id=wellbore_id)
+    if assessment["state"] == "CURRENT":
+        return "DDR rows unchanged since saving"
+    if assessment["state"] == "NOT ASSESSED":
+        return "DDR source not re-read: " + assessment["text"]
+    return assessment["text"]
 
 
 # ---- export ------------------------------------------------------------------------------------------------

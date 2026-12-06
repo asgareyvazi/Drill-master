@@ -1,5 +1,9 @@
 # DrillMaster — Product-First Engineering Transformation: delivery report
 
+**Historical delivery record.** This document preserves the PF delivery state, evidence and limitations as recorded at
+that time. For the current product state, including subsequent Workspace/source-freshness work, see
+`docs/engineering/DRILLMASTER_MASTER_CAPABILITY_STATUS_EN.md` and its Persian counterpart.
+
 **Verdict: PARTIAL** (§H). **Product label: PARTIAL — UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED.**
 
 | | |

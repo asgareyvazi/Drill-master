@@ -7,12 +7,16 @@ under test to build an expectation.
 """
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from core import calculation_cases as cc
+from core import mud_engineering as me
 from core import procedure_program as pp
 from core import survey_revisions as sr
 from core import well_workspace as ww
+from core.database import DailyReport, MudReport
 from test_m70_selection_audit import _pump, window  # noqa: F401  (module fixture reused)
 from tests.test_m665_w14_program import _blank, allow, people  # noqa: F401
 from tests.test_m73_contracts_history import db  # noqa: F401
@@ -112,6 +116,36 @@ def test_workspace_flags_an_approved_program_whose_reference_went_stale(db, peop
     assert area.state == ww.ATTENTION and area.target == "procedure_widget"
     assert area.summary == ("1 program(s) (Approved: 1); 1 rely on a calculation that is not current — "
                             "'SYN trip program' r4 Approved: STALE")
+
+
+def test_mud_ddr_source_change_stales_a_program_and_workspace(db, people):  # noqa: F811
+    wid = db.test_well_id
+    with db.session_scope() as session:
+        report = DailyReport(well_id=wid, report_date=date(2026, 4, 1), report_number=1)
+        session.add(report)
+        session.flush()
+        mud = MudReport(well_id=wid, report_id=report.id, report_date=date(2026, 4, 1),
+                        mw=75.0, pv=20.0, yp=10.0)
+        session.add(mud)
+        session.flush()
+        mud_id = mud.id
+    sample = me.load_sample(db, mud_id)
+    case = me.save_evaluation(db, sample, well_id=wid)
+    content = _blank("SYN mud-linked program")
+    content["steps"][0]["calc_refs"] = [pp.reference_for_case(db, case["id"])]
+    program = pp.create_program(db, wid, content, user_id=people["author"], has_permission=allow)
+    assert pp.readiness(db, wid, program["content"])["blocking"] == []
+    assert {a.key: a for a in ww.overview(db, wid)}["programs"].state == ww.OK
+
+    with db.session_scope() as session:
+        session.get(MudReport, mud_id).pv = 22.0
+    ref_state = pp.evaluate_reference(db, wid, pp.reference_for_case(db, case["id"]))
+    assert ref_state["state"] == pp.STALE and any("pv 20.0 → 22.0" in reason for reason in ref_state["reasons"])
+    readiness = pp.readiness(db, wid, program["content"])
+    assert any("is STALE" in problem and "DDR SOURCE CHANGED" in problem for problem in readiness["blocking"])
+    with pytest.raises(pp.ProgramError, match="cannot submit: step 1: calculation case .* is STALE"):
+        pp.transition(db, program["program_key"], "submit", user_id=people["author"], has_permission=allow)
+    assert {a.key: a for a in ww.overview(db, wid)}["programs"].state == ww.ATTENTION
 
 
 def test_procedures_dialog_shows_why_and_updates_a_stale_reference(window):  # noqa: F811

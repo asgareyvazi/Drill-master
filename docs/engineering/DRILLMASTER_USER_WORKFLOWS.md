@@ -1,4 +1,4 @@
-# DrillMaster user workflows (M53–M60, extended through M96)
+# DrillMaster user workflows (M53–M60, extended through M700 and PF source-freshness follow-up)
 
 Step-by-step workflows for the product capabilities added or completed in M53–M60. Screen names are those shown in the application.
 
@@ -222,3 +222,21 @@ DrillMaster ships **no** pipe or casing data (no licensed source exists yet; see
 - For maintainers: `python tools/quality/ux_success_audit_m197.py` lists every success wording inside an
   exception handler in `tabs/`, `dialogs/` and `main_window.py`. Each one must be reviewed in the tool's
   `REVIEWED` table, and `tests/test_m197_ux_success_audit.py` fails on any unreviewed new one.
+
+## 21. Review DDR input freshness in Calc History and W14 (PF follow-up)
+
+1. Open **Calc History** for the selected well and locate an M130 **Bit run cost per length** or M133 **Mud
+   evaluation** case. The **Sources** column now checks the stored DDR source snapshot as well as supported survey
+   and architecture revisions. A current source reads **CURRENT**; edits, a changed report/wellbore link, or a
+   moved / missing source are shown as **SOURCE CHANGED** or **SOURCE MISSING** with a tooltip.
+2. For M130 the check compares the frozen drilling-parameter row ids, report links, bit size, footage / hours and
+   input fingerprint. For M133 it compares the frozen mud-report values and well / DDR / wellbore identity. A
+   source that no longer belongs to the saved well is not compared and its values are not exposed in the message.
+3. A changed source does **not** alter the saved case. Use **Recalculate & verify** only when you choose to repeat
+   the method from its frozen inputs; the result describes the current DDR source separately. **Save
+   recalculation** creates a new linked case and never overwrites the original.
+4. If a W14 v2 program references such a case, its step becomes blocking / STALE and submit or approve is refused.
+   Re-run the analysis as needed, review the proposed CURRENT successor, explicitly confirm any reference update,
+   and save a new program revision. No approved program is auto-updated.
+5. This is method-specific coverage, not a universal DDR freshness guarantee. Typed inputs and other methods without
+   a verifiable source snapshot remain **NOT LINKED** / not assessed.

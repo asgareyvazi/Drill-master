@@ -561,7 +561,8 @@ def _recalculate_entry(entry: HistoryEntry, db=None) -> Dict[str, Any]:
     if entry.table == "calculation_cases" and entry.method == BIT_RUN_METHOD:
         from core import bit_runs as br               # M130: frozen run figures; DDR changes are reported
 
-        return br.verify_case(db, entry.inputs, entry.results, entry.version)
+        return br.verify_case(db, entry.inputs, entry.results, entry.version,
+                              expected_well_id=entry.well_id, expected_wellbore_id=entry.wellbore_id)
     if entry.table == "calculation_cases" and entry.method == WELLBORE_STABILITY_METHOD:
         from core import wellbore_stability as wsb    # Phase 9: repeated from the frozen inputs, nothing written
 
@@ -569,7 +570,7 @@ def _recalculate_entry(entry: HistoryEntry, db=None) -> Dict[str, Any]:
     if entry.table == "calculation_cases" and entry.method == MUD_METHOD:
         from core import mud_engineering as me        # M133: frozen mud report values; source changes reported
 
-        return me.verify_case(db, entry.inputs, entry.results, entry.version)
+        return me.verify_case(db, entry.inputs, entry.results, entry.version, expected_well_id=entry.well_id)
     if entry.table == "calculation_cases":
         from core import calculator_contracts as contracts
 

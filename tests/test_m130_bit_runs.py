@@ -25,6 +25,7 @@ from core import analysis_evidence as ev  # noqa: E402
 from core import bit_runs as br  # noqa: E402
 from core import calculation_history as ch  # noqa: E402
 from core import operational_analysis as oa  # noqa: E402
+from core import source_freshness as sf  # noqa: E402
 from core.database import DailyReport, DrillingParameters, Wellbore  # noqa: E402
 from tests.test_m70_integrity import _open, _seed  # noqa: E402
 
@@ -226,6 +227,28 @@ def test_the_panel_compares_saves_and_history_re_runs(app, env):
     assert rerun["results"] == case["results"] and "DDR SOURCE CHANGED" in rerun["note"]
     again = [e for e in ch.load_history(env["manager"], well_id=env["well"]) if e.record_id == rerun["id"]][0]
     assert ch.recalculate_entry(again, env["manager"])["status"] == "MATCH"
+
+
+def test_calc_history_tracks_the_frozen_ddr_bit_run_source_without_recalculation(env):
+    run = _runs(env, env["bore"])["1 / rerun 1"]
+    outcome = br.cost_per_length(run.figures(), **SCENARIO)
+    case = br.save_scenario(env["manager"], run, outcome, well_id=env["well"], wellbore_id=env["bore"])
+    entry = next(e for e in ch.load_history(env["manager"], well_id=env["well"])
+                 if e.key == f"calculation_cases:{case['id']}")
+    before = (entry.inputs, entry.results)
+
+    current = sf.assess(env["manager"], entry)
+    assert current.state == sf.CURRENT and current.sources[0].kind == sf.DDR_BIT_RUN
+    assert "DDR bit run 1 / rerun 1" in current.text and "unchanged since saving" in current.text
+
+    with env["manager"].session_scope() as session:
+        session.get(DrillingParameters, env["rows"][1]).hours_on_bottom = 14.0
+    stale = sf.assess(env["manager"], entry)
+    assert stale.state == sf.SOURCE_CHANGED and stale.short == "SOURCE CHANGED (DDR bit run)"
+    assert "hours 22.0 → 24.0" in stale.text
+    unchanged = next(e for e in ch.load_history(env["manager"], well_id=env["well"])
+                     if e.key == f"calculation_cases:{case['id']}")
+    assert (unchanged.inputs, unchanged.results) == before
 
 
 def test_history_routes_the_bit_run_method():

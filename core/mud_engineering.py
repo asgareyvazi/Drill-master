@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 MUD_METHOD = "m133.mud_evaluation"
 MUD_VERSION_V1 = "M133 mud evaluation v1"     # replay only: LSRYP was computed from an inverted θ3 / θ6 pair
@@ -34,6 +34,7 @@ MUD_LABEL = "SCREENING — MUD EVALUATION FROM DDR MUD REPORTS — NOT A MUD PRO
 HB_STATUS = ("NOT ASSESSED — this build has no validated Herschel-Bulkley fit; a Bingham or power-law result "
              "is not an HB result")
 VALUE_TOLERANCE = 1e-9   # re-run comparison of values recomputed from the same frozen inputs (float noise only)
+_UNSET = object()
 
 LAB, ASSUMED, DERIVED, DERIVED_ASSUMED, UNKNOWN = "LAB", "ASSUMED", "DERIVED", "DERIVED FROM ASSUMED", "UNKNOWN"
 LINKED, UNLINKED = "DDR", "LEGACY — NO DDR LINK"
@@ -341,22 +342,115 @@ def save_evaluation(db, sample: MudSample, readings: Optional[Dict[str, Any]] = 
                         wellbore_id=wellbore_id, user_id=user_id, note=MUD_LABEL)
 
 
-def source_status(db, inputs: Dict[str, Any]) -> str:
-    sample = (inputs or {}).get("sample") or {}
-    if db is None or not sample.get("mud_report_id"):
-        return "mud report not re-read here"
-    current = load_sample(db, sample["mud_report_id"])
+def _source_assessment(inputs: Dict[str, Any], expected_well_id: Optional[int], current,
+                       report_link_valid: bool, *, database_available: bool) -> Dict[str, Any]:
+    """Compare one frozen mud-report reference with a plain current snapshot."""
+    sample = inputs.get("sample") if isinstance(inputs, dict) else None
+    if not database_available:
+        return {"state": "NOT LINKED", "source_id": None,
+                "text": "the mud-report source was not re-read because no database is available; freshness not assessed"}
+    if not isinstance(sample, dict):
+        return {"state": "NOT LINKED", "source_id": None,
+                "text": "the saved case has no mud-report source snapshot; freshness not assessed"}
+    report_id = sample.get("mud_report_id")
+    if not isinstance(report_id, int) or isinstance(report_id, bool) or report_id <= 0:
+        return {"state": "NOT LINKED", "source_id": None,
+                "text": "the saved case has no mud-report row id; freshness not assessed"}
+    fingerprint = inputs.get("values_sha256")
+    old_values = sample.get("values")
+    if (not isinstance(fingerprint, str) or len(fingerprint) != 64 or
+            not isinstance(old_values, dict) or values_sha256(old_values) != fingerprint):
+        return {"state": "NOT LINKED", "source_id": report_id,
+                "text": f"the saved mud-report snapshot #{report_id} has no verifiable value fingerprint; "
+                        "freshness not assessed"}
     if current is None:
-        return f"DDR SOURCE CHANGED: mud report #{sample['mud_report_id']} no longer exists"
-    now = current.frozen()["values"]
-    if values_sha256(now) == inputs.get("values_sha256"):
+        return {"state": "SOURCE MISSING", "source_id": report_id,
+                "text": f"The referenced DDR mud report id {report_id} no longer exists."}
+
+    recorded_well_id = sample.get("well_id")
+    if (expected_well_id is None or recorded_well_id != expected_well_id or
+            current.well_id != expected_well_id):
+        return {"state": "SOURCE CHANGED", "source_id": report_id,
+                "text": f"DDR mud report #{report_id} no longer matches the calculation's well; "
+                        "source values were not compared"}
+    if not report_link_valid:
+        return {"state": "SOURCE CHANGED", "source_id": report_id,
+                "text": f"DDR mud report #{report_id} no longer has a valid daily-report link in the saved well; "
+                        "source values were not compared"}
+
+    now = current.frozen()
+    changed_identity = [key for key in ("report_id", "wellbore_id", "report_date", "sample_time", "mud_type")
+                        if sample.get(key) != now.get(key)]
+    if changed_identity:
+        return {"state": "SOURCE CHANGED", "source_id": report_id,
+                "text": f"DDR mud report #{report_id} source identity changed since saving "
+                        f"({', '.join(changed_identity)}); values were not compared"}
+
+    changed = [f"{key} {old_values.get(key)} → {now['values'].get(key)}"
+               for key in sorted(set(old_values) | set(now["values"]))
+               if old_values.get(key) != now["values"].get(key)]
+    if values_sha256(now["values"]) != fingerprint or changed:
+        return {"state": "SOURCE CHANGED", "source_id": report_id,
+                "text": "DDR SOURCE CHANGED: " + (", ".join(changed) or "the stored mud-report values differ")}
+    return {"state": "CURRENT", "source_id": report_id,
+            "text": f"DDR mud report #{report_id}: values and source identity unchanged since saving"}
+
+
+def source_assessments(db, references: Sequence[Tuple[Dict[str, Any], Optional[int]]]) -> List[Dict[str, Any]]:
+    """Read current mud rows and their DDR links once, then compare each saved case without recalculation.
+
+    ``references`` contains ``(case_inputs, expected_well_id)`` pairs and the result list preserves that order.
+    A mud row linked to a missing or foreign well's daily report is stale; its values are not exposed in the
+    assessment text.
+    """
+    references = list(references)
+    ids = sorted({(inputs.get("sample") or {}).get("mud_report_id") for inputs, _well in references
+                  if isinstance(inputs, dict) and isinstance(inputs.get("sample"), dict) and
+                  isinstance(inputs["sample"].get("mud_report_id"), int) and
+                  not isinstance(inputs["sample"].get("mud_report_id"), bool) and
+                  inputs["sample"]["mud_report_id"] > 0})
+    current_by_id = {}
+    if db is not None and ids:
+        from core.database import DailyReport, MudReport
+
+        with db.session_scope() as session:
+            rows = session.query(MudReport).filter(MudReport.id.in_(ids)).all()
+            report_ids = sorted({row.report_id for row in rows if row.report_id is not None})
+            report_rows = (session.query(DailyReport).filter(DailyReport.id.in_(report_ids)).all()
+                           if report_ids else [])
+            reports = {row.id: (row.well_id, row.wellbore_id) for row in report_rows}
+            for row in rows:
+                report = reports.get(row.report_id) if row.report_id is not None else None
+                link_valid = row.report_id is None or (report is not None and report[0] == row.well_id)
+                wellbore_id = report[1] if link_valid and report is not None else None
+                current_by_id[row.id] = (_sample(row, wellbore_id), link_valid)
+
+    results = []
+    for inputs, expected_well_id in references:
+        sample = inputs.get("sample") if isinstance(inputs, dict) else None
+        report_id = sample.get("mud_report_id") if isinstance(sample, dict) else None
+        current, link_valid = current_by_id.get(report_id, (None, False))
+        results.append(_source_assessment(inputs, expected_well_id, current, link_valid,
+                                          database_available=db is not None))
+    return results
+
+
+def source_status(db, inputs: Dict[str, Any], *, expected_well_id: Any = _UNSET) -> str:
+    """Whether the mud report and its well / report / wellbore identity still match the frozen case."""
+    if db is None:
+        return "mud report not re-read here"
+    recorded_well_id = (inputs or {}).get("well_id") if isinstance(inputs, dict) else None
+    expected_well_id = recorded_well_id if expected_well_id is _UNSET else expected_well_id
+    assessment = source_assessments(db, [(inputs or {}, expected_well_id)])[0]
+    if assessment["state"] == "CURRENT":
         return "mud report unchanged since saving"
-    old = sample.get("values") or {}
-    changed = [f"{key} {old.get(key)} → {now.get(key)}" for key in sorted(now) if old.get(key) != now.get(key)]
-    return "DDR SOURCE CHANGED: " + (", ".join(changed) or "the stored values differ")
+    if assessment["state"] == "NOT LINKED":
+        return "mud report not re-read: " + assessment["text"]
+    return assessment["text"]
 
 
-def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: str) -> Dict[str, Any]:
+def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: str, *,
+                expected_well_id: Any = _UNSET) -> Dict[str, Any]:
     """Repeat the evaluation from the frozen inputs; report a mud-report change (never silently re-based)."""
     blank = {"method_matches": None, "current_method": f"{MUD_METHOD} {MUD_VERSION}", "values": {},
              "differences": [], "not_compared": []}
@@ -380,7 +474,7 @@ def verify_case(db, inputs: Dict[str, Any], results: Dict[str, Any], version: st
     for key in results:
         if key not in fresh and key not in ("hb", "label"):
             not_compared.append(key)
-    source = source_status(db, inputs)
+    source = source_status(db, inputs, expected_well_id=expected_well_id)
     detail = (f"{len(differences)} field(s) differ" if differences
               else "evaluation repeated from the frozen mud report values")
     if version != MUD_VERSION:

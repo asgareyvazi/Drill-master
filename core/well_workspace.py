@@ -11,8 +11,10 @@ Each area states what exists, a status and the screen that owns it:
 * ``EMPTY``     - nothing recorded yet (never shown as zero quality: it is simply absent).
 
 Read-only: counts and the existing services (``source_freshness``, ``data_quality_workspace``) only. Nothing is
-recalculated or written. ``target`` names the main-window attribute of the owning tab (or ``data_quality`` for the
-Data Quality Workspace dialog), so the overview can navigate there.
+recalculated or written. Stored-result freshness uses the newest 2,000 history entries, and names that partial scope
+when more entries exist; supported M130 bit-run and M133 mud cases compare their frozen DDR source snapshots without
+re-running engineering methods. ``target`` names the main-window attribute of the owning tab (or ``data_quality``
+for the Data Quality Workspace dialog), so the overview can navigate there.
 """
 from __future__ import annotations
 

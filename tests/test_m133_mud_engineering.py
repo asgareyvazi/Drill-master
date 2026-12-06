@@ -21,6 +21,7 @@ from PySide6 import QtWidgets  # noqa: E402
 
 from core import calculation_history as ch  # noqa: E402
 from core import mud_engineering as me  # noqa: E402
+from core import source_freshness as sf  # noqa: E402
 from core.database import DailyReport, MudReport, Wellbore  # noqa: E402
 from tests.test_m70_integrity import _open, _seed  # noqa: E402
 
@@ -162,6 +163,77 @@ def test_save_checks_well_and_wellbore_and_history_re_runs(env):
         s.delete(s.get(MudReport, env["m1"]))
     outcome = ch.recalculate_entry(entries[0], env["manager"])
     assert outcome["status"] == "MATCH" and "no longer exists" in outcome["detail"]
+
+
+def test_calc_history_and_program_references_track_mud_ddr_freshness(env):
+    from core import procedure_program as pp
+
+    sample = _sample(env)
+    case = me.save_evaluation(env["manager"], sample, well_id=env["well"], wellbore_id=env["bore"])
+    key = f"calculation_cases:{case['id']}"
+    entry = next(e for e in ch.load_history(env["manager"], well_id=env["well"]) if e.key == key)
+    saved = (entry.inputs, entry.results)
+    reference = pp.reference_for_case(env["manager"], case["id"])
+
+    current = sf.assess(env["manager"], entry)
+    assert current.state == sf.CURRENT and current.sources[0].kind == sf.DDR_MUD_REPORT
+    assert "mud report unchanged since saving" in me.source_status(env["manager"], entry.inputs)
+    assert pp.evaluate_reference(env["manager"], env["well"], reference)["state"] == pp.CURRENT
+
+    with env["manager"].session_scope() as session:
+        session.get(MudReport, env["m1"]).pv = 22.0
+    stale = sf.assess(env["manager"], entry)
+    assert stale.state == sf.SOURCE_CHANGED and stale.short == "SOURCE CHANGED (DDR mud report)"
+    assert "pv 20.0 → 22.0" in stale.text
+    reference_state = pp.evaluate_reference(env["manager"], env["well"], reference)
+    assert reference_state["state"] == pp.STALE and any("DDR SOURCE CHANGED" in reason
+                                                          for reason in reference_state["reasons"])
+    unchanged = next(e for e in ch.load_history(env["manager"], well_id=env["well"]) if e.key == key)
+    assert (unchanged.inputs, unchanged.results) == saved
+
+    with env["manager"].session_scope() as session:
+        session.get(MudReport, env["m1"]).report_id = env["r2"]
+    moved = sf.assess(env["manager"], entry)
+    assert moved.state == sf.SOURCE_CHANGED and "report_id" in moved.text and "wellbore_id" in moved.text
+    assert "22.0" not in moved.text
+
+    from core.calculation_cases import save_case
+
+    foreign_case = save_case(env["manager"], calculator="Mud evaluation", name="SYN foreign mud case",
+                             inputs=case["inputs"], results=case["results"], method=me.MUD_METHOD,
+                             method_version=me.MUD_VERSION, well_id=env["other"])
+    foreign_entry = next(e for e in ch.load_history(env["manager"], well_id=env["other"])
+                         if e.record_id == foreign_case["id"])
+    foreign = sf.assess(env["manager"], foreign_entry)
+    assert foreign.state == sf.SOURCE_CHANGED and "calculation's well" in foreign.text
+    assert "22.0" not in foreign.text
+    replay = ch.recalculate_entry(foreign_entry, env["manager"])
+    assert replay["status"] == "MATCH" and "no longer matches the calculation's well" in replay["ddr_source"]
+
+    with env["manager"].session_scope() as session:
+        session.delete(session.get(MudReport, env["m1"]))
+    missing = sf.assess(env["manager"], entry)
+    assert missing.state == sf.SOURCE_MISSING and "no longer exists" in missing.text
+
+
+def test_calc_history_sources_column_shows_a_mud_ddr_change_in_the_real_widget(app, env):
+    from tabs.calculation_history_tab import COLUMNS, CalculationHistoryTab
+
+    sample = _sample(env)
+    case = me.save_evaluation(env["manager"], sample, well_id=env["well"], wellbore_id=env["bore"])
+    with env["manager"].session_scope() as session:
+        session.get(MudReport, env["m1"]).pv = 22.0
+    tab = CalculationHistoryTab(env["manager"])
+    try:
+        tab.set_well(env["well"])
+        assert COLUMNS[-1] == "Sources"
+        row = next(i for i, entry in enumerate(tab.entries) if entry.record_id == case["id"])
+        cell = tab.table.item(row, len(COLUMNS) - 1)
+        assert cell.text() == "SOURCE CHANGED (DDR mud report)"
+        assert "pv 20.0 → 22.0" in cell.toolTip()
+        assert "nothing was recalculated" in tab.status.text()
+    finally:
+        tab.deleteLater()
 
 
 def test_history_routes_the_mud_method_and_versions_are_strict(env):

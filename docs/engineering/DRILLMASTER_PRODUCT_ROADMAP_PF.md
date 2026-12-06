@@ -1,8 +1,9 @@
 # DrillMaster prioritized product roadmap — after the Product-First transformation (PF)
 
 **Product label: PARTIAL — UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED.**
-Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cited as "A-n") and to
-`docs/mission-reports/PF_PRODUCT_FIRST_TRANSFORMATION_DELIVERY_REPORT.md`.
+Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cited as "A-n"). The current
+whole-product status and evidence boundary are maintained in `DRILLMASTER_MASTER_CAPABILITY_STATUS_EN.md` and
+`DRILLMASTER_MASTER_CAPABILITY_STATUS_FA.md`; the PF delivery report is historical.
 
 **How to read it**
 - Each item is a product outcome an engineer would see in the GUI. "R-n" refers to transformation phase n.
@@ -16,7 +17,7 @@ Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cit
 | Item | What the engineer gets | Area |
 |---|---|---|
 | R-1 shell + U-1 | Context bar on 21/21 tabs; no stale well pickers; no modal on opening a tab; 0 dead controls (launch probe); `ui.utils` uses `core.ui_scale`; current M686 audit at 1.8× measures W13 at 1685 px and Calc History at 1466 px; M352 guard passes without raising budgets; WITSML DNS-rebinding pin | A-1, A-2, A-3, A-8 |
-| R-2 workspace | Well Info › Well workspace: 9 areas with OK / ATTENTION / EMPTY and navigation; source-changed results visible in Calc History, never recalculated silently; `current_well` defect fixed | A-4, A-5 |
+| R-2 workspace and source freshness | Well Info › Well workspace: 13 areas with OK / ATTENTION / EMPTY and navigation; Calc History sources cover survey / architecture revisions and verifiable M130 bit-run / M133 mud DDR snapshots; W14 uses the same canonical wellbore-scoped freshness check; no silent recalculation; `current_well` defect fixed | A-2, A-4, A-5, A-25, A-28 |
 | R-3 architecture remainder | First-class float collar/shoe elements; UI-authored depth labels and annotations; PNG/SVG/PDF exports bound to a selected SHA-verified immutable revision; comparison of two explicitly selected revisions, including non-adjacent pairs | A-6, A-7 |
 | R-9 geomechanics | Planning › Wellbore Stability: single depth and depth profile, saved, re-checkable and re-runnable (SCREENING) | A-17 |
 | R-16 procedures | Stale references explained, current successor proposed and replaced only on confirmation; Well Info flags programs that rely on superseded results | A-25 |
@@ -29,8 +30,7 @@ Companion to `DRILLMASTER_PRODUCT_CAPABILITY_CATALOGUE_PF.md` (areas 1–30, cit
 |---|---|---|---|
 | P-A | R-3 desktop/release acceptance | Exercise float equipment, standalone annotation lifecycle, selected-revision PNG/SVG/PDF export and non-adjacent comparison in the supported Windows desktop; verify exact-SHA CI. Current evidence is synthetic/offscreen only; do not mark R-3 complete or release-approved before acceptance evidence exists. | A-6, A-7 |
 | P-B | R-5 scenarios | Side-by-side comparison of saved hydraulics / hole-cleaning cases (deltas, units, method versions) in one workspace view | A-12 |
-| P-B | R-2 workspace | Casing runs, BHA and fluids as their own workspace areas; DDR-derived source freshness in the Sources column (today it covers survey / architecture revisions only) | A-4, A-5 |
-| P-B | PF-F1 | Decide whether W14 `evaluate_reference` should scope revision checks to the wellbore (as `source_freshness` does) or stay well-wide; then make one canonical check | A-25 |
+| P-B | DDR source coverage | Extend freshness only for additional DDR-derived methods whose immutable snapshots carry verifiable source identity; current Sources coverage is survey / architecture revisions plus M130 bit-run and M133 mud inputs. Typed or incomplete snapshots must stay NOT LINKED / not assessed. | A-5, A-28 |
 | P-B | R-4 directional | Plan interpolation at a requested MD; named S / J / build-hold templates on the multi-segment solver; plan-vs-actual report | A-9, A-10 |
 | P-C | Legacy engines | Retire, or document as legacy, `core/mud_ledger.py`, `core/profile_import_engine.py`, `core/ai_tools.py`, `core/rag_search.py` and `core/witsml_import.py` (unreachable from the UI and overlapping canonical paths). Do not wire them as second engines | A-15, A-23, A-26 |
 | P-C | R-15 analytics | AFE / budget vs actual by phase, from existing cost semantics | A-24 |

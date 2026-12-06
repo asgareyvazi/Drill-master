@@ -9,8 +9,10 @@ GUI. It is not organised by mission.
   The **"M700 §n"** references below point to its domains.
 - **Per-method rows** (71 catalogue methods, none owner-approved) are in `DRILLMASTER_METHOD_REGISTRY_M700.md`.
   That file is regenerated from `core/method_catalogue.py`.
-- **Exact SHAs, CI runs and test counts** are in `docs/mission-reports/PF_PRODUCT_FIRST_TRANSFORMATION_DELIVERY_REPORT.md`.
-  A file cannot name the commit that contains it.
+- **Current whole-product status and verification boundary** are in `DRILLMASTER_MASTER_CAPABILITY_STATUS_EN.md` and
+  `DRILLMASTER_MASTER_CAPABILITY_STATUS_FA.md`. The PF delivery report is a historical, at-the-time record; it does
+  not override the current workspace implementation or the current master status.
+- A file cannot name the commit that contains it; the delivery message records the containing SHA and CI evidence.
 
 ## Rules
 
@@ -101,15 +103,15 @@ did not change the area.
 | 3 | `core/well_workspace.py` (read-only service); `tabs/well_workspace_panel.py`; `MainWindow.open_workspace_target` |
 | 4 | – (workflow) |
 | 5 | selected well id |
-| 6 | Per area: OK / ATTENTION / EMPTY, summary, owning screen. Areas: hole sections, daily reports, survey (ATTENTION when stations are not frozen as a revision), architecture (validation errors), directional plans, stored calculations (with source freshness), data quality, linked documents, **operational programs** (ATTENTION when a program, including an Approved one, references a calculation that is no longer CURRENT) |
+| 6 | Per area: OK / ATTENTION / EMPTY, summary, owning screen. Thirteen areas: hole sections, daily reports, survey (ATTENTION when stations are not frozen as a revision), architecture (validation errors), casing & tubulars, BHA / drillstring / bit, drilling fluids & mud reports, formation data, directional plans, stored calculations (with source freshness), data quality, linked documents, **operational programs** (ATTENTION when a program, including an Approved one, references a calculation that is no longer CURRENT) |
 | 7 | reads existing records only |
 | 8 | uses area 5 for the stored calculations |
 | 9 | own code |
 | 10 | `tests/test_well_workspace_p2.py`: hand-seeded wells with the expected rows written out; no leakage to another well |
 | 11 | real MainWindow: Open → Calc History; Data Quality opens its workspace |
 | 12 | **IMPLEMENTED — INTEGRATED** |
-| 13 | Does not yet list casing runs, BHA and fluids separately; they are reached through their tabs and Calc History |
-| 14 | "Phase 2: Well Info > Well workspace overview; fix MainWindow.current_well ..."; Phase 16 adds the 9th area (operational programs) |
+| 13 | Read-only overview; calculation freshness scans the newest 2,000 stored results and discloses partial scan scope when more exist. Other rows do not claim to validate the underlying engineering record. |
+| 14 | Phase 2 initially shipped 8 areas, then Phase 16 added programs; later workspace work added casing/tubulars, BHA, fluids and formations for 13 areas. The latest implementation supersedes the historical 9-area PF report. |
 
 ## 5. Source revisions and result freshness (no silent recalculation)
 | # | Value |
@@ -117,16 +119,16 @@ did not change the area.
 | 2 | **Calc History › "Sources" column** (with tooltip), status line, selected-entry status; Well workspace › Stored calculations |
 | 3 | `core/source_freshness.py` |
 | 4 | – |
-| 5 | survey revision / architecture revision named by the stored result (`calculation_history.survey_ref` / `architecture_ref`) |
-| 6 | CURRENT / SOURCE CHANGED (newest revision is a correction of the one used, or another branch) / SOURCE MISSING / NOT LINKED (typed inputs, not assessed) |
+| 5 | Survey / architecture revisions named by supported stored results; M130 bit-run cost cases pin DDR drilling-parameter rows; M133 mud evaluations pin the mud-report row, values, well, daily-report and wellbore identity |
+| 6 | CURRENT / SOURCE CHANGED / SOURCE MISSING / NOT LINKED. Revision changes name the newer lineage; DDR changes identify the source/run and changed fields without exposing a moved source across wells |
 | 7 | read-only |
-| 8 | **Never recalculates.** Re-running stays the explicit Calc History action, which creates a new linked record. A sibling wellbore's or another well's revision never flags a result |
+| 8 | **Never recalculates.** Revision comparisons are well/wellbore scoped. DDR source checks read only the frozen source rows and their ownership / identity; re-running remains an explicit Calc History action that creates a new linked record. |
 | 9 | own code |
-| 10 | `tests/test_source_freshness_p2.py`: hand-built revision chains (correction, branch, sibling wellbore, missing revision) |
-| 11 | Calc History tab with a real database |
-| 12 | **IMPLEMENTED — INTEGRATED** |
-| 13 | Only survey and architecture revisions are tracked as sources. DDR-derived inputs are reported by the per-method re-check (bit runs, mud). W14 v2 `evaluate_reference` uses its own, stricter well-wide check (finding PF-F1, report §D) |
-| 14 | "Phase 2: stored results show when their source revision changed ..." |
+| 10 | `tests/test_source_freshness_p2.py`; `tests/test_m130_bit_runs.py::test_calc_history_tracks_the_frozen_ddr_bit_run_source_without_recalculation`; `tests/test_m133_mud_engineering.py::test_calc_history_and_program_references_track_mud_ddr_freshness` and `::test_calc_history_sources_column_shows_a_mud_ddr_change_in_the_real_widget` |
+| 11 | Calc History tab with a real database (offscreen Qt journey); Workspace and W14 consume the same service |
+| 12 | **IMPLEMENTED — INTEGRATED** (survey/architecture revisions, M130 bit-run DDR rows and M133 mud-report rows) |
+| 13 | Other DDR-derived methods are not automatically included unless they have a method-specific immutable source snapshot. This is not a universal freshness guarantee for every typed/imported input. The 2,000-result Workspace scan reports its partial scope. |
+| 14 | Phase 2 revision freshness extended to M130 / M133 DDR input lineage; W14 references use the same canonical freshness assessment, scoped by source wellbore. No auto-update or recalculation. |
 
 ## 6. Well architecture editor
 | # | Value |
@@ -458,15 +460,15 @@ did not change the area.
 | 3 | `core/procedure_program.py` |
 | 4 | `w14.program/1` schema |
 | 5 | structured steps, checklist, HSE, calculation references |
-| 6 | readiness gate: references must be CURRENT (STALE / MISSING / ALTERED / FOREIGN_WELL / NOT_WELL_SPECIFIC block). Step cell: state text, **reason in the tooltip, amber background when blocking** |
+| 6 | readiness gate: references must be CURRENT (STALE / MISSING / ALTERED / FOREIGN_WELL / NOT_WELL_SPECIFIC block). Revision and supported DDR-source freshness are checked through `source_freshness`; the step cell shows the state, reason tooltip and amber blocking background |
 | 7 | insert-only revisions, four-eyes workflow |
-| 8 | Stale detection (`evaluate_reference`). **"Update stale references..."** proposes, for each STALE reference, the newest CURRENT case derived from it (any depth) or of the same calculator (`suggested_replacement`). It replaces only after the engineer confirms (`replace_reference`, pure); the change is kept only by saving a new revision. With no CURRENT successor (source changed, nothing re-run), it says "Re-run needed in Calc History". Never automatic; stored cases are never altered |
+| 8 | Stale detection (`evaluate_reference`). **"Update stale references..."** proposes, for each STALE reference, the newest CURRENT case derived from it (any depth) or of the same calculator (`suggested_replacement`). It replaces only after the engineer confirms (`replace_reference`, pure); the change is kept only by saving a new revision. A changed survey/architecture or M130/M133 DDR source requires review; no reference is auto-updated and stored cases are never altered. |
 | 9 | own code |
-| 10 | M700 §58; `tests/test_procedure_stale_p16.py` (expected ids are the test's own cases, chosen by the written rule) |
-| 11 | M700 §58; real MainWindow: link → case superseded → amber + reason, submit refused → Well Info programs ATTENTION → update (declined, then confirmed) → save r2 → submit accepted → workspace OK |
+| 10 | M700 §58; `tests/test_procedure_stale_p16.py`; `tests/test_m133_mud_engineering.py::test_calc_history_and_program_references_track_mud_ddr_freshness` |
+| 11 | M700 §58; real MainWindow stale-reference journey; direct method-level test verifies a changed mud-report input marks the referenced case STALE |
 | 12 | **IMPLEMENTED — INTEGRATED** |
-| 13 | "Approved" is a workflow state, not a signature (P16). Finding PF-F1: its revision check is well-wide, not wellbore-scoped (stricter than area 5) |
-| 14 | "Phase 16: stale calculation references in programs - reason shown, current successor proposed, explicit update; Well Info flags programs relying on superseded results" |
+| 13 | "Approved" is a DrillMaster workflow state, not a signature (P16). Only supported source types with verifiable snapshots are freshness-checked; unlinked typed inputs remain NOT LINKED. |
+| 14 | Phase 16 stale-reference workflow now consumes the canonical, wellbore-scoped source assessment; source changes are reviewed and replaced only on explicit user confirmation and a new program revision. |
 
 ## 26. AI / RAG knowledge assistant
 | # | Value |
@@ -513,11 +515,11 @@ did not change the area.
 | 7 | immutable records, linked recalculations, archive / restore |
 | 8 | re-check and save-recalculation (new linked record) |
 | 9 | own code |
-| 10 | M700 §37–§38; `tests/test_source_freshness_p2.py` |
-| 11 | M700 §38 |
+| 10 | M700 §37–§38; `tests/test_source_freshness_p2.py`; M130/M133 source-freshness journeys listed in area 5 |
+| 11 | M700 §38; offscreen Qt Calc History widget displays a changed M133 DDR source in Sources |
 | 12 | **IMPLEMENTED — INTEGRATED** |
-| 13 | – |
-| 14 | two action rows (O-8); Sources column; wellbore-stability re-check / re-run adapters |
+| 13 | Source coverage is method-specific, not universal: survey/architecture revisions and M130/M133 DDR snapshots are tracked; unsupported/unlinked inputs stay NOT LINKED. Workspace scans disclose when only the newest 2,000 results were checked. |
+| 14 | two action rows (O-8); Sources column; revision freshness extended to supported DDR source snapshots; no historical result is recalculated or rewritten |
 
 ## 29. Security, audit, backup, units
 | # | Value |
