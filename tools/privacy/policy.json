@@ -1,5 +1,5 @@
 {
-  "_doc": "Rules for tools/privacy/privacy_check.py. Documented in docs/privacy/PRIVACY_CHECK.md. Add a data file only after review; pin it by SHA-256. Denylist entries are token digests (python tools/privacy/privacy_check.py --digest TOKEN, run locally).",
+  "_doc": "Rules for tools/privacy/privacy_check.py. Documented in docs/privacy/PRIVACY_CHECK.md. Add a data file only after review; pin it by SHA-256. Denylist entries are token digests (python tools/privacy/privacy_check.py --digest TOKEN, run locally). text_scan_exempt_paths skips the text rules for the listed tracked paths (filename rules still apply); the audit test-baseline artifact is exempt because it embeds pytest nodeids that contain tests/test_privacy_check.py's own synthetic positive-case literals.",
   "prohibited_filename_patterns": [
     "(?i)^\\d{1,3}\\s*-\\s*DDR[ _-]",
     "(?i)\\.(pfx|p12|pem|key|kdbx|keystore|jks)$",
@@ -428,5 +428,7 @@
     "5e2a94ec9f4fab44d4ae7519d3c1429e6f8d43670456842bb593fc83d8447d13",
     "ce014ea6b20b543e3d450cff13087c566679cb2361b428b4c768473526574e62"
   ],
-  "text_scan_exempt_paths": []
+  "text_scan_exempt_paths": [
+    "docs/audit/test_baseline.json"
+  ]
 }

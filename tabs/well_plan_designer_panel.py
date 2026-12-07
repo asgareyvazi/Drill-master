@@ -276,7 +276,7 @@ class WellPlanDesignerPanel(QWidget):
             return False
         try:
             return self.current_inputs() == plan.get("inputs")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # silent-ok: invalid editor or stored-plan state raises here; "no match" keeps Interpolate correctly disabled
             return False
 
     def _refresh_interpolation_action(self) -> None:
