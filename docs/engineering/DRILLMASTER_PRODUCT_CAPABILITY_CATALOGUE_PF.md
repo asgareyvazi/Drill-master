@@ -184,7 +184,7 @@ did not change the area.
 ## 9. Directional planning (minimum curvature, target solver, profiles)
 | # | Value |
 |---|---|
-| 2 | 📈 Trajectory › plan designer |
+| 2 | 📈 Trajectory › plan designer (named profile/solver templates; requested-MD interpolation) |
 | 3 | `core/well_plan_designer.py`, `core/directional_plans.py` |
 | 4 | `directional.minimum_curvature`, `directional.target_solver`, `directional.multi_segment_solver` (PLANNING AID) |
 | 5 | m, deg, deg/30 m |
@@ -195,13 +195,13 @@ did not change the area.
 | 10 | M700 §12 |
 | 11 | M700 §12 |
 | 12 | **IMPLEMENTED — PARTIAL** (PLANNING AID) |
-| 13 | Interpolation along the plan and named S/J profile templates exist only through the multi-segment solver (roadmap R-4) |
+| 13 | Requested-MD interpolation is now available in the designer. It uses the stored minimum-curvature circular arc, refuses non-finite/out-of-range MD and inconsistent station geometry, verifies a saved revision's results SHA-256, and does not write history. Named J, S, multi-target and manual build/hold solver templates only select a geometry/mode; they never invent engineering values. The S solver still requires a vertical tie-in; every numeric input and limit remains for engineering review. Automated synthetic tests added; native desktop acceptance remains pending. |
 | 14 | – |
 
 ## 10. Plan vs actual, 2D/3D trajectory views, multi-well
 | # | Value |
 |---|---|
-| 2 | 📈 Trajectory (views, layers, saved views, 3D view) |
+| 2 | 📈 Trajectory (views, layers, saved views, 3D view; dedicated plan-vs-actual HTML/PDF report) |
 | 3 | `core/trajectory_compare.py`, `core/survey_plan_deviation.py`, `core/trajectory_3d.py`, `core/trajectory_layers.py`, `core/trajectory_views.py` |
 | 4 | `directional.plan_vs_actual`, `m368.survey_plan_deviation` (SCREENING) |
 | 5 | m, deg |
@@ -212,7 +212,7 @@ did not change the area.
 | 10 | M700 §10–§11 |
 | 11 | M700 §11 |
 | 12 | **IMPLEMENTED — SCREENING** |
-| 13 | no reports dedicated to plan vs actual beyond the export paths |
+| 13 | M368 now exports self-contained HTML and PDF from the exact frozen survey/plan revisions, recording their identities and hashes plus the snapshot/result-payload hashes. It does not refresh sources or recompute during export; no declared tolerance means no within/outside judgement. The report is unsigned, centreline-only screening with no positional uncertainty or ISCWSA model. Automated synthetic export tests added; desktop/field acceptance remains pending. |
 | 14 | – |
 
 ## 11. Anti-collision screening
@@ -235,7 +235,7 @@ did not change the area.
 ## 12. Hydraulics and hole-cleaning workspace, scenario comparison
 | # | Value |
 |---|---|
-| 2 | ⚙️ Eng. Calc › hydraulics; hydraulics workflow dialog; Daily Report bit-hydraulics check |
+| 2 | ⚙️ Eng. Calc › hydraulics; hydraulics workflow dialog with **Compare saved cases…**; Daily Report bit-hydraulics check |
 | 3 | `core/hydraulics_engine.py`, `core/hydraulics_workflow.py`, `core/w13_hydraulics.py`, `core/ddr_hydraulics_check.py` |
 | 4 | `engine.hydraulics`, `m366.hydraulics_workflow` (SCREENING), `m314.ddr_bit_hydraulics_check`, `w13.hydraulics.circulating_system` |
 | 5 | SI or field units through `core.unit_manager` |
@@ -246,7 +246,7 @@ did not change the area.
 | 10 | M700 §14–§17 |
 | 11 | M700 §15 |
 | 12 | **IMPLEMENTED — SCREENING** |
-| 13 | Side-by-side comparison of saved scenarios is limited to the sensitivities and plan vs actual of M366 (roadmap R-5) |
+| 13 | A read-only side-by-side workspace now compares two saved M366 pressure-budget / hole-cleaning cases after replay and integrity checks. It shows all stored input/result fields, case and method versions, well/wellbore scope, explicit unit mismatches, and deltas only for numeric outputs with matching declared units. It does not alter or refresh either case or recommend a preferred scenario. M366 is now v3 for a full values+options+observed-data scenario SHA-256; v1/v2 result layouts remain replayable (legacy v1/v2 snapshots without the new hash retain their older values-only integrity boundary). Automated service/UI tests are added; native desktop/field acceptance remains pending. |
 | 14 | – |
 
 ## 13. Surge / swab
@@ -456,7 +456,7 @@ did not change the area.
 ## 25. Programs and procedures (W14 v2)
 | # | Value |
 |---|---|
-| 2 | 📋 Procedures › program builder |
+| 2 | 📋 Procedures › program builder (blank/legacy template, or **Guided draft from selected case…**) |
 | 3 | `core/procedure_program.py` |
 | 4 | `w14.program/1` schema |
 | 5 | structured steps, checklist, HSE, calculation references |
@@ -464,11 +464,11 @@ did not change the area.
 | 7 | insert-only revisions, four-eyes workflow |
 | 8 | Stale detection (`evaluate_reference`). **"Update stale references..."** proposes, for each STALE reference, the newest CURRENT case derived from it (any depth) or of the same calculator (`suggested_replacement`). It replaces only after the engineer confirms (`replace_reference`, pure); the change is kept only by saving a new revision. A changed survey/architecture or M130/M133 DDR source requires review; no reference is auto-updated and stored cases are never altered. |
 | 9 | own code |
-| 10 | M700 §58; `tests/test_procedure_stale_p16.py`; `tests/test_m133_mud_engineering.py::test_calc_history_and_program_references_track_mud_ddr_freshness` |
-| 11 | M700 §58; real MainWindow stale-reference journey; direct method-level test verifies a changed mud-report input marks the referenced case STALE |
+| 10 | M700 §58; `tests/test_procedure_stale_p16.py`; `tests/test_m133_mud_engineering.py::test_calc_history_and_program_references_track_mud_ddr_freshness`; `tests/test_m700_mission_foundations.py::test_w14_guided_draft_links_only_current_case_and_never_generates_setpoints`; `tests/test_m672_w14_program_journey.py::test_guided_draft_uses_the_selected_well_case_without_generating_an_operating_sequence` |
+| 11 | M700 §58; real MainWindow stale-reference journey; guided-draft UI journey from a case of the selected well; direct method-level test verifies a changed mud-report input marks the referenced case STALE (Qt journey remains subject to native/desktop verification) |
 | 12 | **IMPLEMENTED — INTEGRATED** |
-| 13 | "Approved" is a DrillMaster workflow state, not a signature (P16). Only supported source types with verifiable snapshots are freshness-checked; unlinked typed inputs remain NOT LINKED. |
-| 14 | Phase 16 stale-reference workflow now consumes the canonical, wellbore-scoped source assessment; source changes are reviewed and replaced only on explicit user confirmation and a new program revision. |
+| 13 | "Approved" is a DrillMaster workflow state, not a signature (P16). Only supported source types with verifiable snapshots are freshness-checked; unlinked typed inputs remain NOT LINKED. Guided drafts require explicitly selected CURRENT cases and attach the canonical case id, method/version and results hash. They create review-only engineering-basis steps; no operating sequence, pressure/rate/setpoint, barrier or site-specific HSE control is inferred. The editor shows the linked case scope, source-freshness/method warnings, checklist and an editable site-HSE-controls panel. Readiness blocks submission/approval until an operator-reviewed procedure step is added and the explicit no-HSE-controls placeholder is replaced. The normal revisioned four-eyes workflow remains in force. |
+| 14 | Phase 16 stale-reference workflow still consumes the canonical, wellbore-scoped source assessment; source changes are reviewed and replaced only on explicit user confirmation and a new program revision. New **Guided draft from selected case…** starts a well-specific, unsaved draft from one CURRENT stored calculation; freshness / result classification are visible, source limitations remain warnings, and the workspace does not auto-save or approve it. The service supports 1–25 same-well / same-wellbore cases; the current GUI starts from one selected case, with additional references added explicitly using Link case to step. |
 
 ## 26. AI / RAG knowledge assistant
 | # | Value |

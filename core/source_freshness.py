@@ -1,12 +1,12 @@
 """Read-only source freshness for stored results — no silent recalculation or history rewrite.
 
-Revision-linked calculations compare survey, architecture and directional-plan sources within their supported
-well / wellbore / plan lineage. M130 bit-run cost scenarios, M133 mud evaluations and M314 DDR hydraulics checks
-expose their frozen DDR source records here, using method-specific source checks without re-running the engineering
-method. Structured M70 case-lineage links are checked against D87 content fingerprints where the source table has
-an identity contract; a missing, replaced, changed or foreign source is distinguished, while legacy timestamp-only
-and unsupported source types stay NOT LINKED. The same canonical results appear in Calc History, the Well Workspace
-and W14.
+Revision-linked calculations compare only their pinned survey, architecture and directional-plan rows; a SQL
+aggregate counts newer compatible revisions without materialising every revision of a well. M130 bit-run cost
+scenarios, M133 mud evaluations and M314 DDR hydraulics checks expose their frozen DDR source records here, using
+method-specific source checks without re-running the engineering method. Structured M70 case-lineage links are
+checked against D87 content fingerprints where the source table has an identity contract; a missing, replaced,
+changed or foreign source is distinguished, while legacy timestamp-only and unsupported source types stay NOT
+LINKED. The same canonical results appear in Calc History, the Well Workspace and W14.
 
 * ``CURRENT``        - every source reference recognized by this service was assessable and matched its pin; this is
   not a claim that every engineering input has a source link;
@@ -119,8 +119,28 @@ def _models():
             DIRECTIONAL_PLAN: d.DirectionalPlanRevision}
 
 
+def _newer_revision_counts(session, model, ids, *, same_plan: bool = False) -> Dict[int, Tuple[int, Optional[int]]]:
+    """Count later compatible revisions with one aggregate query, without materialising revision history."""
+    from sqlalchemy import and_, func, or_
+    from sqlalchemy.orm import aliased
+
+    used = aliased(model)
+    later = aliased(model)
+    conditions = [later.well_id == used.well_id, later.revision > used.revision,
+                  or_(used.wellbore_id.is_(None), later.wellbore_id.is_(None),
+                      later.wellbore_id == used.wellbore_id)]
+    if same_plan:
+        conditions.append(later.plan_key == used.plan_key)
+    result = (session.query(used.id, func.count(later.id), func.max(later.revision))
+              .outerjoin(later, and_(*conditions))
+              .filter(used.id.in_(sorted(ids)))
+              .group_by(used.id).all())
+    return {rid: (int(count or 0), int(latest) if latest is not None else None)
+            for rid, count, latest in result}
+
+
 def _load(session, refs: Iterable[Tuple[str, int]]) -> Dict[str, Dict[int, Dict[str, Any]]]:
-    """Rows for referenced revisions and their comparable lineage: kind -> id -> scope / revision / parent."""
+    """Only load referenced revisions; use SQL aggregates for newer-source coverage, not full revision history."""
     models = _models()
     wanted: Dict[str, set] = {}
     for kind, rid in refs:
@@ -129,50 +149,32 @@ def _load(session, refs: Iterable[Tuple[str, int]]) -> Dict[str, Dict[int, Dict[
     for kind, ids in wanted.items():
         model = models[kind]
         rows[kind] = {}
+        if not ids:
+            continue
         if kind == DIRECTIONAL_PLAN:
-            used = (session.query(model.id, model.plan_key).filter(model.id.in_(sorted(ids))).all())
-            keys = sorted({key for _rid, key in used if key})
-            if not keys:
-                continue
-            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision, model.parent_id,
-                                  model.plan_key, model.results)
-            for rid, well, wellbore, number, parent, plan_key, results in query.filter(model.plan_key.in_(keys)):
+            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision, model.plan_key,
+                                  model.results).filter(model.id.in_(sorted(ids)))
+            for rid, well, wellbore, number, plan_key, results in query.all():
                 result_sha = results.get("result_sha256") if isinstance(results, dict) else None
                 rows[kind][rid] = {"well_id": well, "wellbore_id": wellbore, "revision": number,
-                                   "parent_id": parent, "plan_key": plan_key, "result_sha256": result_sha}
-            continue
-        used = session.query(model.id, model.well_id).filter(model.id.in_(sorted(ids))).all()
-        wells = sorted({w for _i, w in used})
-        if not wells:
-            continue
-        if kind == SURVEY:
-            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision, model.parent_id,
-                                  model.stations_sha256)
-            for rid, well, wellbore, number, parent, stations_sha in query.filter(model.well_id.in_(wells)):
+                                   "plan_key": plan_key, "result_sha256": result_sha}
+        elif kind == SURVEY:
+            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision,
+                                  model.stations_sha256).filter(model.id.in_(sorted(ids)))
+            for rid, well, wellbore, number, stations_sha in query.all():
                 rows[kind][rid] = {"well_id": well, "wellbore_id": wellbore, "revision": number,
-                                   "parent_id": parent, "stations_sha256": stations_sha}
+                                   "stations_sha256": stations_sha}
         else:
-            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision, model.parent_id)
-            for rid, well, wellbore, number, parent in query.filter(model.well_id.in_(wells)):
-                rows[kind][rid] = {"well_id": well, "wellbore_id": wellbore, "revision": number,
-                                   "parent_id": parent}
+            query = session.query(model.id, model.well_id, model.wellbore_id, model.revision).filter(
+                model.id.in_(sorted(ids)))
+            for rid, well, wellbore, number in query.all():
+                rows[kind][rid] = {"well_id": well, "wellbore_id": wellbore, "revision": number}
+        stats = _newer_revision_counts(session, model, ids, same_plan=(kind == DIRECTIONAL_PLAN))
+        for rid, (count, latest) in stats.items():
+            if rid in rows[kind]:
+                rows[kind][rid]["newer_count"] = count
+                rows[kind][rid]["latest_newer_revision"] = latest
     return rows
-
-
-def _descends(rows: Dict[int, Dict[str, Any]], child: int, ancestor: int) -> bool:
-    seen = set()
-    while child is not None and child not in seen:
-        if child == ancestor:
-            return True
-        seen.add(child)
-        child = (rows.get(child) or {}).get("parent_id")
-    return False
-
-
-def _same_bore(used: Optional[int], other: Optional[int]) -> bool:
-    """A revision of ANOTHER wellbore of the same well is not a newer source; a revision without a wellbore (well
-    level) is, and a used revision without a wellbore is compared with every revision of the well."""
-    return used is None or other is None or used == other
 
 
 def _plan_pin(entry) -> Tuple[Optional[str], Optional[int], Optional[str]]:
@@ -251,32 +253,19 @@ def _assess_ref(rows: Dict[int, Dict[str, Any]], kind: str, rid: int, entry=None
             return SourceState(kind, rid, SOURCE_CHANGED,
                                f"Directional plan revision id {rid} no longer matches the plan-results SHA-256 "
                                "captured with the calculation; the stored result was NOT recalculated.")
-    if kind == DIRECTIONAL_PLAN:
-        plan_key = used.get("plan_key")
-        newer = sorted(((r["revision"], i) for i, r in rows.items()
-                        if r.get("plan_key") == plan_key and r["well_id"] == used["well_id"]
-                        and r["revision"] > used["revision"]
-                        and _same_bore(used["wellbore_id"], r["wellbore_id"])))
-    else:
-        newer = sorted(((r["revision"], i) for i, r in rows.items()
-                        if r["well_id"] == used["well_id"] and r["revision"] > used["revision"]
-                        and _same_bore(used["wellbore_id"], r["wellbore_id"])))
-    if not newer:
+    newer_count = int(used.get("newer_count") or 0)
+    latest_number = used.get("latest_newer_revision")
+    if newer_count == 0 or latest_number is None:
         return SourceState(kind, rid, CURRENT, f"Uses {label} revision {used['revision']} (the newest).")
-    latest_number, latest_id = newer[-1]
     if kind == DIRECTIONAL_PLAN:
-        relation = ("a later revision of the same plan" if _descends(rows, latest_id, rid)
-                    else "a later revision on another branch of the same plan")
         return SourceState(kind, rid, SOURCE_CHANGED,
-                           f"Uses directional plan revision {used['revision']}; {len(newer)} newer revision(s) of "
-                           f"that plan exist, the newest is revision {latest_number} ({relation}). The stored result "
-                           "was NOT recalculated: review it and re-run explicitly if the change matters.")
-    relation = ("a correction / continuation of the one used" if _descends(rows, latest_id, rid)
-                else "on another branch, not derived from the one used")
+                           f"Uses directional plan revision {used['revision']}; {newer_count} newer revision(s) of "
+                           f"that plan exist, the newest is revision {latest_number}. The stored result was NOT "
+                           "recalculated: review it and re-run explicitly if the change matters.")
     return SourceState(kind, rid, SOURCE_CHANGED,
-                       f"Uses {label} revision {used['revision']}; {len(newer)} newer revision(s) exist, the newest "
-                       f"is revision {latest_number} ({relation}). The stored result was NOT recalculated: review "
-                       "it and re-run explicitly if the change matters.")
+                       f"Uses {label} revision {used['revision']}; {newer_count} newer revision(s) exist, the newest "
+                       f"is revision {latest_number}. The stored result was NOT recalculated: review it and re-run "
+                       "explicitly if the change matters.")
 
 
 def _assess_ddr_sources(db, entries) -> Dict[str, SourceState]:

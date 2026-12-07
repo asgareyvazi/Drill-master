@@ -35,6 +35,8 @@ Rules
 * ``submit`` and ``approve`` need a ready program (``readiness``): valid structure, every legacy-template number
   resolved for this well, and every calculation reference CURRENT (not STALE, MISSING, ALTERED, FOREIGN_WELL or
   NOT_WELL_SPECIFIC). SCREENING / WORKSHEET / TRAINING AID references stay as visible warnings.
+* A guided engineering-case draft is blocked until an operator-reviewed procedure step is added and its explicit
+  no-site-controls HSE placeholder is replaced. The generated engineering-basis review step is not an operating step.
 * "Approved" is a DrillMaster workflow state recorded by a named user. It is NOT a signature (P16), NOT field
   acceptance and NOT a regulatory approval.
 
@@ -87,6 +89,13 @@ CURRENT, STALE, MISSING, ALTERED, FOREIGN_WELL, NOT_WELL_SPECIFIC = (
     "CURRENT", "STALE", "MISSING", "ALTERED", "FOREIGN_WELL", "NOT_WELL_SPECIFIC")
 BLOCKING_REF_STATES = frozenset({STALE, MISSING, ALTERED, FOREIGN_WELL, NOT_WELL_SPECIFIC})
 CAUTION_LABELS = ("SCREENING", "WORKSHEET", "TRAINING AID", "PLANNING AID", "REFERENCE-ONLY")
+
+# A guided case-basis draft is intentionally incomplete: it is review material, not an operational sequence.
+GUIDED_DRAFT_PHASE = "Engineering basis review"
+GUIDED_DRAFT_ACTIVITY_PREFIX = "Review saved engineering case #"
+GUIDED_DRAFT_HSE_PLACEHOLDER = (
+    "No site-specific hazards, barriers or controls are inferred. Add and review the approved well-specific HSE "
+    "controls before submission.")
 
 MAX_STEPS = 500
 MAX_TEXT = 4000
@@ -265,6 +274,78 @@ def content_from_template(template: Dict[str, Any]) -> Dict[str, Any]:
     content["hse"] = [str(h) for h in template.get("template_hse_json") or []]
     content["template"] = {"name": klass["name"], "template_sha256": klass["template_sha256"],
                            "classification": LEGACY_CLASSIFICATION}
+    return normalise(content)
+
+
+def content_from_engineering_cases(db, well_id: int, case_ids, *, title: Optional[str] = None,
+                                   procedure_type: str = "") -> Dict[str, Any]:
+    """Start an explicitly non-operational W14 draft from selected, CURRENT saved engineering cases.
+
+    Each saved case becomes a review-only step with the canonical hash-pinned calculation reference. No engineering
+    result is copied into activity text as a setpoint; no work sequence, safety barrier, or procedure is inferred.
+    The caller still needs to review/edit the draft, add site-specific controls, and use the ordinary four-eyes flow.
+    """
+    from core import calculation_cases as cc
+    from core.database import Well
+
+    if isinstance(well_id, bool) or not isinstance(well_id, int):
+        raise ProgramError("VALIDATION", "a selected well id is required for an engineering-aware draft")
+    if not isinstance(case_ids, (list, tuple)) or not case_ids or len(case_ids) > 25:
+        raise ProgramError("VALIDATION", "select between 1 and 25 saved engineering cases")
+    if any(isinstance(case_id, bool) or not isinstance(case_id, int) for case_id in case_ids):
+        raise ProgramError("VALIDATION", "every selected saved case needs an integer id")
+    if len(set(case_ids)) != len(case_ids):
+        raise ProgramError("VALIDATION", "a saved engineering case may be selected only once")
+    with db.session_scope() as session:
+        well = session.get(Well, well_id)
+        if well is None:
+            raise ProgramError("NOT_FOUND", f"well {well_id} does not exist")
+        well_name = str(well.name)
+    cases = [cc.get_case(db, case_id) for case_id in case_ids]
+    for case in cases:
+        if case.get("well_id") != well_id:
+            raise ProgramError("VALIDATION", f"case #{case['id']} belongs to well {case.get('well_id')}, "
+                                              f"not selected well {well_id}")
+    wellbores = {case.get("wellbore_id") for case in cases}
+    if len(wellbores) > 1:
+        raise ProgramError("VALIDATION", "selected cases span different wellbores; create separate drafts so scope "
+                                          "is not blended")
+
+    content = blank_content(title or f"{well_name} — engineering-supported program draft", procedure_type)
+    content["objective"] = (
+        f"Draft for {well_name}, assembled from explicitly selected saved engineering calculation cases. "
+        "This builder does not generate an operational sequence or infer numerical setpoints. Review the linked "
+        "case scope, method limits, units and source freshness; add the approved operating procedure and site-specific "
+        "controls before submission.")
+    for case in cases:
+        reference = reference_for_case(db, case["id"])
+        assessment = evaluate_reference(db, well_id, reference)
+        if assessment["state"] != CURRENT:
+            reasons = "; ".join(assessment.get("reasons") or ()) or assessment["state"]
+            raise ProgramError("VALIDATION", f"case #{case['id']} is {assessment['state']} and cannot seed this "
+                                              f"draft: {reasons}")
+        scope = (f"wellbore {case['wellbore_id']}" if case.get("wellbore_id") is not None else
+                 "well-level scope; no wellbore is recorded")
+        label = assessment.get("label") or "method label not declared"
+        freshness = assessment.get("source_freshness") or "NOT ASSESSED"
+        caution = (f"Review only. {label}; source freshness {freshness}. No operating value was copied or inferred. "
+                   "Confirm this case's applicability and limits before use.")
+        activity = (f"Review saved engineering case #{case['id']}: {case['name']} "
+                    f"({case['method']} {case['method_version']}) — {scope}.")
+        content["steps"].append(new_step(activity, phase=GUIDED_DRAFT_PHASE, caution=caution,
+                                         calc_refs=[reference]))
+    content["checklist"] = [
+        {"category": "Engineering basis", "item": "Confirm every linked case is for the intended wellbore, section, "
+                                                     "depth interval, units and operation.", "responsible": "",
+         "legacy_flags": []},
+        {"category": "Engineering basis", "item": "Review method applicability, result classification, limits "
+                                                     "and freshness; re-run or replace a stale case before use.",
+         "responsible": "", "legacy_flags": []},
+        {"category": "Operations", "item": "Insert the approved operator procedure, hold points, acceptance "
+                                               "criteria and responsible roles; none are inferred by this draft.",
+         "responsible": "", "legacy_flags": []},
+    ]
+    content["hse"] = [GUIDED_DRAFT_HSE_PLACEHOLDER]
     return normalise(content)
 
 
@@ -604,6 +685,15 @@ def readiness(db, well_id: int, content: Dict[str, Any]) -> Dict[str, List[str]]
         return {"blocking": [str(exc)], "warnings": []}
     if not content["steps"]:
         blocking.append("the program has no steps")
+    guided_case_steps = [step for step in content["steps"]
+                         if step.get("phase") == GUIDED_DRAFT_PHASE and
+                         step.get("activity", "").startswith(GUIDED_DRAFT_ACTIVITY_PREFIX)]
+    if guided_case_steps and len(guided_case_steps) == len(content["steps"]):
+        blocking.append("the guided engineering-case draft is review-only, not an operational sequence; add the "
+                        "operator-reviewed procedure steps before submission or approval")
+    if GUIDED_DRAFT_HSE_PLACEHOLDER in content["hse"]:
+        blocking.append("the guided engineering-case draft has no site-specific HSE controls; replace its explicit "
+                        "placeholder before submission or approval")
     for number, step in enumerate(content["steps"], 1):
         for flag in step["legacy_flags"]:
             if not flag["resolution"].strip():

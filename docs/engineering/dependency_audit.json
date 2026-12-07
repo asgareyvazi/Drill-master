@@ -147,7 +147,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 87,
+    "evidence_tests": 88,
     "licence": "own code (product licence)",
     "method_id": "engine.casing",
     "status": "IMPLEMENTED",
@@ -213,6 +213,7 @@
      "test_m50_verifier.py",
      "test_m52_sentence_support.py",
      "test_m56_calculator_finder.py",
+     "test_m700_mission_foundations.py",
      "test_m74_well_architecture.py",
      "test_m76_engineering_labels.py",
      "test_m89_architecture_casing_cement.py",
@@ -478,11 +479,12 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 4,
+    "evidence_tests": 5,
     "licence": "own code (product licence)",
     "method_id": "m368.survey_plan_deviation",
     "status": "IMPLEMENTED",
     "tests": [
+     "test_m368_deviation_report.py",
      "test_m368_survey_plan_deviation.py",
      "test_m375_main_window_journey.py",
      "test_m376_qt_lifecycle.py",
@@ -610,7 +612,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 6,
+    "evidence_tests": 7,
     "licence": "own code (product licence)",
     "method_id": "m366.hydraulics_workflow",
     "status": "IMPLEMENTED",
@@ -620,7 +622,8 @@
      "test_m376_qt_lifecycle.py",
      "test_m387_shared_well_context.py",
      "test_m388_units_contract.py",
-     "test_m415_m427_engineering_services.py"
+     "test_m415_m427_engineering_services.py",
+     "test_m700_mission_foundations.py"
     ]
    },
    {
@@ -816,7 +819,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 39,
+    "evidence_tests": 40,
     "licence": "own code (product licence)",
     "method_id": "survey.azimuth_transform",
     "status": "IMPLEMENTED",
@@ -847,6 +850,7 @@
      "test_m571_integrity_sweep.py",
      "test_m655_witsml_hardening.py",
      "test_m665_w14_program.py",
+     "test_m700_mission_foundations.py",
      "test_m72_survey_ui.py",
      "test_m72_surveys_solver.py",
      "test_m74_well_architecture.py",
@@ -864,7 +868,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 39,
+    "evidence_tests": 40,
     "licence": "own code (product licence)",
     "method_id": "survey.datum_transform",
     "status": "IMPLEMENTED",
@@ -895,6 +899,7 @@
      "test_m571_integrity_sweep.py",
      "test_m655_witsml_hardening.py",
      "test_m665_w14_program.py",
+     "test_m700_mission_foundations.py",
      "test_m72_survey_ui.py",
      "test_m72_surveys_solver.py",
      "test_m74_well_architecture.py",
@@ -912,7 +917,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 39,
+    "evidence_tests": 40,
     "licence": "own code (product licence)",
     "method_id": "survey.revision",
     "status": "IMPLEMENTED",
@@ -943,6 +948,7 @@
      "test_m571_integrity_sweep.py",
      "test_m655_witsml_hardening.py",
      "test_m665_w14_program.py",
+     "test_m700_mission_foundations.py",
      "test_m72_survey_ui.py",
      "test_m72_surveys_solver.py",
      "test_m74_well_architecture.py",
@@ -1930,7 +1936,7 @@
    "file": "core/procedure_program.py",
    "guarded": false,
    "lines": [
-    870
+    960
    ],
    "module": "PySide6"
   },
@@ -1988,6 +1994,14 @@
    "guarded": false,
    "lines": [
     18
+   ],
+   "module": "PySide6"
+  },
+  {
+   "file": "core/survey_plan_deviation.py",
+   "guarded": false,
+   "lines": [
+    417
    ],
    "module": "PySide6"
   },
@@ -2206,6 +2220,14 @@
    "guarded": false,
    "lines": [
     24
+   ],
+   "module": "PySide6"
+  },
+  {
+   "file": "dialogs/hydraulics_case_comparison_dialog.py",
+   "guarded": false,
+   "lines": [
+    11
    ],
    "module": "PySide6"
   },
@@ -3583,6 +3605,15 @@
    "guarded": false,
    "lines": [
     33
+   ],
+   "module": "sqlalchemy"
+  },
+  {
+   "file": "core/source_freshness.py",
+   "guarded": false,
+   "lines": [
+    124,
+    125
    ],
    "module": "sqlalchemy"
   },

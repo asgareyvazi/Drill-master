@@ -14,7 +14,7 @@ from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
                                QTableWidget,
-                               QTableWidgetItem, QVBoxLayout)
+                               QTableWidgetItem, QTabWidget, QVBoxLayout)
 
 from core import procedure_program as pp
 
@@ -86,9 +86,15 @@ class ProcedureProgramDialog(QDialog):
         self.case_combo = QComboBox()
         self.add_ref_btn = QPushButton("Link case to step")
         self.add_ref_btn.clicked.connect(self.link_case)
+        self.guided_draft_btn = QPushButton("Guided draft from selected case…")
+        self.guided_draft_btn.setToolTip(
+            "Create a review-only draft for this well from a CURRENT saved engineering case. No setpoints or "
+            "operational sequence are generated.")
+        self.guided_draft_btn.clicked.connect(self.draft_from_selected_case)
         refs.addWidget(QLabel("Calculation case of this well:"))
         refs.addWidget(self.case_combo, 1)
         refs.addWidget(self.add_ref_btn)
+        refs.addWidget(self.guided_draft_btn)
         self.update_refs_btn = QPushButton("Update stale references...")
         self.update_refs_btn.setToolTip("Replace references to superseded calculations with the current case of this "
                                         "well (you confirm each change; save a revision to keep it)")
@@ -112,10 +118,23 @@ class ProcedureProgramDialog(QDialog):
         self.status = QLabel("Select a program or create one.")
         self.status.setWordWrap(True)
         right.addWidget(self.status)
+        self.review_tabs = QTabWidget()
         self.warnings = QPlainTextEdit()
+        self.warnings.setObjectName("programReadinessWarnings")
         self.warnings.setReadOnly(True)
-        self.warnings.setMaximumHeight(120)
-        right.addWidget(self.warnings)
+        self.review_tabs.addTab(self.warnings, "Readiness / freshness")
+        self.checklist_view = QPlainTextEdit()
+        self.checklist_view.setObjectName("programHumanReviewChecklist")
+        self.checklist_view.setReadOnly(True)
+        self.review_tabs.addTab(self.checklist_view, "Human review checklist")
+        self.hse_edit = QPlainTextEdit()
+        self.hse_edit.setObjectName("programSiteSpecificHseControls")
+        self.hse_edit.setPlaceholderText("Replace the guided-draft notice with approved, well-specific HSE controls. "
+                                         "Enter one control or hazard/barrier note per line.")
+        self.hse_edit.textChanged.connect(self._refresh_state)
+        self.review_tabs.addTab(self.hse_edit, "Site-specific HSE controls")
+        self.review_tabs.setMaximumHeight(180)
+        right.addWidget(self.review_tabs)
         note = QLabel(pp.NOT_SIGNED_NOTE)
         note.setWordWrap(True)
         right.addWidget(note)
@@ -157,6 +176,33 @@ class ProcedureProgramDialog(QDialog):
         self._show()
         self.status.setText("New program - not saved yet.")
 
+    def draft_from_selected_case(self) -> Optional[dict]:
+        """Build a review-only draft linked to one explicit, current case of this well."""
+        case_id = self.case_combo.currentData()
+        if case_id is None:
+            self.status.setText("Guided draft not created: select a saved engineering case for this well first.")
+            return None
+        if (self.head is not None or self.content.get("steps") or self.content.get("title")) and not self.ask_confirm(
+                "Start a guided draft", "Replace the current editor content with a new guided draft? "
+                "Unsaved changes will not be retained."):
+            return None
+        try:
+            content = pp.content_from_engineering_cases(self.db, self.well_id, [int(case_id)])
+        except (pp.ProgramError, LookupError, ValueError) as exc:
+            self.status.setText(f"Guided draft not created: {exc}")
+            return None
+        self.head = None
+        self.content = content
+        self.template_combo.setCurrentIndex(0)
+        self._show()
+        self.review_tabs.setCurrentWidget(self.hse_edit)
+        self.programs.clearSelection()
+        self.status.setText(
+            f"Guided well-specific draft from saved case #{case_id}. Review-only reference is attached; no "
+            "operational sequence or numeric setpoint was generated. Replace the visible HSE notice with "
+            "site-specific controls and add operator-reviewed procedure steps before submission.")
+        return content
+
     # ---- table <-> content -----------------------------------------------------------------------------------------
     def _show(self) -> None:
         c = self.content
@@ -191,6 +237,12 @@ class ProcedureProgramDialog(QDialog):
                     if i + 1 in blocking:
                         item.setBackground(QBrush(BLOCKING_REF_BRUSH))
                 self.table.setItem(i, col, item)
+        checklist_lines = [f"{item.get('category') or 'Review'} — {item.get('item')}"
+                           + (f" (responsible: {item['responsible']})" if item.get("responsible") else "")
+                           for item in c.get("checklist") or []]
+        self.checklist_view.setPlainText("\n".join(checklist_lines) if checklist_lines else
+                                         "No checklist has been recorded; add human-reviewed steps before submission.")
+        self.hse_edit.setPlainText("\n".join(c.get("hse") or []))
         self.history_list.clear()
         if self.head is not None:
             for r in pp.history(self.db, self.head["program_key"]):
@@ -202,6 +254,7 @@ class ProcedureProgramDialog(QDialog):
         c = copy.deepcopy(self.content)
         c["title"], c["procedure_type"] = self.title_edit.text(), self.type_edit.text()
         c["objective"] = self.objective_edit.text()
+        c["hse"] = [line.strip() for line in self.hse_edit.toPlainText().splitlines() if line.strip()]
         for i, step in enumerate(c["steps"]):
             for j, key in enumerate(TEXT_KEYS):
                 item = self.table.item(i, j)
@@ -214,7 +267,7 @@ class ProcedureProgramDialog(QDialog):
         status = self.head["status"] if self.head else None
         editable = status is None or status in EDITABLE
         allowed = pp.TRANSITIONS.get(status, {}) if status else {}
-        for w in (self.title_edit, self.type_edit, self.objective_edit):
+        for w in (self.title_edit, self.type_edit, self.objective_edit, self.hse_edit):
             w.setReadOnly(not editable)
         self.update_refs_btn.setEnabled(editable)
         self.table.setEditTriggers(QTableWidget.AllEditTriggers if editable else QTableWidget.NoEditTriggers)

@@ -83,10 +83,11 @@ def test_calculation_freshness_scan_is_bounded_and_discloses_partial_scope(env, 
 
     area = _by_key(ww.overview(manager, ids["A"][0]))["calculations"]
     assert observed == {"requested_limit": ww.FRESHNESS_SCAN_LIMIT, "assessed": ww.FRESHNESS_SCAN_LIMIT}
-    assert area.state == ww.OK
+    assert area.state == ww.ATTENTION
     assert area.summary == (f"{total} result(s); source changed: 0, source replaced: 0, source foreign: 0, "
-                            f"source missing: 0, current: {ww.FRESHNESS_SCAN_LIMIT}, not linked: 0 "
-                            f"(sources checked for the newest {ww.FRESHNESS_SCAN_LIMIT})")
+                            f"source missing: 0, current: {ww.FRESHNESS_SCAN_LIMIT}, not linked: 0; "
+                            f"overview freshness checked {ww.FRESHNESS_SCAN_LIMIT} of {total}; 17 older result(s) "
+                            "not checked here—open paginated Calculation History to access and review every record")
 
 
 def test_populated_well_states_summaries_and_targets(env):
@@ -143,10 +144,10 @@ def test_populated_well_states_summaries_and_targets(env):
     assert got["formations"].state == ww.OK and got["formations"].summary.startswith(
         "1 formation report(s); 2 named interval(s) in reports; 2 interval(s) in the newest architecture")
     calc = got["calculations"]
-    assert calc.state == ww.OK
+    assert calc.state == ww.ATTENTION
     # 3 results: the case, the survey revision and the architecture revision (both are history entries)
     assert calc.summary == ("3 result(s); source changed: 0, source replaced: 0, source foreign: 0, source missing: 0, "
-                           "current: 2, not linked: 1")
+                           "current: 2, not linked: 1; overview freshness checked all 3 result(s)")
 
     sr.save_revision(manager, well, J + [{"md": 900.0, "inc": 40.0, "azi": 5.0}], mode="replace",
                      parent_id=first["id"], depth_datum="RKB", azimuth_reference="true")
@@ -207,7 +208,7 @@ def test_workspace_counts_replaced_and_foreign_lineage_findings(env):
     area = _by_key(ww.overview(manager, well_a))["calculations"]
     assert area.state == ww.ATTENTION
     assert area.summary == ("3 result(s); source changed: 0, source replaced: 1, source foreign: 1, "
-                            "source missing: 0, current: 0, not linked: 1")
+                            "source missing: 0, current: 0, not linked: 1; overview freshness checked all 3 result(s)")
 
 
 def test_well_info_workspace_panel_navigates_in_the_main_window(window):  # noqa: F811
@@ -223,7 +224,8 @@ def test_well_info_workspace_panel_navigates_in_the_main_window(window):  # noqa
     # the fixture stores one calculation case and one directional plan revision for the well (both history)
     assert panel.table.item(row, 2).text() == (
         "2 result(s); source changed: 0, source replaced: 0, source foreign: 0, source missing: 0, current: 0, "
-        "not linked: 2")
+        "not linked: 2; overview freshness checked all 2 result(s)")
+    assert panel.table.item(row, 1).text() == "ATTENTION"
     plans = [a.key for a in panel.areas].index("plans")
     assert panel.table.item(plans, 1).text() == "OK" and panel.table.item(plans, 2).text() == "1 plan revision(s)"
     panel.table.selectRow(row)

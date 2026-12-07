@@ -31,11 +31,14 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 CONTRACT = "hydraulics-workflow-v1"
 METHOD_ID = "m366.hydraulics_workflow"
 METHOD_VERSION_V1 = "M366 v1 (W13 circulating-system engine; budget, pump limits, flow/nozzle sensitivity, plan vs actual)"
-# M422: v2 stores the carrying capacity index as a first-class result with its provenance (rheology source, n, K,
-# annular velocity, MW, inclination, method). The calculation is unchanged; v1 cases replay with the v1 payload.
-METHOD_VERSION = ("M366 v2 (W13 circulating-system engine; budget, pump limits, flow/nozzle sensitivity, plan vs actual; "
-                  "M422 CCI result fields)")
-REPLAYABLE_VERSIONS = (METHOD_VERSION_V1, METHOD_VERSION)
+# M422: v2 stores carrying-capacity-index provenance as first-class result fields.
+METHOD_VERSION_V2 = ("M366 v2 (W13 circulating-system engine; budget, pump limits, flow/nozzle sensitivity, plan vs actual; "
+                     "M422 CCI result fields)")
+# M700: v3 additionally fingerprints the complete frozen scenario (values + sensitivity declarations + observed data).
+# Calculation formulas and the v1/v2 result layouts remain unchanged for old history replay.
+METHOD_VERSION = ("M366 v3 (W13 circulating-system engine; budget, pump limits, flow/nozzle sensitivity, plan vs actual; "
+                  "M422 CCI fields; M700 full scenario integrity)")
+REPLAYABLE_VERSIONS = (METHOD_VERSION_V1, METHOD_VERSION_V2, METHOD_VERSION)
 CCI_METHOD = "Robinson-Morgan carrying capacity index (2004), SCREENING; applies at <= 35 deg maximum inclination"
 LABEL = "SCREENING — PRESSURE BUDGET AND SENSITIVITY — NOT FIELD-CALIBRATED"
 CALCULATOR = "Hydraulics workflow"
@@ -121,6 +124,51 @@ def freeze(values: Mapping[str, Any]) -> Dict[str, Any]:
 
 def values_sha256(values: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(dict(values), sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def snapshot_sha256(snapshot: Mapping[str, Any]) -> str:
+    """Content identity of the whole saved scenario, including sensitivity options and observed values."""
+    return hashlib.sha256(json.dumps(dict(snapshot), sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                                     allow_nan=False).encode("utf-8")).hexdigest()
+
+
+_SNAPSHOT_VALUE_UNITS = {
+    "pumps.output_bbl_stk": "bbl/stk", "pumps.spm": "strokes/min", "pumps.max_pressure": "psi",
+    "pumps.hp": "hp", "pipes.od": "in", "pipes.id": "in", "pipes.length": "m", "pipes.weight": "lb/ft",
+    "casings.od": "in", "casings.id": "in", "casings.from": "m", "casings.to": "m",
+    "nozzles.size": "32nds in", "nozzles.qty": "count", "mw": "pcf", "pv": "cP", "yp": "lb/100 ft²",
+    "t600": "dial reading", "t300": "dial reading", "t6": "dial reading", "t3": "dial reading",
+    "standpipe_length": "m", "standpipe_id": "in", "hose_length": "m", "hose_id": "in",
+    "bit_diameter": "in", "kop": "m", "eob": "m", "max_inc": "deg", "build_rate": "deg/30 m",
+    "bit_depth": "m",
+}
+
+
+def snapshot_input_unit(path: str) -> Optional[str]:
+    """W13/M366 display unit for a numeric-only scenario path; ``None`` means no unit is assumed.
+
+    M366 v3 keeps these page values and declared options numeric-only so its calculation snapshot stays byte-compatible.
+    This mapping is display metadata, not part of the frozen case, and must not be used for conversion or delta
+    eligibility. Stored result envelopes remain the authority for numeric result deltas.
+    """
+    if not isinstance(path, str):
+        return None
+    parts = path.split(".")
+    if len(parts) >= 3 and parts[:2] == ["snapshot", "values"]:
+        group = parts[2]
+        if group in {"pumps", "pipes", "casings", "nozzles"}:
+            field = parts[-1]
+            return _SNAPSHOT_VALUE_UNITS.get(f"{group}.{field}")
+        return _SNAPSHOT_VALUE_UNITS.get(parts[-1])
+    if len(parts) >= 3 and parts[:2] == ["snapshot", "options"]:
+        option = parts[2]
+        if option == "flow_rates":
+            return "gpm"
+        if option in {"observed_spp_psi", "spp_tolerance_psi"}:
+            return "psi"
+        if option == "nozzle_sets" and len(parts) >= 6:
+            return "32nds in" if parts[-1] == "0" else "count" if parts[-1] == "1" else None
+    return None
 
 
 def classify_component(type_text: str) -> str:
@@ -432,7 +480,8 @@ def case_payload(result: Mapping[str, Any], version: str = METHOD_VERSION) -> Tu
     snap = result["snapshot"]
     inputs = {"snapshot": {"value": snap, "unit": "", "label": "frozen W13 hydraulics inputs and workflow options",
                            "source": "SNAPSHOT"},
-              "values_sha256": {"value": result["values_sha256"], "unit": "", "label": "inputs SHA-256"},
+              "snapshot_sha256": {"value": snapshot_sha256(snap), "unit": "", "label": "full scenario snapshot SHA-256"},
+              "values_sha256": {"value": result["values_sha256"], "unit": "", "label": "hydraulics page values SHA-256"},
               "observed_spp_psi": {"value": snap["options"]["observed_spp_psi"], "unit": "psi",
                                    "label": "observed standpipe pressure",
                                    "source": "OBSERVED" if snap["options"]["observed_spp_psi"] is not None
@@ -510,19 +559,54 @@ def save_case(db, result: Mapping[str, Any], *, well_id: Optional[int], user_id:
 
 
 def replay_results(inputs: Mapping[str, Any], version: str = METHOD_VERSION) -> Dict[str, Any]:
-    """Re-run a saved case from its frozen snapshot after the SHA-256 check (raises ValueError if it fails)."""
+    """Re-run a saved case from its frozen snapshot after the available integrity checks."""
     snap = inputs["snapshot"]["value"] if isinstance(inputs.get("snapshot"), dict) else None
     if not isinstance(snap, dict) or not isinstance(snap.get("values"), dict):
         raise ValueError("the case holds no frozen hydraulics snapshot")
+    full_fingerprint = inputs.get("snapshot_sha256", {}).get("value")
+    if full_fingerprint is None and version == METHOD_VERSION:
+        raise IntegrityError("the current hydraulics case is missing its full scenario snapshot SHA-256")
+    if full_fingerprint is not None:
+        if not isinstance(full_fingerprint, str) or snapshot_sha256(snap) != full_fingerprint:
+            raise IntegrityError("the frozen hydraulics scenario does not match its SHA-256")
     stored_sha = inputs.get("values_sha256", {}).get("value")
     if values_sha256(snap["values"]) != stored_sha:
-        raise IntegrityError("the frozen hydraulics inputs fail their SHA-256 check")
+        raise IntegrityError("the frozen hydraulics input values do not match their SHA-256")
     options = snap.get("options") or {}
     result = evaluate(snap["values"], flow_rates=options.get("flow_rates") or [],
                       nozzle_sets=options.get("nozzle_sets") or [],
                       observed_spp_psi=options.get("observed_spp_psi"),
                       spp_tolerance_psi=options.get("spp_tolerance_psi"))
     return case_payload(result, version)[1]
+
+
+def compare_saved_cases(db, case_a_id: int, case_b_id: int) -> Dict[str, Any]:
+    """Read, integrity-check, and compare two immutable M366 cases; nothing is written or source-refreshed."""
+    from core import calculation_cases as cc
+    from core import history_replay as hr
+
+    if (isinstance(case_a_id, bool) or not isinstance(case_a_id, int) or
+            isinstance(case_b_id, bool) or not isinstance(case_b_id, int)):
+        raise WorkflowError("select two saved hydraulics case ids")
+    if case_a_id == case_b_id:
+        raise WorkflowError("select two different saved cases")
+    cases = (cc.get_case(db, case_a_id), cc.get_case(db, case_b_id))
+    for case in cases:
+        if case.get("method") != METHOD_ID or case.get("calculator") != CALCULATOR:
+            raise WorkflowError(f"case #{case['id']} is not a saved {CALCULATOR} case")
+    checks = tuple(hr.verify(db, METHOD_ID, case["inputs"], case["results"], case["method_version"])
+                   for case in cases)
+    if any(check.get("status") in {"UNREADABLE", "NOT_REPRODUCIBLE"} for check in checks):
+        return {"status": "NOT COMPARABLE", "cases": cases, "checks": checks,
+                "detail": "At least one saved case failed integrity or replay eligibility checks; no comparison "
+                          "was produced."}
+    comparison = cc.compare_cases(*cases)
+    return {"status": "COMPARABLE", "cases": cases, "checks": checks, "comparison": comparison,
+            "same_well": cases[0].get("well_id") == cases[1].get("well_id"),
+            "same_wellbore": cases[0].get("wellbore_id") == cases[1].get("wellbore_id"),
+            "same_version": cases[0].get("method_version") == cases[1].get("method_version"),
+            "detail": "Stored snapshots and result payloads are compared; no well source is refreshed, no case is "
+                      "modified, and differences do not declare an engineering preference."}
 
 
 class IntegrityError(ValueError):

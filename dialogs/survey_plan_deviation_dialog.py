@@ -13,8 +13,8 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, Optional
 
-from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTableWidget,
-                               QTableWidgetItem, QTabWidget, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout)
 
 from core import survey_plan_deviation as spd
 
@@ -33,7 +33,7 @@ class SurveyPlanDeviationDialog(QDialog):
                  parent=None):
         super().__init__(parent)
         self.setWindowTitle("Plan vs actual survey — centreline deviation (SCREENING)")
-        self.resize(940, 600)
+        self.resize(1080, 640)
         self.db, self.survey_id, self.plan_id = db, survey_id, plan_id
         self.well_id, self.user_id = well_id, user_id
         self.result: Optional[Dict[str, Any]] = None
@@ -55,8 +55,16 @@ class SurveyPlanDeviationDialog(QDialog):
         self.save_btn = QPushButton("Save as calculation case")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._save_clicked)
+        self.export_html_btn = QPushButton("Export HTML report…")
+        self.export_pdf_btn = QPushButton("Export PDF report…")
+        self.export_html_btn.setEnabled(False)
+        self.export_pdf_btn.setEnabled(False)
+        self.export_html_btn.clicked.connect(self._export_html_clicked)
+        self.export_pdf_btn.clicked.connect(self._export_pdf_clicked)
         buttons.addWidget(self.run_btn)
         buttons.addWidget(self.save_btn)
+        buttons.addWidget(self.export_html_btn)
+        buttons.addWidget(self.export_pdf_btn)
         buttons.addStretch()
         lay.addLayout(buttons)
         self.summary = QLabel("Not run.")
@@ -85,6 +93,8 @@ class SurveyPlanDeviationDialog(QDialog):
 
     def run(self) -> Optional[Dict[str, Any]]:
         self.save_btn.setEnabled(False)
+        self.export_html_btn.setEnabled(False)
+        self.export_pdf_btn.setEnabled(False)
         self.result = None
         self.station_table.setRowCount(0)
         self.target_table.setRowCount(0)
@@ -110,6 +120,8 @@ class SurveyPlanDeviationDialog(QDialog):
                                        t["reason"])):
                 self.target_table.setItem(i, j, _cell(value))
         self.save_btn.setEnabled(self.db is not None)
+        self.export_html_btn.setEnabled(True)
+        self.export_pdf_btn.setEnabled(True)
         return result
 
     def save(self) -> Optional[Dict[str, Any]]:
@@ -128,8 +140,48 @@ class SurveyPlanDeviationDialog(QDialog):
                              "(replayable from Calculation History).")
         return case
 
+    def export_html(self, path: Optional[str] = None) -> Optional[str]:
+        if self.result is None or self.result.get("status") != spd.COMPUTED:
+            return None
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Export plan-vs-actual HTML report", "plan_vs_actual.html",
+                                                  "HTML report (*.html)")
+        if not path:
+            return None
+        try:
+            written = spd.export_html_report(self.result, path)
+        except (OSError, ValueError) as exc:
+            self.summary.setText(self.summary.text() + f"\nHTML report not written: {exc}")
+            return None
+        self.summary.setText(self.summary.text() + f"\nHTML report written from the frozen selected revisions: "
+                             f"{written}")
+        return written
+
+    def export_pdf(self, path: Optional[str] = None) -> Optional[str]:
+        if self.result is None or self.result.get("status") != spd.COMPUTED:
+            return None
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Export plan-vs-actual PDF report", "plan_vs_actual.pdf",
+                                                  "PDF report (*.pdf)")
+        if not path:
+            return None
+        try:
+            written = spd.export_pdf_report(self.result, path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.summary.setText(self.summary.text() + f"\nPDF report not written: {exc}")
+            return None
+        self.summary.setText(self.summary.text() + f"\nPDF report written from the frozen selected revisions: "
+                             f"{written}")
+        return written
+
     def _run_clicked(self, _checked=False):
         self.run()
 
     def _save_clicked(self, _checked=False):
         self.save()
+
+    def _export_html_clicked(self, _checked=False):
+        self.export_html()
+
+    def _export_pdf_clicked(self, _checked=False):
+        self.export_pdf()

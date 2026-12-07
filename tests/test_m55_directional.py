@@ -166,10 +166,14 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def test_the_designer_panel_designs_exports_and_hands_the_plan_over(app, tmp_path):
+def test_the_designer_panel_designs_exports_and_hands_the_plan_over(app, tmp_path, vertical_well, monkeypatch):
     from tabs.well_plan_designer_panel import WellPlanDesignerPanel
+    db, well_id = vertical_well
     received = []
-    panel = WellPlanDesignerPanel(use_plan=lambda rows, source: received.append((rows, source)))
+    panel = WellPlanDesignerPanel(use_plan=lambda rows, source: received.append((rows, source)), db_manager=db)
+    panel.set_well(well_id)
+    panel.plan_azref_combo.setCurrentIndex(panel.plan_azref_combo.findData("true"))
+    panel.plan_datum_edit.setText("RKB")
     assert not panel.export_btn.isEnabled() and not panel.use_btn.isEnabled()
     panel.add_segment("hold", length=500)
     panel.add_segment("curve", inc=30, azi=135, dls=3)
@@ -178,6 +182,18 @@ def test_the_designer_panel_designs_exports_and_hands_the_plan_over(app, tmp_pat
     panel.add_target("T1", north=-345.58, east=345.58, tvd=1500, radius=10)
     result = panel.design()
     assert result.ok and panel.station_table.rowCount() == len(result.stations)
+    panel.interpolation_md_spin.setValue(result.stations[0]["md"] + 15.0)
+    assert not panel.interpolate_btn.isEnabled()   # a computed editor draft is not an immutable plan revision
+    assert panel.interpolate_at_md() is None
+    assert "save a new plan revision" in panel.interpolation_result_label.text().casefold()
+    saved = panel.save_new_plan("SYN interpolation plan")
+    assert saved is not None and panel.interpolate_btn.isEnabled()
+    monkeypatch.setattr(panel, "design", lambda: pytest.fail("interpolation must not recalculate the plan"))
+    interpolated = panel.interpolate_at_md()
+    assert interpolated is not None and interpolated["md"] == pytest.approx(result.stations[0]["md"] + 15.0)
+    assert interpolated["plan_id"] == saved["id"] and interpolated["plan_revision"] == saved["revision"]
+    assert "minimum-curvature circular-arc interpolation" in panel.interpolation_result_label.text().casefold()
+    assert "true north; datum RKB" in panel.interpolation_result_label.text()
     text = panel.summary_label.text()
     assert "WARNING: Segment 2 (Build) DLS 3.00 deg/30 m exceeds the limit 2.50 deg/30 m." in text
     assert "T1: closest 0.0 m at MD 1623.9 m — inside radius" in text
@@ -200,6 +216,40 @@ def test_the_designer_panel_names_a_missing_input(app):
     assert panel.summary_label.text() == "Not designed: Segment 1: enter the target inclination and DLS."
     assert not panel.export_btn.isEnabled()
     panel.deleteLater()
+
+
+def test_named_profile_shapes_never_fill_or_change_engineering_inputs(app):
+    from tabs.well_plan_designer_panel import WellPlanDesignerPanel, SOLVE_FIRST, SOLVE_S
+    panel = WellPlanDesignerPanel()
+    try:
+        panel.kop_spin.setValue(742.5)
+        panel.build_spin.setValue(4.25)
+        panel.drop_spin.setValue(1.75)
+        panel.final_inc_spin.setValue(12.0)
+
+        panel.profile_template_combo.setCurrentIndex(panel.profile_template_combo.findData("j_profile"))
+        panel.apply_profile_template()
+        assert panel.solver_mode_combo.currentData() == SOLVE_FIRST
+        assert (panel.kop_spin.value(), panel.build_spin.value()) == pytest.approx((742.5, 4.25))
+        assert "not supplied by the template" in panel.profile_template_note.text()
+        assert "S-profile solver requires a vertical tie-in" in panel.solve_btn.toolTip()
+
+        panel.profile_template_combo.setCurrentIndex(panel.profile_template_combo.findData("s_profile"))
+        panel.apply_profile_template()
+        assert panel.solver_mode_combo.currentData() == SOLVE_S
+        assert (panel.kop_spin.value(), panel.build_spin.value(), panel.drop_spin.value(),
+                panel.final_inc_spin.value()) == pytest.approx((742.5, 4.25, 1.75, 12.0))
+        assert "vertical tie-in" in panel.profile_template_note.text()
+
+        panel.profile_template_combo.setCurrentIndex(panel.profile_template_combo.findData("manual_build_hold"))
+        panel.apply_profile_template()
+        assert panel.segment_table.rowCount() == 3
+        assert all(panel.segment_table.item(row, col).text() == ""
+                   for row in range(3) for col in range(1, 5))
+        assert not panel.solver_mode_combo.isEnabled() and not panel.solve_btn.isEnabled()
+        assert "No numeric value was generated" in panel.profile_template_note.text()
+    finally:
+        panel.deleteLater()
 
 
 def test_the_survey_import_dialog_requires_an_explicit_unit(app, tmp_path):

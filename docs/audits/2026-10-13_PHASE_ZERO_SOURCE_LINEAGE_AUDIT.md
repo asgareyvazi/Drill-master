@@ -8,6 +8,8 @@
 
 **Follow-up review base:** `274672d504072027c6eb84140657c0ea760b8fa4` (active branch HEAD at the start of this follow-up review)
 
+**Current reconciliation state:** local branch fast-forwarded from `4336ea357fc1ae28ccca228cdf7873697cc4cd84` to authorized remote tip `b4b36e12d5942f4fc7cdf764244e1108bfc8e3d9` on 2026-10-13. The current overlay remains unstaged: 26 tracked modifications and 4 local-only additions; no commit or push was made.
+
 **Prior implementation commits:** `ee64a80` (structured lineage) and `0b09ac6` (coverage boundaries and UI reporting). The follow-up changes described below are separate from those commits; their exact-SHA CI has not been verified.
 
 **Product boundary:** PARTIAL — UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED
@@ -30,9 +32,9 @@ every calculation input is freshness-checked.
 
 | Path | Identity and ownership evidence | States and checks | Explicit limit |
 |---|---|---|---|
-| Survey revision references | Survey revision ID plus the referenced revision's well, optional wellbore, revision number and parent chain. Parsed from `survey_source.revision_id` or `extra:survey.revision_id` on torque/drag and calculation-case entries, root `survey_revision_id` on calculation cases (including M318/M368), `tie_in.survey_revision_id` on directional plans, and `survey_revision_id` on a well-architecture revision. Where the input carries a station SHA, it is checked against the referenced row. | Missing revision → SOURCE MISSING. A newer relevant revision in the same well / compatible wellbore scope → SOURCE CHANGED; the message distinguishes a continuation from another branch. Foreign scope → SOURCE FOREIGN. Otherwise CURRENT. | A typed station list, absent ID, or unparsed ID is NOT LINKED, not proof of a current source. References without a stored station SHA cannot detect an identical-ID/content-reuse case beyond their revision/scope evidence. |
+| Survey revision references | Survey revision ID plus the referenced revision's well, optional wellbore and revision number. Parsed from `survey_source.revision_id` or `extra:survey.revision_id` on torque/drag and calculation-case entries, root `survey_revision_id` on calculation cases (including M318/M368), `tie_in.survey_revision_id` on directional plans, and `survey_revision_id` on a well-architecture revision. Where the input carries a station SHA, it is checked against the referenced row. | Missing revision → SOURCE MISSING. A higher-numbered relevant revision in the same well / compatible wellbore scope → SOURCE CHANGED; the message reports the number of newer revisions and latest revision number. Foreign scope → SOURCE FOREIGN. Otherwise CURRENT. | This check does not inspect parent chains or distinguish a continuation from a branch; any higher-numbered revision in the compatible scope is reported generically as newer. A typed station list, absent ID, or unparsed ID is NOT LINKED, not proof of a current source. References without a stored station SHA cannot detect an identical-ID/content-reuse case beyond their revision/scope evidence. |
 | Directional-plan revision references | M368 root `plan_revision_id`, plus the stored plan key, revision number and result SHA when present. Same-plan revisions are selected by `plan_key`, not by the well's highest plan revision. | Missing row → SOURCE MISSING; plan key/revision identity mismatch → SOURCE REPLACED; mismatched results SHA or a newer revision of that same plan → SOURCE CHANGED; foreign well / compatible-bore scope checks are applied. | Other calculation cases are only covered if they carry this recognized reference shape. M368 replay still uses its SHA-checked frozen plan/survey snapshot; freshness is a separate current-source check. |
-| Well-architecture revision references | Architecture revision ID plus well, optional wellbore, revision number and parent chain. Parsed from the supported casing / calculation-case input fields by `architecture_ref`. | Missing, newer same-scope, branch, foreign and current states are assessed as above. Architecture's own content integrity is separately checked by its verifier. | Only records carrying a parseable architecture reference in those paths are covered. |
+| Well-architecture revision references | Architecture revision ID plus well, optional wellbore and revision number. Parsed from the supported casing / calculation-case input fields by `architecture_ref`. | Missing, higher-numbered compatible same-scope, foreign and current states are assessed as above. Higher revisions are counted by scope; ancestry is not inspected. Architecture's own content integrity is separately checked by its verifier. | Only records carrying a parseable architecture reference in those paths are covered. |
 | M130 bit-run scenario | Frozen well / wellbore, bit number / rerun, source `drilling_parameters` row IDs, DDR IDs, a row SHA-256 over row/date/depth/drilled/hours values, and saved size / footage / hours. | Re-reads the same bit-run scope. A missing run or changed row, report link, size, footage, hours, or scope is SOURCE CHANGED; a matching snapshot is CURRENT; incomplete identity or read failure is NOT LINKED. | A scope mismatch is reported as SOURCE CHANGED, not as the distinct SOURCE FOREIGN state. This is a method-specific comparison of persisted scenario inputs, not a hash of every DDR field or a replay of cost arithmetic. |
 | M133 mud evaluation | Frozen mud-report ID, well, DDR report / wellbore identity, date, sample time, mud type, recorded values and a values SHA-256. | Re-reads the mud row and its daily-report relation. Deleted row → SOURCE MISSING; changed values or moved / foreign scope or report link → SOURCE CHANGED; exact match → CURRENT; absent / unverifiable snapshot or read failure → NOT LINKED. | Foreign scope is surfaced as SOURCE CHANGED in this adapter, not as SOURCE FOREIGN. The check does not infer unrecorded fluid properties or user-entered rheology readings. |
 | M314 DDR hydraulics | The direct lineage link pins the selected `drilling_parameters` row by D87 fingerprint. The frozen M314 snapshot also stores every `mud_reports` row ID and D87 fingerprint for the daily report from which mud weight was gathered. | Changed direct-row fingerprint → SOURCE CHANGED (or SOURCE FOREIGN for foreign ownership); deleted report / row → SOURCE MISSING; changed report scope → SOURCE CHANGED / SOURCE FOREIGN; moved mud row → SOURCE CHANGED; added or changed row → SOURCE CHANGED; foreign mud row → SOURCE FOREIGN; complete matching row set → CURRENT. No engineering formula is replayed during freshness assessment. | Legacy cases without the mud-row identity list are NOT LINKED for this source. These checks do not imply that other DDR-derived methods are covered. |
@@ -97,24 +99,32 @@ rather than “every calculation reference is current.”
 
 ## Regression and acceptance evidence
 
-Synthetic regression coverage includes same-well survey / architecture / plan revision changes and branches,
+Synthetic regression coverage includes same-well survey / architecture / plan revision additions, including branch-created revisions (reported generically as higher-numbered compatible revisions; ancestry is not distinguished),
 missing revision IDs, root-level M318/M368 references, directional-plan tie-in survey changes, current / changed /
 missing / replaced / foreign structured links, D87 fingerprints on mutable DDR sources, M314 mud-row addition and
 mutation, unsupported and unregistered source types, mixed CURRENT + NOT LINKED aggregation, W14 blocking a foreign
 source and warning on unassessed freshness, M130/M133 source changes and scope / link movement, and the Workspace's
 2,000-entry cap. The tests use synthetic database records; they are not real-field source acceptance.
 
-**Follow-up local verification (offscreen Qt test environment):** the focused source-freshness / M314 / M317 /
-M318 / M368 / D87 set passed **103 tests**; the broader 15-file regression set passed **269 tests** across
-`test_source_freshness_p2`, `test_procedure_stale_p16`, `test_well_workspace_p2`, `test_m130_bit_runs`,
-`test_m133_mud_engineering`, `test_m314_ddr_hydraulics_check`, `test_m317_cement_job_reconciliation`,
-`test_m318_td_friction_sensitivity`, `test_m368_survey_plan_deviation`, `test_m365_d87_identity`,
-`test_m70_integrity`, `test_m67_calculation_history`, `test_m70_verification_lineage`, `test_m665_w14_program`,
-and `test_m672_w14_program_journey`. The broader run emitted Matplotlib/PyParsing deprecations; D74 logged three
-retained `MainWindow` instances after GUI tests (diagnostic not suppressed). A separate M112/M75/M694 invocation
-passed **18 tests**. Ruff passed on the edited Python sources, and canonical M112/M75/M694 `--check` commands passed.
-These local runs use disposable no-op headless Qt system-library stubs; they are not native rendering or Windows
-desktop acceptance. Exact-SHA CI for the follow-up changes has not been verified.
+**Historical local verification (earlier checkpoint; not evidence for the current working tree):** the focused
+source-freshness / M314 / M317 / M318 / M368 / D87 set was recorded as **103 tests**; a broader 15-file set was
+recorded as **269 tests** across `test_source_freshness_p2`, `test_procedure_stale_p16`, `test_well_workspace_p2`,
+`test_m130_bit_runs`, `test_m133_mud_engineering`, `test_m314_ddr_hydraulics_check`,
+`test_m317_cement_job_reconciliation`, `test_m318_td_friction_sensitivity`, `test_m368_survey_plan_deviation`,
+`test_m365_d87_identity`, `test_m70_integrity`, `test_m67_calculation_history`, `test_m70_verification_lineage`,
+`test_m665_w14_program`, and `test_m672_w14_program_journey`. The historical run reported Matplotlib/PyParsing
+deprecations and three retained `MainWindow` instances after GUI tests. A separate historical M112/M75/M694 run was
+recorded as **18 tests**. These counts predate the latest bounded-revision and Workspace-coverage edits and are
+retained for provenance only; any historical Qt-stub setup is not native rendering or desktop acceptance.
+
+**Current focused local verification (2026-10-13):** **35 passed** across `test_source_freshness_p2` (the Qt-only
+history-tab test was deselected), `test_plan_interpolation`, `test_m368_deviation_report`, and
+`test_m700_mission_foundations`; **18 passed** in the pure/synthetic M55 selection; **17 passed** in the non-GUI
+M112/M75/M694 selection. The Qt-dependent history-tab and workbook-dialog tests could not run because PySide6 cannot
+load `libGL.so.1`; the complete local suite and the new native GUI journeys remain unverified. Targeted Python 3.11
+`py_compile`, Ruff, and `git diff --check` passed. Canonical M112/M75/M694 generator checks are current: 26 lock
+entries, 202 imports, 71 methods and zero findings; no method is owner-approved. The current focused run did not use
+no-op Qt shared-library stubs. Exact-SHA CI for the uncommitted follow-up changes has not been verified.
 
 No confidential workbook was opened. No owner or real-field data was used. Local offscreen tests and static checks
 are software evidence only—not native Windows desktop acceptance, owner approval, release approval, or field

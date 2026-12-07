@@ -29,12 +29,22 @@ whole-product status and evidence boundary are maintained in `DRILLMASTER_MASTER
 | Pri | Item | Outcome | Area |
 |---|---|---|---|
 | P-A | R-3 desktop/release acceptance | Exercise float equipment, standalone annotation lifecycle, selected-revision PNG/SVG/PDF export and non-adjacent comparison in the supported Windows desktop; verify exact-SHA CI. Current evidence is synthetic/offscreen only; do not mark R-3 complete or release-approved before acceptance evidence exists. | A-6, A-7 |
-| P-B | R-5 scenarios | Side-by-side comparison of saved hydraulics / hole-cleaning cases (deltas, units, method versions) in one workspace view | A-12 |
 | P-B | DDR source coverage | Extend freshness only for additional DDR-derived methods whose immutable snapshots carry verifiable source identity; current Sources coverage is survey / architecture revisions plus M130 bit-run and M133 mud inputs. Typed or incomplete snapshots must stay NOT LINKED / not assessed. | A-5, A-28 |
-| P-B | R-4 directional | Plan interpolation at a requested MD; named S / J / build-hold templates on the multi-segment solver; plan-vs-actual report | A-9, A-10 |
 | P-C | Legacy engines | Retire, or document as legacy, `core/mud_ledger.py`, `core/profile_import_engine.py`, `core/ai_tools.py`, `core/rag_search.py` and `core/witsml_import.py` (unreachable from the UI and overlapping canonical paths). Do not wire them as second engines | A-15, A-23, A-26 |
 | P-C | R-15 analytics | AFE / budget vs actual by phase, from existing cost semantics | A-24 |
 | P-C | R-7 mud | Mud programme and product-inventory planning on the canonical inventory, not `mud_ledger` | A-15 |
+
+## Follow-up outcomes delivered in the current working tree (after the PF baseline)
+
+These integration outcomes extend the PF baseline; they are not owner, desktop, field, or release acceptance. All values and examples used in the added tests are synthetic.
+
+| Item | Current outcome | Evidence / limit |
+|---|---|---|
+| R-2 whole-well integration | The existing read-only Well Workspace still covers 13 well areas and exposes operational-program reference state. A new integration test carries a guided case-based draft into the owning Programs area. | `core/well_workspace.py`; `tests/test_m700_mission_foundations.py`. The freshness scan remains capped at 2,000 newest history entries and discloses partial scope. |
+| R-16 engineering-aware W14 draft | **Delivered as an optional unsaved path.** From a selected CURRENT case of the chosen well, the editor starts a review-only draft with an immutable case reference, visible method/source warnings, and an explicit no-setpoint/no-sequence boundary. No hazards or controls are inferred. The editor exposes source/method warnings and a checklist, provides an editable site-HSE-controls panel, and readiness blocks submit/approve until an operator-reviewed step is added and the no-controls placeholder is replaced. | `core/procedure_program.py::content_from_engineering_cases`; `dialogs/procedure_program_dialog.py`; service and journey tests in `test_m700_mission_foundations.py` and `test_m672_w14_program_journey.py`. Normal revisioned four-eyes workflow and explicit save remain in force. |
+| R-4 requested-MD interpolation and named profiles | **Delivered in the plan designer.** Requested MD uses the continuous minimum-curvature arc; saved revisions must pass result-hash and geometry checks; out-of-range requests are refused and no history is written. Named J/S/multi-target/manual build-hold choices select a solver shape only; engineering values are never defaulted by a template. | `core/directional_plans.py`, `tabs/well_plan_designer_panel.py`; `test_plan_interpolation.py` and M55 UI tests. The S solver still requires a vertical tie-in; native desktop acceptance remains pending. |
+| R-4 dedicated plan-vs-actual report | **Delivered as HTML and PDF exports** from the M368 frozen selected survey/plan snapshot, with revision identities and input/output hashes. Exports do not refresh sources or recompute; tolerances remain declared-only. | `core/survey_plan_deviation.py`, `dialogs/survey_plan_deviation_dialog.py`; synthetic report and dialog tests. Centreline screening only; no uncertainty model, approval or field acceptance. |
+| R-5 saved hydraulics / hole-cleaning comparison | **Delivered in one read-only workspace view.** It verifies the saved cases, compares inputs/outputs and method versions, and shows deltas only for numeric result fields with matching declared units. | `core/hydraulics_workflow.py`, `dialogs/hydraulics_case_comparison_dialog.py`; `test_m700_mission_foundations.py` and M366 UI journey. M366 v3 fingerprints the complete scenario; old v1/v2 cases remain replayable within their recorded integrity boundary. |
 
 ## Bucket 3 — NEXT: NEW METHODS WITH A PRIMARY SOURCE IN HAND
 *Each one is a new versioned method; old methods stay reproducible.*

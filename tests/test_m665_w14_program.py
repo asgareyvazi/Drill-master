@@ -302,8 +302,7 @@ def test_a_case_on_an_old_survey_revision_is_stale(db):  # noqa: F811
     assert state["state"] == pp.STALE
     assert len(state["reasons"]) == 1
     assert state["reasons"][0].startswith(
-        "Uses survey revision 1; 1 newer revision(s) exist, the newest is revision 2 "
-        "(a correction / continuation of the one used).")
+        "Uses survey revision 1; 1 newer revision(s) exist, the newest is revision 2.")
     assert "NOT recalculated" in state["reasons"][0]
 
 

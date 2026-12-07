@@ -70,6 +70,12 @@ def snapshot_sha256(snapshot: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical(snapshot).encode("utf-8")).hexdigest()
 
 
+def result_payload_sha256(result: Mapping[str, Any]) -> str:
+    """Fingerprint the displayed geometry and classifications together with their frozen snapshot identity."""
+    payload = {key: value for key, value in result.items() if key not in {"result_payload_sha256", "snapshot"}}
+    return hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+
+
 def _unit(inc: float, azi: float) -> Tuple[float, float, float]:
     i, a = math.radians(inc), math.radians(azi)
     return (math.sin(i) * math.cos(a), math.sin(i) * math.sin(a), math.cos(i))
@@ -190,7 +196,7 @@ def evaluate(snapshot: Mapping[str, Any]) -> Dict[str, Any]:
     rows = [deviation_row(plan, s, tolerance) for s in below]
     targets = [target_row(actual, t) for t in snapshot["plan"].get("targets") or []] if len(actual) >= 2 else []
     worst = max(rows, key=lambda r: r["distance_m"]) if rows else None
-    return {
+    result = {
         "status": COMPUTED, "label": LABEL, "method": METHOD_ID, "method_version": METHOD_VERSION,
         "rows": rows, "targets": targets, "tolerance_m": tolerance,
         "above_tie_in": len(actual) - len(below), "tie_in_md": tie_md,
@@ -198,6 +204,8 @@ def evaluate(snapshot: Mapping[str, Any]) -> Dict[str, Any]:
         "outside": sum(1 for r in rows if r["status"] == OUTSIDE),
         "snapshot_sha256": snapshot_sha256(snapshot),
     }
+    result["result_payload_sha256"] = result_payload_sha256(result)
+    return result
 
 
 def _positions(revision: Mapping[str, Any]) -> List[Dict[str, float]]:
@@ -315,6 +323,110 @@ def summary_lines(result: Mapping[str, Any]) -> List[str]:
     for t in result["targets"]:
         lines.append(f"Target {t['name']}: {t['status']} - {t['reason']}")
     return lines
+
+
+# ---- dedicated report from the exact M368 frozen snapshot -----------------------------------------------------
+REPORT_BOUNDARY = "UNSIGNED — NOT RELEASE-APPROVED — NOT FIELD-ACCEPTED — NOT AN ENGINEERING APPROVAL"
+
+
+def render_html_report(result: Mapping[str, Any]) -> str:
+    """Render a self-contained plan-vs-actual report from the captured survey/plan revisions only.
+
+    The renderer does not query the database, refresh sources, or rerun the deviation. It checks the snapshot hash
+    before publishing, so the export cannot silently drift to the currently selected survey or plan.
+    """
+    import html
+
+    def esc(value: Any) -> str:
+        return html.escape(str(value if value is not None else "—"), quote=True)
+
+    if not isinstance(result, Mapping):
+        raise DeviationError("a computed M368 result is required for the report")
+    if result.get("status") != COMPUTED:
+        raise DeviationError(f"nothing to report: M368 is {result.get('status') or 'NOT ASSESSED'} "
+                             f"({result.get('reason') or 'no computed result'})")
+    snapshot = result.get("snapshot")
+    if not isinstance(snapshot, dict) or snapshot_sha256(snapshot) != result.get("snapshot_sha256"):
+        raise IntegrityError("the frozen survey/plan snapshot does not match the report SHA-256")
+    if result_payload_sha256(result) != result.get("result_payload_sha256"):
+        raise IntegrityError("the displayed deviation rows and classifications do not match their report SHA-256")
+    plan, survey = snapshot.get("plan") or {}, snapshot.get("survey") or {}
+    refs = snapshot.get("references") or {}
+    tol = result.get("tolerance_m")
+    tol_text = (f"Declared {tol:g} m; {result.get('outside', 0)} station(s) outside."
+                if isinstance(tol, (int, float)) and not isinstance(tol, bool)
+                else "NOT DECLARED; no within/outside judgement is made.")
+    metadata = (
+        ("Well id", snapshot.get("well_id")),
+        ("Survey revision", f"record #{survey.get('id')} — revision {survey.get('revision')}"),
+        ("Survey stations SHA-256", survey.get("stations_sha256")),
+        ("Directional plan", f"{plan.get('name')} — revision {plan.get('revision')} (record #{plan.get('id')})"),
+        ("Plan key", plan.get("plan_key")),
+        ("Plan results SHA-256", plan.get("result_sha256")),
+        ("Tie-in survey revision", plan.get("tie_in_survey_revision_id")),
+        ("Reference", f"{refs.get('azimuth_reference')} north; depth datum {refs.get('depth_datum')}"),
+        ("Tie-in MD", f"{result.get('tie_in_md')} m"),
+        ("Tolerance", tol_text),
+        ("Frozen comparison snapshot SHA-256", result.get("snapshot_sha256")),
+        ("Displayed report payload SHA-256", result.get("result_payload_sha256")),
+        ("Method", f"{METHOD_ID} — {METHOD_VERSION}"),
+    )
+    meta_rows = "".join(f"<tr><th>{esc(label)}</th><td>{esc(value)}</td></tr>" for label, value in metadata)
+    station_rows = "".join(
+        "<tr>" + "".join(f"<td>{esc(row.get(key))}</td>" for key in
+                          ("md", "plan_md", "distance_m", "high_m", "right_m", "tvd_difference_m", "status"))
+        + f"<td>{esc(row.get('position_note') or row.get('frame_note') or '—')}</td></tr>"
+        for row in result.get("rows") or ())
+    target_rows = "".join(
+        "<tr>" + "".join(f"<td>{esc(target.get(key))}</td>" for key in
+                          ("name", "status", "distance_m", "radius_m", "closest_md", "reason")) + "</tr>"
+        for target in result.get("targets") or ())
+    summaries = "".join(f"<li>{esc(line)}</li>" for line in summary_lines(result))
+    return ("<!doctype html><html><head><meta charset='utf-8'><title>Plan vs actual report</title>"
+            "<style>body{font:14px Arial,sans-serif;margin:24px;color:#17212b}table{border-collapse:collapse;"
+            "width:100%;margin:12px 0 20px}th,td{border:1px solid #8794a3;padding:5px;text-align:left;"
+            "vertical-align:top}th{background:#edf2f7}.banner{padding:10px;background:#fff1d6;color:#674200;"
+            "font-weight:bold}.small{font-size:11px;color:#4b5563;word-break:break-all}</style></head><body>"
+            "<h1>Directional plan vs actual survey</h1>"
+            f"<p class='banner'>{esc(LABEL)}<br>{esc(REPORT_BOUNDARY)}</p>"
+            f"<p>Centreline deviation screening. Units are metres unless stated; {esc(tol_text)}</p>"
+            f"<h2>Selected records and provenance</h2><table>{meta_rows}</table>"
+            f"<h2>Station deviation</h2><p>{len(result.get('rows') or [])} actual stations at or below the tie-in "
+            "are compared to the continuous minimum-curvature plan path. High/right components are undefined for a "
+            "vertical plan segment and remain blank.</p>"
+            "<table><thead><tr><th>Actual MD (m)</th><th>Closest plan MD (m)</th><th>Centreline distance (m)</th>"
+            "<th>High (+) (m)</th><th>Right (+) (m)</th><th>ΔTVD (m)</th><th>Tolerance state</th><th>Note</th>"
+            f"</tr></thead><tbody>{station_rows}</tbody></table>"
+            f"<h2>Targets</h2><table><thead><tr><th>Name</th><th>Status</th><th>Miss (m)</th><th>Radius (m)</th>"
+            f"<th>Closest actual MD (m)</th><th>Reason</th></tr></thead><tbody>{target_rows}</tbody></table>"
+            f"<h2>Summary</h2><ul>{summaries}</ul>"
+            f"<p class='small'>Report rendered from the verified frozen snapshot above. It does not refresh source records, "
+            f"recalculate the M368 result, alter history, or claim a signature or approval. {esc(REPORT_BOUNDARY)}.</p>"
+            "</body></html>")
+
+
+def export_html_report(result: Mapping[str, Any], path: str) -> str:
+    """Write the exact-snapshot HTML report to ``path`` and return its path."""
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.write(render_html_report(result))
+    return str(path)
+
+
+def export_pdf_report(result: Mapping[str, Any], path: str) -> str:
+    """Write the exact-snapshot report as PDF using the running Qt application."""
+    from PySide6.QtGui import QGuiApplication, QPageSize, QPdfWriter, QTextDocument
+
+    if QGuiApplication.instance() is None:
+        raise DeviationError("PDF export needs a running Qt application")
+    writer = QPdfWriter(str(path))
+    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    writer.setTitle("Directional plan vs actual survey — centreline screening")
+    writer.setCreator(f"DrillMaster {METHOD_ID} {METHOD_VERSION}")
+    document = QTextDocument()
+    document.setHtml(render_html_report(result))
+    document.print_(writer)
+    del writer
+    return str(path)
 
 
 def case_payload(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:

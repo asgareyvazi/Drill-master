@@ -81,8 +81,14 @@ class HydraulicsWorkflowDialog(QDialog):
         self.save_btn = QPushButton("Save as calculation case")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._save_clicked)
+        self.compare_cases_btn = QPushButton("Compare saved cases…")
+        self.compare_cases_btn.setEnabled(self.db is not None)
+        self.compare_cases_btn.setToolTip("Open a read-only comparison of saved pressure-budget and hole-cleaning cases.")
+        self.compare_cases_btn.clicked.connect(self._compare_cases_clicked)
+        self.case_comparison_dialog = None
         buttons.addWidget(self.run_btn)
         buttons.addWidget(self.save_btn)
+        buttons.addWidget(self.compare_cases_btn)
         buttons.addStretch()
         lay.addLayout(buttons)
 
@@ -182,3 +188,12 @@ class HydraulicsWorkflowDialog(QDialog):
 
     def _save_clicked(self, _checked=False):
         self.save()
+
+    def _compare_cases_clicked(self, _checked=False):
+        if self.db is None:
+            return None
+        from dialogs.hydraulics_case_comparison_dialog import HydraulicsCaseComparisonDialog
+
+        self.case_comparison_dialog = HydraulicsCaseComparisonDialog(self.db, well_id=self.well_id, parent=self)
+        self.case_comparison_dialog.exec()
+        return self.case_comparison_dialog

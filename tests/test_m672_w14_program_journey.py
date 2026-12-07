@@ -12,6 +12,40 @@ from test_m70_selection_audit import _pump, window  # noqa: F401  (module fixtur
 NOTE = "confirmed for SYN-ALPHA by the journey engineer"
 
 
+def test_guided_draft_uses_the_selected_well_case_without_generating_an_operating_sequence(window):  # noqa: F811
+    from core import procedure_program as pp
+    from dialogs.procedure_program_dialog import ProcedureProgramDialog
+
+    _win, db, ids = window
+    dialog = ProcedureProgramDialog(db, ids["alpha"], user_id=None, has_permission=lambda _permission: True)
+    before = pp.list_programs(db, ids["alpha"])
+    try:
+        index = next((i for i in range(dialog.case_combo.count())
+                      if dialog.case_combo.itemData(i) is not None), None)
+        assert index is not None
+        dialog.case_combo.setCurrentIndex(index)
+        selected_case = dialog.case_combo.currentData()
+        dialog.guided_draft_btn.click()
+        assert dialog.head is None and len(dialog.content["steps"]) == 1
+        reference = dialog.content["steps"][0]["calc_refs"][0]
+        assert reference["case_id"] == selected_case
+        activity = dialog.table.item(0, 1).text()
+        caution = dialog.table.item(0, 3).text()
+        assert "wellbore" in activity.casefold() or "well-level scope" in activity.casefold()
+        assert "screening" in caution.casefold() and "source freshness" in caution.casefold()
+        assert "review-only" in caution.casefold()
+        assert not dialog.hse_edit.isReadOnly()
+        assert "no operational sequence" in dialog.status.text().casefold()
+        assert "No site-specific hazards" in dialog.hse_edit.toPlainText()
+        assert dialog.review_tabs.currentWidget() is dialog.hse_edit
+        assert "confirm every linked case" in dialog.checklist_view.toPlainText().casefold()
+        assert "review-only, not an operational sequence" in dialog.warnings.toPlainText()
+        assert pp.list_programs(db, ids["alpha"]) == before   # opening the guide never saves a revision
+    finally:
+        dialog.close()
+        _pump(0.1)
+
+
 def test_w14_program_journey(window, tmp_path):  # noqa: F811
     from PySide6.QtCore import Qt
 

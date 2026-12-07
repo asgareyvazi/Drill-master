@@ -5,10 +5,13 @@ casing/tubular runs, BHA/drillstring/bit, drilling fluids/mud reports, formation
 documents, stored calculations, data quality, and operational programs. Each area has a state, summary, and owning
 screen. The overview never writes or recalculates.
 
-Calculation-source freshness is checked for at most the newest 2,000 history entries; the summary discloses this
-scope when the well has more results. It includes supported survey/architecture references, M130/M133 frozen DDR
-source checks, and structured calculation-case lineage where a content-identity contract exists. It is not a scan
-of every engineering input: legacy, typed, unsupported, or incomplete source identities remain NOT LINKED.
+Calculation-source freshness is checked for at most the newest 2,000 history entries; the summary reports exactly
+how many older entries were not checked and points to paginated Calculation History, where every record remains
+accessible. Revision assessment loads only referenced revision rows and uses database aggregates for newer-source
+coverage; it does not materialise every revision of a well. The service includes supported survey/architecture
+references, M130/M133 frozen DDR source checks, and structured calculation-case lineage where a content-identity
+contract exists. It is not a scan of every engineering input: legacy, typed, unsupported, or incomplete source
+identities remain NOT LINKED and are shown for review.
 """
 from __future__ import annotations
 
@@ -220,15 +223,21 @@ def _calculations(db, well_id: int) -> Area:
         return Area("calculations", "Stored calculations", EMPTY, "No stored calculation for this well.",
                     "calculation_history_tab")
     entries = ch.load_history(db, well_id=well_id, limit=FRESHNESS_SCAN_LIMIT)
-    counts = sf.summary(sf.assess_many(db, entries))
+    freshness = sf.assess_many(db, entries)
+    counts = sf.summary(freshness)
     findings = {state: counts[state] for state in
                 (sf.SOURCE_CHANGED, sf.SOURCE_REPLACED, sf.SOURCE_FOREIGN, sf.SOURCE_MISSING)}
-    needs_review = any(findings.values())
-    scope = "" if total <= FRESHNESS_SCAN_LIMIT else f" (sources checked for the newest {len(entries)})"
+    older_unchecked = max(0, total - len(entries))
+    needs_review = any(findings.values()) or counts[sf.NOT_LINKED] > 0 or older_unchecked > 0
+    if older_unchecked:
+        coverage = (f"overview freshness checked {len(entries)} of {total}; {older_unchecked} older result(s) "
+                    "not checked here—open paginated Calculation History to access and review every record")
+    else:
+        coverage = f"overview freshness checked all {len(entries)} result(s)"
     summary = (f"{total} result(s); source changed: {findings[sf.SOURCE_CHANGED]}, "
                f"source replaced: {findings[sf.SOURCE_REPLACED]}, source foreign: {findings[sf.SOURCE_FOREIGN]}, "
                f"source missing: {findings[sf.SOURCE_MISSING]}, current: {counts[sf.CURRENT]}, "
-               f"not linked: {counts[sf.NOT_LINKED]}{scope}")
+               f"not linked: {counts[sf.NOT_LINKED]}; {coverage}")
     return Area("calculations", "Stored calculations", ATTENTION if needs_review else OK, summary,
                 "calculation_history_tab")
 

@@ -4,7 +4,7 @@ Step-by-step workflows for the product capabilities added or completed in M53–
 
 The Home/Operations dashboard is English-only and left-to-right. The other screens keep their existing English/Persian localization.
 
-Automated evidence for these workflows comes from offscreen Qt tests on Linux with synthetic data. That is **not** Windows desktop acceptance, which remains an owner item.
+Workflow automation uses synthetic data and, where available, Linux offscreen Qt tests; it is **not** Windows desktop acceptance. For this M700 follow-up, focused core/service tests pass, but the new M366/M368/W14 Qt journeys were not run here because native Qt system libraries are missing. Windows desktop and field acceptance remain owner items.
 
 ## 1. Portfolio overview (Home dashboard, M53)
 
@@ -240,3 +240,76 @@ DrillMaster ships **no** pipe or casing data (no licensed source exists yet; see
    and save a new program revision. No approved program is auto-updated.
 5. This is method-specific coverage, not a universal DDR freshness guarantee. Typed inputs and other methods without
    a verifiable source snapshot remain **NOT LINKED** / not assessed.
+
+## 22. Read the whole-well workspace (Well Info → Well workspace)
+
+1. Select one well, then open **Well Info → Well workspace**. The workspace is a read-only overview for that well.
+2. Review the 13 areas: hole sections, daily reports, survey, architecture, casing/tubular runs, BHA/drillstring/bit,
+   fluids/mud reports, formations, directional plans, stored calculations, data quality, linked documents, and
+   operational programs. Each row shows **OK**, **ATTENTION**, or **EMPTY**, a summary and its owning screen.
+3. Use **Open** or double-click to navigate to the area; the target stays scoped to the selected well. The workspace
+   does not write, approve or silently recalculate.
+4. For calculation source freshness, only the newest 2,000 history entries are scanned; when more exist, the
+   summary discloses that the scope is partial. Typed, legacy, unsupported or incomplete lineage stays
+   **NOT LINKED** / not assessed, never implicitly CURRENT.
+
+## 23. Start an engineering-aware W14 draft from a saved case
+
+1. In **Procedures**, open the revisioned W14 program builder. Select a saved calculation case belonging to the
+   selected well in **Calculation case of this well**.
+2. Press **Guided draft from selected case…**. Its W14 reference state must be CURRENT (no known blocking finding);
+   stale, foreign or missing cases are refused. A source that is NOT LINKED / not assessed may remain only as an
+   explicit readiness warning. The draft contains a review-only engineering-basis step pinned to the case id,
+   method/version and results hash.
+3. The builder does not copy numeric outputs into operating instructions and does not invent a work sequence,
+   setpoint, barrier or site-specific HSE control. Add the actual approved operator procedure, responsible roles,
+   hold points, acceptance criteria and well-specific HSE controls yourself. Additional cases may be linked to
+   selected steps with **Link case to step**.
+4. Review the **Readiness / freshness**, **Human review checklist** and **Site-specific HSE controls** panels. The
+   initial HSE notice is a placeholder, not a control; replace it with approved well-specific controls. Add the
+   operator-reviewed procedure steps—the engineering-basis step is not an operating sequence. Readiness blocks
+   submit/approve while either the review-only sequence or placeholder remains. An unlinked/unsupported source
+   stays **NOT LINKED** / not assessed; screening or worksheet results are not an approval. The draft is not
+   persisted until **Save revision**. The normal revisioned four-eyes workflow remains; "Approved" is a workflow
+   state, not a signature.
+
+## 24. Select profile shapes and interpolate a directional plan
+
+1. In **Trajectory viewer → Plan designer**, select a named J-profile, S-profile, multi-target curve-hold, or
+   manual build/hold solver shape and press **Apply shape**. The selector changes only the solver mode or inserts
+   blank manual segments; it never supplies KOP, build/drop rates, target coordinates, inclination, hold length or
+   DLS limits. The S-profile solver requires a vertical tie-in.
+2. Enter and review every engineering input, target, tie-in and limit; solve/design, then inspect warnings and
+   target outcomes. A solver result is a planning aid, not an optimum or an approved programme.
+3. Open a saved plan revision and select the wellbore recorded on it. Enter the **Requested MD** and press
+   **Interpolate at MD**. Interpolation is enabled only when the editor still matches that immutable revision; an
+   unsaved design or edited draft is refused until saved as a new revision and reopened for review. The panel reports
+   MD, inclination, azimuth (explicitly undefined at a vertical tangent), north/east and TVD from the continuous
+   minimum-curvature arc. Out-of-range MD or inconsistent station geometry is refused, and the saved result SHA-256,
+   method/version, units, north reference, datum and scope are checked.
+4. Interpolation is read-only: it does not create a plan revision, recalculate history or change the selected case.
+
+## 25. Compare saved hydraulics / hole-cleaning scenarios
+
+1. In **W13 → Hydraulics**, press **Budget & sensitivity…**, then **Compare saved cases…**. The comparison lists
+   saved M366 workflow cases for the current well (or all available M366 cases when no well is selected).
+2. Select two distinct cases and press **Compare saved cases**. Both frozen scenarios are replayed and checked
+   before comparison. UNREADABLE or NOT_REPRODUCIBLE cases are not compared; MATCH / DIFFERENT is shown per case.
+3. The table displays every recorded input and result, case/method version, well and wellbore identity. A numeric
+   delta appears only for result values whose stored units are explicitly declared and match; a unit mismatch is
+   called out, never converted. No source data is refreshed, no case is modified, and the display does not select
+   a preferred engineering scenario.
+4. M366 v3 adds a SHA-256 over page values, sensitivity options and observed pressure/tolerance. Historical v1/v2
+   cases remain replayable with their original recorded result layouts and integrity limits.
+
+## 26. Export an exact-revision plan-vs-actual report (M368)
+
+1. In the trajectory layers panel, select a verified survey revision and a saved directional-plan revision, then
+   open **Plan vs actual…**. Declare a positive tolerance in metres only if one is warranted; an empty tolerance
+   means no within/outside judgement.
+2. **Run** computes the centreline comparison from the selected frozen survey and plan revisions. Review the
+   station and target tables and the stated azimuth reference, depth datum, tie-in and scope.
+3. Press **Export HTML report…** or **Export PDF report…**. The report records the exact revision identities,
+   survey/plan hashes, tolerance state, frozen snapshot hash, displayed-result hash and method/version.
+4. Export does not refresh source records or recompute the comparison. The report is **UNSIGNED**, **not an
+   engineering approval**, **not field-accepted**, and carries no positional uncertainty or ISCWSA model.

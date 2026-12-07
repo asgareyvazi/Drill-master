@@ -467,3 +467,144 @@ def verify_plan_record(inputs: Dict[str, Any], stored_results: Dict[str, Any], s
     recalculated["result_sha256"] = result_fingerprint(recalculated)
     return dict(base, status=comparison["status"], differences=comparison["differences"], detail=detail,
                 values=recalculated)
+
+
+# ---- M700 product integration: requested-MD interpolation -----------------------------------------------------
+PLAN_INTERPOLATION_METHOD = "Minimum-curvature circular-arc interpolation v1"
+PLAN_POSITION_TOLERANCE_M = 0.01
+
+
+class PlanInterpolationError(PlanIntegrityError):
+    """A requested-MD lookup is outside the saved path or the frozen stations are not usable."""
+
+
+def interpolate_plan_stations(stations: List[Dict[str, Any]], md: float) -> Dict[str, Any]:
+    """Interpolate a path position and direction at measured depth using the shared minimum-curvature arc.
+
+    The saved station coordinates are the origin and endpoint constraints; this function neither regenerates the
+    plan nor writes history. It refuses a gap whose arc endpoint does not reproduce the next stored position, an
+    out-of-range depth, malformed stations, and a minimum-curvature segment with undefined geometry.
+    """
+    import math
+
+    if not isinstance(stations, (list, tuple)) or len(stations) < 2:
+        raise PlanInterpolationError("the plan needs at least two stored stations")
+    if isinstance(md, bool) or not isinstance(md, (int, float)) or not math.isfinite(float(md)):
+        raise PlanInterpolationError("requested MD must be a finite number of metres")
+    md = float(md)
+    from core.trajectory_compare import Station, WellPath
+
+    prepared = []
+    for index, raw in enumerate(stations, start=1):
+        if not isinstance(raw, dict):
+            raise PlanInterpolationError(f"plan station {index} is not a mapping")
+        values = {}
+        for key in ("md", "inc", "azi", "north", "east", "tvd"):
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise PlanInterpolationError(f"plan station {index} has no finite {key}")
+            values[key] = float(value)
+        if not 0.0 <= values["inc"] <= 180.0:
+            raise PlanInterpolationError(f"plan station {index} inclination is outside 0–180 degrees")
+        if prepared and values["md"] <= prepared[-1]["md"]:
+            raise PlanInterpolationError("stored plan MD stations must be strictly increasing")
+        prepared.append(values)
+    if md < prepared[0]["md"] - 1e-6 or md > prepared[-1]["md"] + 1e-6:
+        raise PlanInterpolationError(f"requested MD {md:g} m is outside the saved path "
+                                     f"({prepared[0]['md']:g}–{prepared[-1]['md']:g} m)")
+    md = min(max(md, prepared[0]["md"]), prepared[-1]["md"])
+    for first, second in zip(prepared, prepared[1:]):
+        pair = WellPath(name="saved plan segment", stations=(
+            Station(first["md"], first["inc"], first["azi"], first["north"], first["east"], first["tvd"]),
+            Station(second["md"], second["inc"], second["azi"], second["north"], second["east"], second["tvd"]),
+        ))
+        try:
+            expected, _tangent = pair.state(second["md"])
+        except ValueError as exc:
+            raise PlanInterpolationError(f"segment MD {first['md']:g}–{second['md']:g} m cannot be interpolated: "
+                                         f"{exc}") from exc
+        actual = (second["north"], second["east"], second["tvd"])
+        if math.dist(expected, actual) > PLAN_POSITION_TOLERANCE_M:
+            raise PlanInterpolationError(f"the minimum-curvature arc at MD {second['md']:g} m does not match the "
+                                         "stored endpoint position; no interpolation was produced")
+    path = WellPath(name="saved plan", stations=tuple(
+        Station(s["md"], s["inc"], s["azi"], s["north"], s["east"], s["tvd"]) for s in prepared))
+    try:
+        position, tangent = path.state(md)
+        inc, azi = path.angles(md)
+    except ValueError as exc:
+        raise PlanInterpolationError(f"the selected minimum-curvature segment cannot be interpolated: {exc}") \
+            from exc
+    azimuth_defined = inc > 1e-9 and inc < 180.0 - 1e-9
+    return {"status": "INTERPOLATED", "md": md, "north": position[0], "east": position[1], "tvd": position[2],
+            "inc": inc, "azi": azi if azimuth_defined else None,
+            "azimuth_state": "DEFINED" if azimuth_defined else "UNDEFINED at vertical inclination",
+            "method": PLAN_INTERPOLATION_METHOD, "units": {"length": "m", "angle": "deg"}}
+
+
+def interpolate_plan_record(plan: Dict[str, Any], md: float) -> Dict[str, Any]:
+    """Interpolate one saved revision after checking identity, references, units and its result fingerprint.
+
+    Only the canonical, explicitly identified M72 plan revision is supported. The fixed engine unit contract is
+    metres / degrees / degrees per 30 metres; a conflicting stored declaration is refused. Both north reference
+    and depth datum must be declared. The frozen stored stations are interpolated directly; the plan is not
+    regenerated, rewritten or added to history.
+    """
+    if not isinstance(plan, dict) or not isinstance(plan.get("results"), dict):
+        raise PlanInterpolationError("a readable saved plan revision is required")
+    for key in ("id", "well_id", "revision"):
+        value = plan.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise PlanInterpolationError(f"the saved plan has no valid immutable {key} identity")
+    if not isinstance(plan.get("plan_key"), str) or not plan["plan_key"].strip():
+        raise PlanInterpolationError("the saved plan has no stable plan-key identity")
+    if plan.get("method") != METHOD or plan.get("method_version") != PLAN_VERSION:
+        raise PlanInterpolationError("the saved plan method/version is unsupported for interpolation; open and review "
+                                     "it with the canonical plan designer first")
+    inputs = plan.get("inputs")
+    if not isinstance(inputs, dict):
+        raise PlanInterpolationError("the saved plan has no readable frozen inputs")
+    declared_units = inputs.get("units")
+    if declared_units is not None and declared_units != PLAN_UNITS:
+        raise PlanInterpolationError(f"the saved plan units {declared_units!r} are not supported; expected "
+                                     f"{PLAN_UNITS!r}")
+    refs = plan_references(plan)
+    if not refs["declared"]:
+        raise PlanInterpolationError("the saved plan must declare its north reference and depth datum before "
+                                     f"interpolation ({reference_text(plan)})")
+    try:
+        references = declared_references(refs["azimuth_reference"], refs["depth_datum"])
+    except PlanIntegrityError as exc:
+        raise PlanInterpolationError(f"the saved plan has invalid coordinate references: {exc}") from exc
+    results = plan["results"]
+    fingerprint = results.get("result_sha256")
+    if not isinstance(fingerprint, str) or not fingerprint:
+        raise PlanInterpolationError("the saved plan has no results SHA-256; its geometry is not verified")
+    if result_fingerprint(results) != fingerprint:
+        raise PlanInterpolationError("the saved plan results do not match their SHA-256; nothing was interpolated")
+    output = interpolate_plan_stations(results.get("stations") or [], md)
+    bore_id = plan.get("wellbore_id")
+    if bore_id is not None and (isinstance(bore_id, bool) or not isinstance(bore_id, int) or bore_id <= 0):
+        raise PlanInterpolationError("the saved plan has an invalid wellbore scope")
+    output.update({"well_id": plan["well_id"], "wellbore_id": bore_id, "plan_id": plan["id"],
+                   "plan_key": plan["plan_key"], "plan_name": plan.get("name"), "plan_revision": plan["revision"],
+                   "plan_method": plan["method"], "plan_method_version": plan["method_version"],
+                   "plan_result_sha256": fingerprint, "azimuth_reference": references["azimuth_reference"],
+                   "depth_datum": references["depth_datum"], "units": dict(PLAN_UNITS)})
+    return output
+
+
+def interpolate_plan_revision(db, revision_id: int, md: float, *, well_id: Optional[int] = None,
+                              wellbore_id: Optional[int] = None) -> Dict[str, Any]:
+    """Read and interpolate one explicitly selected immutable revision, enforcing well / wellbore isolation."""
+    if isinstance(revision_id, bool) or not isinstance(revision_id, int) or revision_id <= 0:
+        raise PlanInterpolationError("select one valid saved plan revision id")
+    plan = get_plan(db, revision_id)
+    if well_id is not None and plan["well_id"] != int(well_id):
+        raise PlanInterpolationError(f"plan revision {revision_id} belongs to well {plan['well_id']}, "
+                                     f"not selected well {well_id}")
+    if (wellbore_id is not None and plan.get("wellbore_id") is not None and
+            plan["wellbore_id"] != int(wellbore_id)):
+        raise PlanInterpolationError(f"plan revision {revision_id} belongs to wellbore {plan['wellbore_id']}, "
+                                     f"not selected wellbore {wellbore_id}")
+    return interpolate_plan_record(plan, md)

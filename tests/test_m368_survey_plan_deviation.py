@@ -211,7 +211,7 @@ def test_saved_case_replays_match_and_a_tampered_snapshot_is_unreadable(env):
 
 
 # ---- UI: W6 Trajectory › 3D view layer panel › "Plan vs actual…" -------------------------------------------------
-def test_layer_panel_button_opens_the_dialog_which_compares_and_saves(env):
+def test_layer_panel_button_opens_the_dialog_which_compares_exports_and_saves(env, tmp_path):
     from PySide6 import QtWidgets
 
     from tabs.trajectory_layers_panel import TrajectoryLayersPanel
@@ -237,7 +237,12 @@ def test_layer_panel_button_opens_the_dialog_which_compares_and_saves(env):
         result = dialog.run()
         assert result["status"] == spd.COMPUTED and dialog.station_table.rowCount() == 2
         assert dialog.target_table.rowCount() == 1 and dialog.target_table.item(0, 1).text() == spd.MISS
-        assert dialog.save_btn.isEnabled()
+        assert dialog.save_btn.isEnabled() and dialog.export_html_btn.isEnabled() and dialog.export_pdf_btn.isEnabled()
+        html_path, pdf_path = tmp_path / "synthetic_plan_vs_actual.html", tmp_path / "synthetic_plan_vs_actual.pdf"
+        assert dialog.export_html(str(html_path)) == str(html_path)
+        assert "Frozen comparison snapshot SHA-256" in html_path.read_text(encoding="utf-8")
+        assert dialog.export_pdf(str(pdf_path)) == str(pdf_path)
+        assert pdf_path.read_bytes().startswith(b"%PDF-")
         case = dialog.save()
         assert case and "Saved as calculation case" in dialog.summary.text() and not dialog.save_btn.isEnabled()
         dialog.close()

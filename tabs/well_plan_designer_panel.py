@@ -58,6 +58,7 @@ class WellPlanDesignerPanel(QWidget):
         self.handover_targets: list = []
         self.handover_reference: dict = {}
         self.result = None
+        self._interpolation_ready = False
         self.db_manager = db_manager
         self.well_id: Optional[int] = None
         self.current_plan: Optional[dict] = None      # M62: open saved revision (DTO)
@@ -135,7 +136,9 @@ class WellPlanDesignerPanel(QWidget):
         self.kop_spin = self._spin(0, 10000, 500, " m")
         self.build_spin = self._spin(0.1, 30, 3, " deg/30m")
         self.solve_btn = QPushButton("Solve to first target")
-        self.solve_btn.setToolTip("Closed-form build-and-hold through the first target's centre (vertical tie-in only).")
+        self.solve_btn.setToolTip("Closed-form build-and-hold through the first target centre; this J-profile solver "
+                                  "supports a verified tie-in direction. The S-profile solver requires a vertical "
+                                  "tie-in; use multi-target mode from an inclined tie-in. Planning aid, not an optimum.")
         self.solve_btn.clicked.connect(self.solve_to_target)
         # M106: solver mode; "first" keeps the M86 behaviour unchanged
         self.solver_mode_combo = QComboBox()
@@ -160,6 +163,22 @@ class WellPlanDesignerPanel(QWidget):
             mode_row.addWidget(QLabel(label))
             mode_row.addWidget(widget)
         form.addRow("Solver mode", mode_row)
+        template_row = QHBoxLayout()
+        self.profile_template_combo = QComboBox()
+        self.profile_template_combo.addItem("Choose a named profile shape…", None)
+        self.profile_template_combo.addItem("J profile — build-and-hold to first target", "j_profile")
+        self.profile_template_combo.addItem("S profile — build, tangent, drop to first target", "s_profile")
+        self.profile_template_combo.addItem("Multi-target curve-hold", "multi_target")
+        self.profile_template_combo.addItem("Build / hold segments (manual inputs)", "manual_build_hold")
+        self.apply_profile_template_btn = QPushButton("Apply shape")
+        self.apply_profile_template_btn.clicked.connect(self.apply_profile_template)
+        self.profile_template_note = QLabel(
+            "A template selects geometry/mode only; it does not supply engineering values. Review every input.")
+        self.profile_template_note.setWordWrap(True)
+        template_row.addWidget(self.profile_template_combo, 1)
+        template_row.addWidget(self.apply_profile_template_btn)
+        form.addRow("Profile template", template_row)
+        form.addRow("Template boundary", self.profile_template_note)
         self._solver_mode_changed()
         layout.addLayout(form)
 
@@ -183,6 +202,25 @@ class WellPlanDesignerPanel(QWidget):
         for button in (self.design_btn, self.export_btn, self.use_btn):
             target_buttons.addWidget(button)
         layout.addLayout(target_buttons)
+
+        interpolation_row = QHBoxLayout()
+        self.interpolation_md_spin = QDoubleSpinBox()
+        self.interpolation_md_spin.setRange(0.0, 1000000.0)
+        self.interpolation_md_spin.setDecimals(2)
+        self.interpolation_md_spin.setSuffix(" m MD")
+        self.interpolation_md_spin.setToolTip(
+            "Interpolation uses an exact saved plan revision only. Declare north reference and depth datum; requested "
+            "MD must be within the stored station interval. No extrapolation is supported.")
+        self.interpolate_btn = QPushButton("Interpolate at MD")
+        self.interpolate_btn.setEnabled(False)
+        self.interpolate_btn.clicked.connect(self.interpolate_at_md)
+        self.interpolation_result_label = QLabel("No interpolation requested.")
+        self.interpolation_result_label.setWordWrap(True)
+        interpolation_row.addWidget(QLabel("Requested MD:"))
+        interpolation_row.addWidget(self.interpolation_md_spin)
+        interpolation_row.addWidget(self.interpolate_btn)
+        interpolation_row.addWidget(self.interpolation_result_label, 1)
+        layout.addLayout(interpolation_row)
 
         self.summary_label = QLabel("Add segments, then Design plan.")
         self.summary_label.setWordWrap(True)
@@ -208,6 +246,17 @@ class WellPlanDesignerPanel(QWidget):
         else:
             self.result_tabs.addTab(QLabel("Plots need pyqtgraph (a core requirement)."), "Plots")
         layout.addWidget(self.result_tabs, 1)
+        for widget in (self.step_spin, self.dls_limit_spin, self.vs_azimuth_spin, self.plan_azref_combo):
+            widget.valueChanged.connect(lambda _value: self._refresh_interpolation_action()) \
+                if hasattr(widget, "valueChanged") else widget.currentIndexChanged.connect(
+                    lambda _index: self._refresh_interpolation_action())
+        for widget in (self.kop_spin, self.build_spin, self.drop_spin, self.final_inc_spin, self.final_hold_spin,
+                       self.max_inc_spin):
+            widget.valueChanged.connect(lambda _value: self._refresh_interpolation_action())
+        self.plan_datum_edit.textChanged.connect(lambda _text: self._refresh_interpolation_action())
+        self.tie_combo.currentIndexChanged.connect(lambda _index: self._refresh_interpolation_action())
+        self.segment_table.itemChanged.connect(lambda _item: self._refresh_interpolation_action())
+        self.target_table.itemChanged.connect(lambda _item: self._refresh_interpolation_action())
         self._set_result_actions(False)
         self._refresh_plan_actions()
 
@@ -220,9 +269,25 @@ class WellPlanDesignerPanel(QWidget):
         spin.setSuffix(suffix)
         return spin
 
+    def _editor_matches_open_revision(self) -> bool:
+        plan = self.current_plan
+        if (not isinstance(plan, dict) or plan.get("id") is None or self.well_id is None or
+                plan.get("well_id") != self.well_id):
+            return False
+        try:
+            return self.current_inputs() == plan.get("inputs")
+        except (TypeError, ValueError):
+            return False
+
+    def _refresh_interpolation_action(self) -> None:
+        designed = self._interpolation_ready and self.result is not None and self.result.ok
+        self.interpolate_btn.setEnabled(bool(designed and self._editor_matches_open_revision()))
+
     def _set_result_actions(self, enabled: bool):
+        self._interpolation_ready = bool(enabled)
         self.export_btn.setEnabled(enabled)
         self.use_btn.setEnabled(enabled and (self.use_plan is not None or self.handover))
+        self._refresh_interpolation_action()
 
     def add_segment(self, kind="hold", length=None, inc=None, azi=None, dls=None):
         row = self.segment_table.rowCount()
@@ -293,6 +358,7 @@ class WellPlanDesignerPanel(QWidget):
     def design(self):
         self._set_result_actions(False)
         self.station_table.setRowCount(0)
+        self.interpolation_result_label.setText("No interpolation for the current design.")
         try:
             segments, targets = self.gather()
         except ValueError as exc:
@@ -392,6 +458,7 @@ class WellPlanDesignerPanel(QWidget):
         self.clone_btn.setEnabled(can_store and self.current_plan is not None)
         self.archive_btn.setEnabled(can_store and self.current_plan is not None)
         self.compare_plan_btn.setEnabled(can_store and has_selection and self.current_plan is not None)
+        self._refresh_interpolation_action()
 
     def current_references(self) -> dict:
         """Declared plan references (M105); a survey tie-in supplies them and a contradiction is refused."""
@@ -459,6 +526,104 @@ class WellPlanDesignerPanel(QWidget):
         self.max_inc_spin.setEnabled(mode != SOLVE_FIRST)
         self.solve_btn.setText({SOLVE_FIRST: "Solve to first target", SOLVE_ALL: "Solve through all targets",
                                 SOLVE_S: "Solve S-profile"}[mode])
+
+    def apply_profile_template(self) -> None:
+        """Select a named profile geometry without filling or changing engineering parameters."""
+        template = self.profile_template_combo.currentData()
+        self.solver_mode_combo.setEnabled(True)
+        self.solve_btn.setEnabled(True)
+        if template is None:
+            self.profile_template_note.setText(
+                "Manual mode. Templates do not supply engineering values; review every input before design.")
+            return
+        if template == "j_profile":
+            self.solver_mode_combo.setCurrentIndex(self.solver_mode_combo.findData(SOLVE_FIRST))
+            self.profile_template_note.setText(
+                "J-profile selected: solve a build-and-hold to the first declared target. KOP, build rate, target, "
+                "tie-in and limits are not supplied by the template; review them before solving.")
+        elif template == "s_profile":
+            self.solver_mode_combo.setCurrentIndex(self.solver_mode_combo.findData(SOLVE_S))
+            self.profile_template_note.setText(
+                "S-profile selected. The current solver requires a vertical tie-in; KOP, build/drop rates, final "
+                "inclination/hold, target and limits remain user inputs and must be reviewed.")
+        elif template == "multi_target":
+            self.solver_mode_combo.setCurrentIndex(self.solver_mode_combo.findData(SOLVE_ALL))
+            self.profile_template_note.setText(
+                "Multi-target curve-hold selected. Every target, tie-in, KOP, build rate and DLS limit must be "
+                "reviewed. The solver returns a feasible planning aid, not an optimum.")
+        elif template == "manual_build_hold":
+            self.segment_table.setRowCount(0)
+            self.add_segment("hold")
+            self.add_segment("curve")
+            self.add_segment("hold")
+            self.solver_mode_combo.setEnabled(False)
+            self.solve_btn.setEnabled(False)
+            self.profile_template_note.setText(
+                "Manual build/hold shape inserted with blank segment inputs. Fill the hold lengths, target "
+                "inclination/azimuth and DLS yourself, then use Design plan. No numeric value was generated.")
+        self.result = None
+        self._set_result_actions(False)
+        self.interpolation_result_label.setText("Profile shape changed; design it before interpolation.")
+        self.summary_label.setText("Named profile shape selected. No engineering input was calculated or stored.")
+        self._refresh_plan_actions()
+
+    def interpolate_at_md(self) -> Optional[dict]:
+        """Interpolate the exact open, persisted revision; this action never designs or writes a plan."""
+        plan = self.current_plan
+        if not self._interpolation_ready or self.result is None or not self.result.ok:
+            self.interpolation_result_label.setText("Not interpolated: open a saved plan revision and design it for "
+                                                    "review first.")
+            return None
+        if plan is None or not self._editor_matches_open_revision():
+            self.interpolation_result_label.setText("Not interpolated: editor inputs differ from the open immutable "
+                                                    "revision. Save a new plan revision before interpolation.")
+            return None
+        if not self._plans_available():
+            self.interpolation_result_label.setText("Not interpolated: a database-backed saved plan revision is "
+                                                    "required; an unsaved editor draft is not interpolated.")
+            return None
+        md = float(self.interpolation_md_spin.value())
+        try:
+            persisted = dp.get_plan(self.db_manager, int(plan["id"]))
+        except Exception as exc:  # shown and logged; no draft geometry is substituted
+            logger.error("Reading the saved plan revision for interpolation failed: %s", exc, exc_info=True)
+            self.interpolation_result_label.setText(f"Not interpolated: the saved plan revision could not be read "
+                                                    f"({exc}).")
+            return None
+        identity_fields = ("id", "well_id", "wellbore_id", "plan_key", "name", "revision", "method",
+                           "method_version")
+        if (any(persisted.get(key) != plan.get(key) for key in identity_fields) or
+                persisted.get("inputs") != plan.get("inputs") or
+                (persisted.get("results") or {}).get("result_sha256") !=
+                (plan.get("results") or {}).get("result_sha256")):
+            self.interpolation_result_label.setText("Not interpolated: the persisted revision no longer matches the "
+                                                    "open revision identity; refresh and review it.")
+            return None
+        if persisted.get("well_id") != self.well_id:
+            self.interpolation_result_label.setText("Not interpolated: the saved revision belongs to a different "
+                                                    "selected well.")
+            return None
+        bore_id = self._selected_wellbore()
+        if persisted.get("wellbore_id") is not None and bore_id != persisted["wellbore_id"]:
+            self.interpolation_result_label.setText("Not interpolated: select the wellbore recorded on this saved "
+                                                    "plan revision before interpolation.")
+            return None
+        try:
+            point = dp.interpolate_plan_record(persisted, md)
+        except (dp.PlanInterpolationError, ValueError, TypeError) as exc:
+            self.interpolation_result_label.setText(f"Not interpolated: {exc}")
+            return None
+        azi = (f"{point['azi']:.3f} deg" if point["azi"] is not None else point["azimuth_state"])
+        scope = (f"wellbore {point['wellbore_id']}" if point["wellbore_id"] is not None else
+                 "well-level scope; no wellbore recorded")
+        source = (f"saved plan {point['plan_name']} revision {point['plan_revision']} (record #{point['plan_id']}; "
+                  f"results SHA-256 verified; {scope}; {point['azimuth_reference']} north; datum "
+                  f"{point['depth_datum']})")
+        self.interpolation_result_label.setText(
+            f"{source}; MD {point['md']:.2f} m, inc {point['inc']:.3f} deg, azi {azi}, "
+            f"N {point['north']:.3f} m, E {point['east']:.3f} m, TVD {point['tvd']:.3f} m. "
+            f"{point['method']} ({point['plan_method_version']}). No recalculation, extrapolation or history write.")
+        return point
 
     def solve_to_target(self) -> Optional[dict]:
         """Fill the segments from the closed-form solver; the user still designs and saves explicitly."""
@@ -530,6 +695,14 @@ class WellPlanDesignerPanel(QWidget):
 
     def _show_plan(self, plan: dict, verb: str) -> None:
         self.current_plan = plan
+        stations = (plan.get("results") or {}).get("stations") or []
+        if len(stations) >= 2:
+            first_md, last_md = float(stations[0]["md"]), float(stations[-1]["md"])
+            self.interpolation_md_spin.setToolTip(
+                f"Saved revision interval: {first_md:g}–{last_md:g} m MD. Outside depths are refused; "
+                "no extrapolation is supported.")
+            if self.interpolation_md_spin.value() < first_md or self.interpolation_md_spin.value() > last_md:
+                self.interpolation_md_spin.setValue(first_md)
         self.plan_status_label.setText(
             f"{verb} {plan['name']} rev {plan['revision']} ({plan['status']}) — {plan['method_version']}"
             + (f"; parent revision id {plan['parent_id']}" if plan.get("parent_id") else "")

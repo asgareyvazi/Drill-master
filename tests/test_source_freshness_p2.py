@@ -78,12 +78,12 @@ def test_a_correction_of_the_survey_marks_the_case_source_changed_and_changes_no
     entry = _entry(manager, f"calculation_cases:{case['id']}", well)
     got = sf.assess(manager, entry)
     assert got.state == sf.SOURCE_CHANGED and got.short == "SOURCE CHANGED (survey)"
-    assert "Uses survey revision 1; 1 newer revision(s) exist, the newest is revision 2 (a correction" in got.text
+    assert "Uses survey revision 1; 1 newer revision(s) exist, the newest is revision 2." in got.text
     assert "NOT recalculated" in got.text
     assert entry.inputs == before.inputs and entry.results == before.results       # nothing rewritten
 
 
-def test_a_branch_is_reported_as_not_derived_from_the_revision_used(env):
+def test_a_later_branch_marks_the_pinned_revision_changed_without_loading_its_history(env):
     manager, ids = env
     well = ids["A"][0]
     first = _survey(manager, well)
@@ -92,7 +92,8 @@ def test_a_branch_is_reported_as_not_derived_from_the_revision_used(env):
     _survey(manager, well, BRANCH, mode="branch", parent_id=first["id"], tie_in_md=300.0)
     got = sf.assess(manager, _entry(manager, f"calculation_cases:{case['id']}", well))
     assert got.state == sf.SOURCE_CHANGED
-    assert "the newest is revision 3 (on another branch, not derived from the one used)" in got.text
+    assert "1 newer revision(s) exist, the newest is revision 3." in got.text
+    assert "NOT recalculated" in got.text
 
 
 def test_architecture_change_and_survey_current_gives_the_worse_state_with_both_reasons(env):

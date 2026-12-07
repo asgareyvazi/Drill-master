@@ -20,6 +20,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtWidgets  # noqa: E402
 
+from core import calculation_cases as cc  # noqa: E402
 from core import calculation_history as ch  # noqa: E402
 from core import history_replay as hr  # noqa: E402
 from core import hydraulics_workflow as hw  # noqa: E402
@@ -246,6 +247,61 @@ def test_w13_button_opens_dialog_runs_saves_and_history_replays_it(w13):
     assert diff["unit"] == "psi" and diff["tolerance"] == hr.FIELD_TOLERANCES["psi"]
     out = ch.recalculate_entry(dataclasses.replace(entry, version="M366 v0"), w13.db)
     assert out["status"] == "NOT_REPRODUCIBLE"
+
+
+def test_saved_hydraulics_comparison_is_unit_safe_read_only_and_replays_both_cases(w13):
+    from dialogs.hydraulics_case_comparison_dialog import HydraulicsCaseComparisonDialog
+
+    values_a = _fill(w13)
+    values_b = copy.deepcopy(values_a)
+    values_b["pumps"][0]["spm"] += 5.0
+    result_a = hw.evaluate(values_a, flow_rates=[450.0])
+    result_b = hw.evaluate(values_b, flow_rates=[450.0])
+    well_id = w13.db.test_well_id
+    case_a = hw.save_case(w13.db, result_a, well_id=well_id)
+    case_b = hw.save_case(w13.db, result_b, well_id=well_id)
+    before = (cc.get_case(w13.db, case_a["id"]), cc.get_case(w13.db, case_b["id"]))
+
+    dialog = HydraulicsCaseComparisonDialog(w13.db, well_id=well_id)
+    try:
+        assert dialog.case_a_combo.count() == dialog.case_b_combo.count() == 2
+        outcome = dialog.compare()
+        assert outcome["status"] == "COMPARABLE"
+        assert [check["status"] for check in outcome["checks"]] == ["MATCH", "MATCH"]
+        assert "no case is modified" in dialog.summary.text()
+        row = next(i for i in range(dialog.table.rowCount())
+                   if dialog.table.item(i, 0).text() == "RESULTS" and
+                   dialog.table.item(i, 1).text() == "base spp_psi")
+        assert dialog.table.item(row, 5).text() == "psi"
+        assert dialog.table.item(row, 4).text() != "—"
+        after = (cc.get_case(w13.db, case_a["id"]), cc.get_case(w13.db, case_b["id"]))
+        assert before == after
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    # The unfiltered selector can compare wells and method generations, while disclosing rather than normalizing them.
+    old_inputs, old_results = hw.case_payload(result_a, hw.METHOD_VERSION_V2)
+    old_inputs.pop("snapshot_sha256")
+    legacy = cc.save_case(w13.db, calculator=hw.CALCULATOR, name="SYN legacy M366 v2", inputs=old_inputs,
+                          results=old_results, method=hw.METHOD_ID, method_version=hw.METHOD_VERSION_V2, well_id=None)
+    all_cases = HydraulicsCaseComparisonDialog(w13.db)
+    try:
+        for combo, case_id in ((all_cases.case_a_combo, case_a["id"]),
+                               (all_cases.case_b_combo, legacy["id"])):
+            index = next(i for i in range(combo.count()) if combo.itemData(i) == case_id)
+            combo.setCurrentIndex(index)
+        outcome = all_cases.compare()
+        assert outcome["status"] == "COMPARABLE"
+        assert "Wells differ" in all_cases.summary.text() and "Method versions differ" in all_cases.summary.text()
+        input_row = next(i for i in range(all_cases.table.rowCount())
+                         if all_cases.table.item(i, 0).text() == "INPUTS" and
+                         all_cases.table.item(i, 1).text() == "mw")
+        assert "pcf" in all_cases.table.item(input_row, 5).text()
+        assert "not stored" in all_cases.table.item(input_row, 5).text()
+    finally:
+        all_cases.close()
+        all_cases.deleteLater()
 
 
 def test_dialog_refuses_bad_text_and_unconfirmed_page_opens_nothing(w13):
