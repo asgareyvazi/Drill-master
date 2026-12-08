@@ -65,7 +65,9 @@ Pre-Phase-1 CI (run `47846155337`, source3.11 job) had exactly two failures, bot
    `dialogs.procedure_program_dialog.ProcedureProgramDialog` and `tabs.w14_Procedure_Widget` (via
    `main_window.py:55`), and its assertions live inside that dialog (e.g. the caution-text assertion now at
    `tests/test_m672_w14_program_journey.py:47`). No in-scope module is exercised. Marked with
-   `pytestmark = pytest.mark.skipif(...)` (`:19-22`); nothing deleted. Re-run:
+   `pytestmark = pytest.mark.skipif(...)` (`:19-22`); nothing deleted. Both test identities and the exact reason
+   string are registered in `verify_release.OPTIONAL_ACCEPTANCE_SKIPS` — the source gate's reasoned-skip policy —
+   so CI accepts precisely these two skips and still blocks any other new skip. Re-run:
    `DRILLMASTER_TEST_OUT_OF_SCOPE=1 python -m pytest tests/test_m672_w14_program_journey.py -q`
 2. **`tests/test_m686_ui_scale_audit.py` — in scope, kept green honestly.** The failure was uniquely
    `assert report["widths"]["w14_program_dialog"]["exceeds_reference_at_1.8x"] is False` (pre-Phase-1 `:26`; the

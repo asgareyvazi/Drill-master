@@ -104,7 +104,9 @@ live-entry-point / breaks-if-removed / recommendation analysis: `docs/audit/FREE
 ### Out-of-scope CI red resolved in Phase 1 (record per §1.5)
 
 - `tests/test_m672_w14_program_journey.py` — end-to-end Prog-Proc journey (w14 / procedure_program /
-  procedure_program_dialog only; no in-scope module) — skipped by default, runnable on demand, nothing deleted:
+  procedure_program_dialog only; no in-scope module) — skipped by default, runnable on demand, nothing deleted;
+  both test identities + the exact reason are registered in `verify_release.OPTIONAL_ACCEPTANCE_SKIPS` (the source
+  gate's reasoned-skip policy, which still blocks any other new skip):
   `DRILLMASTER_TEST_OUT_OF_SCOPE=1 python -m pytest tests/test_m672_w14_program_journey.py -q`
 - `tests/test_m686_ui_scale_audit.py` (in scope, C-G) — stays enabled; the frozen `w14_program_dialog` target is
   measured only under the same opt-in and the test's required target set no longer includes it:

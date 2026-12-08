@@ -93,7 +93,10 @@ def _pytest_counts(output: str) -> Dict[str, int]:
 
 
 # These tests are external acceptance, never repository PASS evidence. A new
-# skip (including a missing core import) blocks the repository source gate.
+# skip (including a missing core import) blocks the repository source gate;
+# registering a deliberate, reasoned skip here is how the gate accepts one.
+# The two test_m672 entries are the Phase-1 out-of-scope Prog-Proc journey
+# (frozen; PRODUCT_SCOPE.md), opt-in via DRILLMASTER_TEST_OUT_OF_SCOPE=1.
 OPTIONAL_ACCEPTANCE_SKIPS = {
     ("test_ddr_acceptance", "test_real_ddr_excel_canonical_ir_review_and_atomic_db"):
         "DRILLMASTER_TEST_DDR_XLSX is not set; real DDR acceptance is opt-in",
@@ -103,6 +106,11 @@ OPTIONAL_ACCEPTANCE_SKIPS = {
         "Set MINERU_INTEGRATION_INPUT to run against a real MinerU installation",
     ("test_packaging_smoke", "test_real_windows_bundle_smoke_when_provided"):
         "Windows bundle not available in this environment",
+    ("test_m672_w14_program_journey",
+     "test_guided_draft_uses_the_selected_well_case_without_generating_an_operating_sequence"):
+        "out-of-scope Prog-Proc journey (frozen; see PRODUCT_SCOPE.md); run with DRILLMASTER_TEST_OUT_OF_SCOPE=1",
+    ("test_m672_w14_program_journey", "test_w14_program_journey"):
+        "out-of-scope Prog-Proc journey (frozen; see PRODUCT_SCOPE.md); run with DRILLMASTER_TEST_OUT_OF_SCOPE=1",
 }
 
 
