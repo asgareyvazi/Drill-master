@@ -1,0 +1,74 @@
+{
+  "_regenerate": "python tests/test_scope_freeze_guard.py --write-baseline (only for owner-approved changes to frozen-module wiring)",
+  "modules": {
+    "core/api/__init__.py": [
+      "tests/test_rest_api_disabled.py",
+      "tests/test_well_trajectory.py",
+      "tools/quality/workflow_m46.py"
+    ],
+    "core/api/rest_api.py": [
+      "tests/test_rest_api_disabled.py",
+      "tests/test_well_trajectory.py",
+      "tools/quality/workflow_m46.py"
+    ],
+    "core/default_procedure_templates.py": [
+      "core/database.py",
+      "tests/test_default_procedure_templates.py",
+      "tests/test_m665_w14_program.py"
+    ],
+    "core/money.py": [
+      "core/cost_semantics.py",
+      "tests/test_money.py"
+    ],
+    "core/procedure_program.py": [
+      "core/report_provenance.py",
+      "core/well_package.py",
+      "core/well_workspace.py",
+      "tests/test_m133_mud_engineering.py",
+      "tests/test_m665_w14_program.py",
+      "tests/test_m672_w14_program_journey.py",
+      "tests/test_m675_eowr_sweep_citation_provenance.py",
+      "tests/test_m684_cross_module_journey.py",
+      "tests/test_m687_db_backcompat.py",
+      "tests/test_m700_mission_foundations.py",
+      "tests/test_procedure_stale_p16.py"
+    ],
+    "core/witsml_import.py": [],
+    "core/witsml_pilot.py": [
+      "tests/test_m566_witsml_pilot.py",
+      "tests/test_m603_witsml_transport_security.py",
+      "tests/test_m655_witsml_hardening.py",
+      "tests/test_phase1_shell_repairs.py"
+    ],
+    "dialogs/procedure_program_dialog.py": [
+      "tests/test_m672_w14_program_journey.py",
+      "tests/test_procedure_stale_p16.py",
+      "tools/quality/ui_scale_audit_m686.py"
+    ],
+    "dialogs/witsml_import_dialog.py": [
+      "tabs/survey_revision_panel.py",
+      "tests/test_m570_witsml_mainwindow_journey.py",
+      "tests/test_m571_integrity_sweep.py",
+      "tests/test_m655_witsml_hardening.py"
+    ],
+    "tabs/w14_Procedure_Widget.py": [
+      "main_window.py"
+    ],
+    "tools/money/money_audit.py": [
+      "tests/test_money_audit.py"
+    ],
+    "tools/perf/db_workload.py": [],
+    "tools/perf/m80_measure.py": [],
+    "tools/privacy/privacy_check.py": [
+      "tests/test_privacy_check.py"
+    ],
+    "tools/privacy/sanitize_ddr_workbook.py": [
+      "tests/test_privacy_check.py"
+    ],
+    "tools/witsml/mock_store.py": [
+      "tests/test_m566_witsml_pilot.py",
+      "tests/test_m570_witsml_mainwindow_journey.py",
+      "tests/test_m655_witsml_hardening.py"
+    ]
+  }
+}

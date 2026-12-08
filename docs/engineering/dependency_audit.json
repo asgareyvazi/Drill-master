@@ -725,7 +725,7 @@
    },
    {
     "approval": "NOT APPROVED — OWNER REVIEW REQUIRED",
-    "evidence_tests": 8,
+    "evidence_tests": 9,
     "licence": "own code (product licence)",
     "method_id": "analysis.cost_per_currency",
     "status": "IMPLEMENTED",
@@ -737,7 +737,8 @@
      "test_m31_scenarios.py",
      "test_m93_report_provenance.py",
      "test_money.py",
-     "test_plan_import_unknown_cells.py"
+     "test_plan_import_unknown_cells.py",
+     "test_scope_freeze_guard.py"
     ]
    },
    {
@@ -1936,7 +1937,7 @@
    "file": "core/procedure_program.py",
    "guarded": false,
    "lines": [
-    960
+    961
    ],
    "module": "PySide6"
   },
@@ -2307,9 +2308,9 @@
    "file": "dialogs/procedure_program_dialog.py",
    "guarded": false,
    "lines": [
-    12,
     13,
-    14
+    14,
+    15
    ],
    "module": "PySide6"
   },
@@ -2438,7 +2439,7 @@
    "file": "dialogs/witsml_import_dialog.py",
    "guarded": false,
    "lines": [
-    13
+    14
    ],
    "module": "PySide6"
   },
@@ -2732,12 +2733,12 @@
    "file": "tabs/w14_Procedure_Widget.py",
    "guarded": false,
    "lines": [
-    9,
     10,
     11,
-    17,
-    1649,
-    1650
+    12,
+    18,
+    1650,
+    1651
    ],
    "module": "PySide6"
   },
@@ -3412,11 +3413,11 @@
    "file": "tabs/w14_Procedure_Widget.py",
    "guarded": true,
    "lines": [
-    1672,
     1673,
     1674,
     1675,
-    1676
+    1676,
+    1677
    ],
    "module": "reportlab"
   },

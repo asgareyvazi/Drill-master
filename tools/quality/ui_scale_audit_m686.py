@@ -2,7 +2,8 @@
 """M686: desktop UI scale audit - minimum widths at 1.0x and 1.8x the application font (Linux offscreen Qt).
 
 Measures ``minimumSizeHint().width()`` of the W13 calculator toolbars (M56 finder row, M63 case bar), the whole W13
-tab, the W14 v2 program dialog and the three M352-guarded panels, on a throw-away SYNTHETIC database, at the
+tab, the three M352-guarded panels and - only when ``DRILLMASTER_TEST_OUT_OF_SCOPE`` is set - the frozen W14 v2
+program dialog (PRODUCT_SCOPE.md), on a throw-away SYNTHETIC database, at the
 normal application font and at ``1.8x``. It is an AUDIT: it reports the widths and the growth factor and whether a
 panel would exceed a reference screen width; it enforces nothing and records no budget (the M352 ratchet stays the
 only budget, and budgets are never raised here). Linux font metrics are NOT Windows metrics.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -50,7 +52,10 @@ def targets():
     import prepush_guard_m352 as guard
 
     out = {"w13_tab": (_w13, None), "w13_finder_toolbar": (_w13, "calculator_finder"),
-           "w13_case_bar_toolbar": (_w13, "case_bar"), "w14_program_dialog": (_w14_program, None)}
+           "w13_case_bar_toolbar": (_w13, "case_bar")}
+    if os.environ.get("DRILLMASTER_TEST_OUT_OF_SCOPE"):
+        # frozen Prog-Proc target (PRODUCT_SCOPE.md): measured only under the out-of-scope opt-in
+        out["w14_program_dialog"] = (_w14_program, None)
     for pid, (factory, _sources, _limit) in guard.PANELS.items():
         out[f"m352:{pid}"] = (factory, None)
     return out

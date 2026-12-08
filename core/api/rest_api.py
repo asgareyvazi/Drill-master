@@ -18,6 +18,7 @@ It does NOT check permissions itself; reads go straight to DatabaseManager.
 endpoints would publish well data to anyone who can reach the port. An HTTP
 API needs authentication, authorization and transport security first.
 """
+# FROZEN: out of scope (infra) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 
 from typing import Dict, List, Any, Optional
 import logging

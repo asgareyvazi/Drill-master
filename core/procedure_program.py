@@ -48,6 +48,7 @@ text from the original data, not well-specific and not DrillMaster calculations.
 carries one ``legacy_flags`` entry per number; each must be resolved (confirmed or replaced, with a note) before
 submission. The template content itself is never edited or deleted.
 """
+# FROZEN: out of scope (Prog-Proc) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import hashlib

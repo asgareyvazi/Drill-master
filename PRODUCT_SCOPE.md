@@ -73,6 +73,45 @@ The following are outside DrillMaster’s scope:
 - Multi-tenant architecture
 - Unapproved side tools such as WITSML, money, perf, privacy, or similar modules unless explicitly approved later
 
+## Frozen, pending owner removal decision
+
+PROGRAMME Phase 1 (A3: freeze, never delete). The 16 out-of-scope modules below are FROZEN: each file carries the
+banner `# FROZEN: out of scope (<class>) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.` as
+its first line after the module docstring. Wiring is baselined in `tests/fixtures/frozen_imports_baseline.json` and
+enforced by `tests/test_scope_freeze_guard.py` — existing imports pass, new imports of a frozen module fail, and even
+removing wiring fails until the owner approves `python tests/test_scope_freeze_guard.py --write-baseline`. Full
+live-entry-point / breaks-if-removed / recommendation analysis: `docs/audit/FREEZE_IMPACT.md`.
+
+| frozen module | class | live entry point | removal recommendation |
+|---|---|---|---|
+| `core/default_procedure_templates.py` | Prog-Proc | `core/database.py:16` | owner Prog-Proc separation PR (unwire seeding first) |
+| `core/procedure_program.py` | Prog-Proc | `core/report_provenance.py:92`, `core/well_package.py:368`, `core/well_workspace.py:259` | owner Prog-Proc separation PR |
+| `tabs/w14_Procedure_Widget.py` | Prog-Proc | `main_window.py:55` | owner Prog-Proc separation PR (unwire tab first) |
+| `dialogs/procedure_program_dialog.py` | Prog-Proc | `tabs/w14_Procedure_Widget.py:198` | owner Prog-Proc separation PR |
+| `core/api/__init__.py` | infra | none in the product (tests/tools only) | remove now (owner PR) candidate |
+| `core/api/rest_api.py` | infra | none in the product (tests/tools only) | remove now (owner PR) candidate |
+| `core/money.py` | side-tool | `core/cost_semantics.py:177` → w10/w12/w16 cost totals | remove after replacement (migrate `sum_money` first) |
+| `core/witsml_import.py` | side-tool | none (dormant, 0 importers) | remove now (owner PR) candidate |
+| `core/witsml_pilot.py` | side-tool | tests only | remove after replacement with the dialog |
+| `dialogs/witsml_import_dialog.py` | side-tool | `tabs/survey_revision_panel.py:63,195` | remove after replacement (unwire button) |
+| `tools/money/money_audit.py` | side-tool | CLI | remove with test update (owner PR) |
+| `tools/perf/db_workload.py` | side-tool | CLI | remove now (owner PR) candidate |
+| `tools/perf/m80_measure.py` | side-tool | CLI | remove now (owner PR) candidate |
+| `tools/privacy/privacy_check.py` | side-tool | CI gate via `tests/test_privacy_check.py:23,176` | keep frozen indefinitely (privacy gate) |
+| `tools/privacy/sanitize_ddr_workbook.py` | side-tool | CLI (owner machine, DDR fixtures) | keep frozen indefinitely (fixture infra) |
+| `tools/witsml/mock_store.py` | side-tool | tests only | remove with test updates (owner PR) |
+
+### Out-of-scope CI red resolved in Phase 1 (record per §1.5)
+
+- `tests/test_m672_w14_program_journey.py` — end-to-end Prog-Proc journey (w14 / procedure_program /
+  procedure_program_dialog only; no in-scope module) — skipped by default, runnable on demand, nothing deleted:
+  `DRILLMASTER_TEST_OUT_OF_SCOPE=1 python -m pytest tests/test_m672_w14_program_journey.py -q`
+- `tests/test_m686_ui_scale_audit.py` (in scope, C-G) — stays enabled; the frozen `w14_program_dialog` target is
+  measured only under the same opt-in and the test's required target set no longer includes it:
+  `DRILLMASTER_TEST_OUT_OF_SCOPE=1 python -m pytest tests/test_m686_ui_scale_audit.py -q`
+- Both opt-in runs currently fail on frozen Prog-Proc defects (dialog caution wording; W14 dialog width over the
+  1920 px reference at 1.8x) — owner-gated fixes; details in `docs/audit/FREEZE_IMPACT.md` §D.
+
 ## Product Boundary With Other Products
 
 ### Prog-Proc

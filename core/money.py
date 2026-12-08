@@ -25,6 +25,7 @@ These helpers remove error at calculation boundaries without changing types:
 Display rounding is unchanged: ``cost_semantics.format_money`` keeps Python's
 float formatting (the exact binary value, so ``2.675`` displays ``2.67``).
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import decimal

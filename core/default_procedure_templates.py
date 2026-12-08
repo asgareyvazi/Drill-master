@@ -3,6 +3,7 @@
 Extracted verbatim from ``DatabaseManager._get_default_templates`` (M43 database.py
 split); the method remains and delegates here. Pure data: no ORM or session use.
 """
+# FROZEN: out of scope (Prog-Proc) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 
 
 def default_procedure_templates() -> list:

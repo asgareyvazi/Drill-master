@@ -27,6 +27,7 @@ Usage (demo)::
 
     PYTHONPATH=. python tools/witsml/mock_store.py --port 8765      # http://127.0.0.1:8765/store, user syn / syn
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse

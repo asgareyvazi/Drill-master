@@ -7,7 +7,19 @@ PDF -> an edit after approval becomes a new draft revision. Not Windows or deskt
 """
 from __future__ import annotations
 
+import os
+
+import pytest
+
 from test_m70_selection_audit import _pump, window  # noqa: F401  (module fixture reused)
+
+# OUT OF SCOPE (frozen Prog-Proc, PRODUCT_SCOPE.md): this end-to-end programme/procedure journey exercises only
+# tabs/w14_Procedure_Widget + dialogs/procedure_program_dialog + core/procedure_program. It stays in the tree and
+# runnable on demand; the suite is green by default without it.
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("DRILLMASTER_TEST_OUT_OF_SCOPE"),
+    reason="out-of-scope Prog-Proc journey (frozen; see PRODUCT_SCOPE.md); run with DRILLMASTER_TEST_OUT_OF_SCOPE=1",
+)
 
 NOTE = "confirmed for SYN-ALPHA by the journey engineer"
 

@@ -12,6 +12,7 @@ the same code can be compared with and without them. Timings are
 machine-dependent evidence, never test assertions; see
 docs/DATABASE_PERFORMANCE.md.
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse

@@ -35,6 +35,7 @@ Usage::
 
     python tools/privacy/sanitize_ddr_workbook.py ORIGINAL.xlsx OUT.xlsx --spec PRIVATE_SPEC.json
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse

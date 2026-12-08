@@ -8,6 +8,7 @@ for the machine that ran it and are evidence, not a gate.
 
     python tools/perf/m80_measure.py [--cases 3000]
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse

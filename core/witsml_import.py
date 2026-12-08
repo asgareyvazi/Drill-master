@@ -27,6 +27,7 @@ Architecture:
 - AI interacts through services/tools rather than directly manipulating DB internals
 - UI → Application Services → Domain / Engineering Core → Repositories → Database
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 
 from typing import Dict, Any
 import logging

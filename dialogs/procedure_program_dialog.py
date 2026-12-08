@@ -4,6 +4,7 @@ Bound to the well it was opened for. Every save is a new immutable revision; wor
 ``core.procedure_program.TRANSITIONS`` and the service re-checks every rule (the buttons are not the boundary).
 Approve asks the user to type the confirmation phrase for the exact revision and content hash.
 """
+# FROZEN: out of scope (Prog-Proc) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import copy

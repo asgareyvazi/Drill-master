@@ -52,6 +52,7 @@ Import safety:
 The import is a new immutable survey revision with ``source_type = "witsml"`` and ``source_ref`` = host, uids and
 the payload SHA-256 (no credentials).
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import base64

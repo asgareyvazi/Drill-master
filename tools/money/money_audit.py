@@ -8,6 +8,7 @@ counts and currency codes, never amounts, descriptions, vendors or names.
 
 Run it against a COPY of the database (backup first, see the migration doc).
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse

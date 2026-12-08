@@ -5,6 +5,7 @@ field is never saved, logged or written into the revision; it is cleared when th
 to the well it was fetched for. Import stays disabled until the preview is reviewed, the azimuth reference is
 declared (it must equal what the store states) and a depth datum is entered.
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import logging

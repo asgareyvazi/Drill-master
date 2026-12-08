@@ -3,6 +3,7 @@
 DWI / Operational Procedure Module
 ماژول پروسیجرهای عملیاتی - فاز B
 """
+# FROZEN: out of scope (Prog-Proc) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 import logging
 from datetime import datetime
 

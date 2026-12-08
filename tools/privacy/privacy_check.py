@@ -23,6 +23,7 @@ Findings name the rule, the file and the line -- never the matched text,
 so the output is safe for public CI logs.  Exit status: 0 clean, 1 findings,
 2 configuration error.
 """
+# FROZEN: out of scope (side-tool) - see PRODUCT_SCOPE.md. Do not extend. Removal requires owner approval.
 from __future__ import annotations
 
 import argparse
