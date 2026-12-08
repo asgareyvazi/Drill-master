@@ -49,6 +49,12 @@ class ImportCapability:
 
 _IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff")
 
+_DELIMITED_NOTE = (
+    "Deterministic delimited-text reader; encoding (UTF-8 with/without BOM, "
+    "UTF-16, Persian/Arabic cp1256) and delimiter (comma, semicolon, tab, pipe) "
+    "are detected from the file content, not from the suffix."
+)
+
 _MATRIX: Tuple[ImportCapability, ...] = (
     ImportCapability(
         ".xlsx", "Excel workbook", SUPPORTED, "excel_intelligence",
@@ -58,10 +64,9 @@ _MATRIX: Tuple[ImportCapability, ...] = (
         ".xlsm", "Excel macro-enabled workbook", SUPPORTED, "excel_intelligence",
         "Read like .xlsx; macros are never executed.",
     ),
-    ImportCapability(
-        ".csv", "CSV table", SUPPORTED, "csv",
-        "Deterministic CSV converter.",
-    ),
+    ImportCapability(".csv", "CSV table", SUPPORTED, "csv", _DELIMITED_NOTE),
+    ImportCapability(".tsv", "Tab-separated table", SUPPORTED, "csv", _DELIMITED_NOTE),
+    ImportCapability(".tab", "Tab-separated table", SUPPORTED, "csv", _DELIMITED_NOTE),
     ImportCapability(
         ".pdf", "PDF report", OPTIONAL_ENGINE, "mineru",
         "Document parser when installed; otherwise the built-in PDF table fallback is offered.",
@@ -84,6 +89,10 @@ _MATRIX: Tuple[ImportCapability, ...] = (
     ImportCapability(
         ".xls", "Legacy Excel workbook", CONVERT_FIRST, "unsupported",
         "Save as .xlsx in Excel, then import the converted file.",
+    ),
+    ImportCapability(
+        ".txt", "Plain text", UNSUPPORTED, "unsupported",
+        "Free-form text is not treated as a table. Rename a genuine delimited export to .csv or .tsv.",
     ),
     ImportCapability(
         ".las", "LAS well log", NOT_IMPLEMENTED, "unsupported",
@@ -121,3 +130,25 @@ def capability_for(source_file: str) -> ImportCapability:
 def routable_suffixes() -> frozenset:
     """Suffixes the router actually sends to an engine."""
     return frozenset(item.suffix for item in _MATRIX if item.routable)
+
+
+def file_dialog_filter() -> str:
+    """Qt-style name filter string built from the matrix, for the import dialog.
+
+    Only routable formats are offered as named groups so the dialog never
+    advertises a format the router will reject. An ``All files`` entry is kept
+    so a user can still pick a file and receive the matrix's explanation.
+    """
+    excel = " ".join(f"*{i.suffix}" for i in _MATRIX if i.engine == "excel_intelligence" and i.routable)
+    delimited = " ".join(f"*{i.suffix}" for i in _MATRIX if i.engine == "csv" and i.routable)
+    documents = " ".join(f"*{i.suffix}" for i in _MATRIX if i.engine == "mineru" and i.routable)
+    everything = " ".join(filter(None, (excel, delimited, documents)))
+    return ";;".join(
+        (
+            f"All importable files ({everything})",
+            f"Excel workbooks ({excel})",
+            f"Delimited text tables ({delimited})",
+            f"Documents and scans ({documents})",
+            "All files (*)",
+        )
+    )
