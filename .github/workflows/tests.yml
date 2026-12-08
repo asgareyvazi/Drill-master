@@ -1,0 +1,63 @@
+name: Windows tests
+
+on:
+  pull_request:
+    branches:
+      - arena/72010272-drill-master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      QT_QPA_PLATFORM: offscreen
+      DRILLMASTER_AI_IMPORT: '0'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+
+      - name: Install locked runtime and pytest
+        shell: pwsh
+        run: python -m pip install -r requirements-lock.txt pytest==9.1.1
+
+      - name: Run complete test suite with Qt offscreen
+        shell: pwsh
+        run: python -m pytest tests -q -ra --junitxml=windows-py311-pytest.xml
+
+      - name: Publish pytest summary
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path windows-py311-pytest.xml) {
+            [xml]$report = Get-Content windows-py311-pytest.xml -Raw
+            $suite = if ($report.testsuites) { $report.testsuites } else { $report.testsuite }
+            $summary = "Windows Python 3.11 pytest: tests=$($suite.tests), failures=$($suite.failures), errors=$($suite.errors), skipped=$($suite.skipped)"
+            $summary | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          } else {
+            "Windows Python 3.11 pytest did not produce JUnit XML." | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: windows-py311-pytest
+          path: windows-py311-pytest.xml
+          if-no-files-found: warn
+          retention-days: 14
