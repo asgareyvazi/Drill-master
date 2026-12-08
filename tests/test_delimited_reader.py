@@ -32,17 +32,12 @@ def _write(tmp_path: Path, name: str, text: str, encoding: str, newline: str = "
     return path
 
 
-# --------------------------------------------------------------------------- #
-# Encoding detection
-# --------------------------------------------------------------------------- #
-
-
 def test_utf8_bom_is_detected_and_stripped(tmp_path):
     path = _write(tmp_path, "bom.csv", "Date,Depth\n2026-01-01,100\n", "utf-8-sig")
     rows, info = read_delimited(path)
     assert info.had_bom is True
     assert info.encoding == "utf-8-sig"
-    assert rows[0] == ["Date", "Depth"]  # no \ufeff prefix on the first header
+    assert rows[0] == ["Date", "Depth"]
 
 
 def test_plain_utf8_persian_round_trips(tmp_path):
@@ -58,7 +53,6 @@ def test_cp1256_persian_excel_export_round_trips(tmp_path):
     path = _write(tmp_path, "ansi.csv", f"{PERSIAN_HEADER}\n{PERSIAN_ROW}\n", "cp1256")
     rows, info = read_delimited(path)
     assert info.had_bom is False
-    # The exact label may be cp1256 or its alias; what matters is lossless text.
     assert rows[0] == PERSIAN_HEADER.split(";")
     assert rows[1] == PERSIAN_ROW.split(";")
     assert "\ufffd" not in "".join("".join(r) for r in rows)
@@ -76,12 +70,7 @@ def test_detect_encoding_never_fails_on_arbitrary_bytes():
     encoding, had_bom = detect_encoding(bytes(range(256)))
     assert isinstance(encoding, str) and encoding
     assert had_bom is False
-    bytes(range(256)).decode(encoding)  # must not raise
-
-
-# --------------------------------------------------------------------------- #
-# Delimiter detection
-# --------------------------------------------------------------------------- #
+    bytes(range(256)).decode(encoding)
 
 
 @pytest.mark.parametrize("delimiter", CANDIDATE_DELIMITERS)
@@ -98,8 +87,9 @@ def test_semicolon_file_with_decimal_commas_is_not_split_on_commas():
     assert rows[1] == ["100", "8,5", "12,3"]
 
 
-def test_comma_file_with_quoted_commas_keeps_cells_intact(tmp_path):
-    text = 'Date,Remarks,Depth\n2026-01-01,"Drill 12 1/4\" hole, circulate",1500\n'
+def test_comma_file_with_quoted_commas_and_quotes_keeps_cell_intact(tmp_path):
+    # RFC 4180 represents a literal quote inside a quoted field as two quotes.
+    text = 'Date,Remarks,Depth\n2026-01-01,"Drill 12 1/4"" hole, circulate",1500\n'
     path = _write(tmp_path, "quoted.csv", text, "utf-8")
     rows, info = read_delimited(path)
     assert info.delimiter == ","
@@ -122,11 +112,6 @@ def test_dialect_names_are_human_readable():
     assert DialectInfo("utf-8", ",", False).delimiter_name == "comma"
 
 
-# --------------------------------------------------------------------------- #
-# Whole-file reading
-# --------------------------------------------------------------------------- #
-
-
 def read_delimited_from_text(text: str):
     """Helper: run the public reader on in-memory text via a temp file."""
     import tempfile
@@ -145,7 +130,6 @@ def test_crlf_and_cr_newlines_produce_uniform_rows(tmp_path):
 
 
 def test_cells_are_returned_verbatim_without_normalisation(tmp_path):
-    """The reader must not type, trim or convert values; that is downstream work."""
     path = _write(tmp_path, "raw.csv", "Depth, MW ,Note\n 1500 ,8.6,\n", "utf-8")
     rows, _ = read_delimited(path)
     assert rows[0] == ["Depth", " MW ", "Note"]
@@ -160,16 +144,11 @@ def test_empty_file_yields_no_rows(tmp_path):
     assert info.delimiter == ","
 
 
-def test_sniff_does_not_require_reading_whole_file(tmp_path):
+def test_sniff_handles_a_large_file_from_its_bounded_probe(tmp_path):
     big = "A;B\n" + "".join(f"{i};{i * 2}\n" for i in range(50_000))
     path = _write(tmp_path, "big.csv", big, "utf-8")
     info = sniff(path)
     assert info.delimiter == ";"
-
-
-# --------------------------------------------------------------------------- #
-# Router and capability parity
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("suffix", sorted(DELIMITED_SUFFIXES))
@@ -195,11 +174,6 @@ def test_suffix_matching_is_case_insensitive():
     assert route_file("handover.Tab").engine == "csv"
 
 
-# --------------------------------------------------------------------------- #
-# XLSX hand-off used by the existing Excel/IR pipeline
-# --------------------------------------------------------------------------- #
-
-
 def _read_xlsx(path: Path):
     from openpyxl import load_workbook
 
@@ -215,12 +189,10 @@ def test_csv_to_xlsx_semicolon_cp1256_round_trip(tmp_path):
     src = _write(tmp_path, "DDR_W14.csv", f"{PERSIAN_HEADER}\n{PERSIAN_ROW}\n", "cp1256")
     out = tmp_path / "out.xlsx"
     result = csv_to_xlsx(src, out)
-
     assert result["engine"] == "delimited"
     assert result["delimiter"] == "semicolon"
     assert result["rows"] == 2
     assert result["path"] == str(out)
-
     title, rows = _read_xlsx(out)
     assert title == "DDR_W14"
     assert rows[0] == PERSIAN_HEADER.split(";")
@@ -238,7 +210,6 @@ def test_csv_to_xlsx_tsv_round_trip(tmp_path):
 
 
 def test_csv_to_xlsx_cells_stay_strings_no_typing_here(tmp_path):
-    """Typing/normalisation belongs to the Excel/IR pipeline, not the converter."""
     src = _write(tmp_path, "nums.csv", "Depth,MW\n1500,8.6\n", "utf-8")
     out = tmp_path / "nums.xlsx"
     csv_to_xlsx(src, out)
@@ -265,11 +236,6 @@ def test_sheet_title_is_truncated_to_excel_limit(tmp_path):
     csv_to_xlsx(src, out)
     title, _ = _read_xlsx(out)
     assert len(title) <= 31
-
-
-# --------------------------------------------------------------------------- #
-# Boundary: pure module, no UI / DB / sibling-product imports
-# --------------------------------------------------------------------------- #
 
 
 def test_delimited_reader_is_pure_stdlib_and_product_bounded():
