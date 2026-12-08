@@ -15,9 +15,11 @@ from typing import Callable, Optional
 from core.mineru_engine import IMAGE_SUFFIXES, SUPPORTED_SUFFIXES
 
 # Delimited text tables handled by the built-in deterministic converter.
-# ``.csv`` keeps its historical name; ``.tsv``/``.tab``/``.txt`` reach the same
-# engine because the delimiter is detected from the file, not from the suffix.
-DELIMITED_SUFFIXES = frozenset({".csv", ".tsv", ".tab", ".txt"})
+# ``.csv`` keeps its historical engine name; ``.tsv`` and ``.tab`` reach the
+# same engine because the delimiter is detected from the file content, not
+# from the suffix. Free-form ``.txt`` is deliberately excluded: it may not be a
+# table at all and must not be silently split into columns.
+DELIMITED_SUFFIXES = frozenset({".csv", ".tsv", ".tab"})
 
 
 @dataclass(frozen=True)
