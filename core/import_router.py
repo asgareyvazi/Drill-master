@@ -14,6 +14,11 @@ from typing import Callable, Optional
 
 from core.mineru_engine import IMAGE_SUFFIXES, SUPPORTED_SUFFIXES
 
+# Delimited text tables handled by the built-in deterministic converter.
+# ``.csv`` keeps its historical name; ``.tsv``/``.tab``/``.txt`` reach the same
+# engine because the delimiter is detected from the file, not from the suffix.
+DELIMITED_SUFFIXES = frozenset({".csv", ".tsv", ".tab", ".txt"})
+
 
 @dataclass(frozen=True)
 class ImportRoute:
@@ -46,8 +51,12 @@ def route_file(
             "excel_intelligence",
             "generic Excel IR extraction" if template_matcher is None else "Excel IR extraction with optional template",
         )
-    if suffix == ".csv":
-        return ImportRoute(str(path), "csv", "CSV remains on the existing deterministic converter")
+    if suffix in DELIMITED_SUFFIXES:
+        return ImportRoute(
+            str(path),
+            "csv",
+            "delimited text table; encoding and delimiter are detected deterministically",
+        )
     if suffix == ".pdf":
         return ImportRoute(str(path), "mineru", "PDF document intelligence", fallback_engine="pdf_fallback")
     if suffix in {".docx", ".pptx"} or suffix in IMAGE_SUFFIXES:
