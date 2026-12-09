@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-09
 Authoritative base branch: `arena/72010272-drill-master`
-Current recorded base commit: `2974482150c122603b78271cedd2d76b3ffecea4`
+Current recorded base commit: `e7e73431107080372befd68b40af731c63c6815a`
 Target: production-ready standalone Windows desktop application
 
 ## Product Boundary
@@ -31,6 +31,8 @@ Out of scope and frozen pending a separate owner decision: drilling-program gene
 | Phase 0A: Windows pytest workflow | #9  | Merged | Squash commit `801d239bc056e23bdf447ba0d26526d1068ba647` adds `.github/workflows/tests.yml`. |
 | Phase 0B: durable status record    | #10 | Merged | Squash commit `c49f9488bd2c081751a6b044723d7fcd906c00bc` adds this file. |
 | Phase 1: import capability matrix  | #11 | Merged | Squash commit `2974482150c122603b78271cedd2d76b3ffecea4` adds the single source of truth and the Qt file-filter builder. |
+| Phase 3: unit conversion `KeyError` fix | #15 | Merged (owner-approved 2026-12-09) | Squash commit `4afb864f06b602c52481237b9b5aeedb0c5e908e`; `windows-release` green, Windows pytest and Linux source failures match the inherited red baseline. |
+| Phase 1: import channel truth (WITSML store pilot vs file placeholders) | #16 | Merged (owner-approved 2026-12-09) | Squash commit `e7e73431107080372befd68b40af731c63c6815a`; pure-data registry `core/import_channels.py` plus guard tests. |
 
 ## Open Pull Requests
 
@@ -38,33 +40,21 @@ Out of scope and frozen pending a separate owner decision: drilling-program gene
 |----:|---|---|
 | #7  | Large read-only audit and generated evidence | Do not merge as one unit. Reuse verified findings through small focused PRs after review. |
 | #8  | Product-boundary guard | Rebase onto the current base and re-audit before any merge decision. |
-| #13 | Accidental PR built on the Phase 1 branch (already merged) | Close; superseded by #14. |
-| #14 | Delivery of the delimited-reader work directly on the base branch (clean redelivery of #12) | CI running at publication time; merge only after review. |
-| #15 | **This PR** — torque / underscore-key `KeyError` fix in `UnitManager` | Awaiting CI and owner approval. |
+| #13 | Accidental PR built on the Phase 1 branch (already merged) | Close manually; superseded by #14. |
+| #14 | Delimited reader (`.csv`/`.tsv`/`.tab`, Persian/Arabic encodings) delivered directly on the base | CI re-running after the encoding-disambiguation commits; Windows pytest outcome for the new tests not yet confirmed. Will need a `DEVELOPMENT_STATUS.md` conflict resolution after #15/#16. |
+| next | Activity-code integrity (this change) | Awaiting CI and owner approval. |
 
-## Phase 3 incident: torque unit conversion always crashed
+## Phase 2 finding: activity codes pointing at missing canonical activities
 
-While reading the import pipeline in preparation for UI wiring, a real defect
-was discovered in `core/unit_manager.UnitManager.convert`. The method normalised a
-unit string (stripped underscores, lower-cased), failed the direct table
-lookup, searched the table for a key whose *normalised* form matched, and then
-re-assigned that normalised form back before indexing the table. For every
-unit whose canonical table key contains an underscore (`ft_lbf`, `kn_m`,
-`n_m`, `klbf_ft`, `pa_s`, `kg_m3`) that index raised `KeyError`.
+`core/activity_mapper.KNOWN_CODE_PATTERNS` mapped DDR main code `1` to `RIG_UP`, code `4` to `CORING` and the alphabetic code `TRP` to `TRIPPING`. None of those three ids existed in `CANONICAL_ACTIVITIES`. The exact-code strategy did `CANONICAL_ACTIVITIES.get(...)`, got `None`, silently skipped the match and let the row fall through to keyword or fuzzy guessing on free text. A "Code 1" rig-move line containing the word "drill" was therefore classified as `SAFETY`, and a coring line was classified by whatever word its description happened to contain.
 
-The torque table's canonical unit is `ft_lbf`; every torque conversion to
-canonical therefore crashed. `UnitManager.create_record` only catches
-`ValueError`, so the `KeyError` escaped to the caller instead of producing the
-documented "conversion failed" record. Any import path that touched a torque
-field reached an uncaught exception.
+The fix adds the three canonical activities (`RIG_UP` in category Rig, `CORING` in Operations, `TRIPPING` as a direction-neutral trip in Trips), all productive time. No other mapping, confidence value or public signature changed. `tests/test_activity_code_integrity.py` fails if any known code points at a missing canonical activity, if any DDR main code 1-29 has no known pattern, or if any of them resolves by guessing instead of by its code.
 
-This PR introduces `UnitManager._resolve_unit_key(units, unit)` which returns
-the *real* table key. `convert` uses it and now also catches `KeyError` and
-re-raises it as `ValueError`, so the public contract (`ValueError` on failure,
-a failed `UnitRecord` from `create_record`) holds everywhere. No conversion
-factor, canonical unit or public signature was changed. `tests/test_unit_manager_key_lookup.py`
-adds a regression suite covering torque, viscosity and density underscore
-keys, the public error contract and the None/empty short-circuit.
+Known remaining coding issues, deliberately left for separate PRs:
+
+1. Keyword matching uses raw substrings: `drill` (SAFETY) matches "slip & cut drill line", `lot` matches "pilot"/"slot", `fit` matches "fitting", `fix` matches "prefix". Needs word-boundary matching with regression tests.
+2. The alphabetic code `NPT` maps to `OTHER`, which is productive time. A row literally coded NPT is counted as productive. Needs an owner decision: map to a review-required NPT state rather than guess a category.
+3. Two NPT vocabularies exist: `core/npt_catalog.NPT_CODES` (T-/F-/W- prefixes, used by the DDR Add Row dialog) and `CANONICAL_ACTIVITIES` NPT categories (used by import). They are not cross-referenced. Needs one mapping table and a parity test.
 
 ## CI Baseline
 
@@ -78,14 +68,23 @@ Exact Windows pass/fail/error/skipped totals are not committed yet because they 
 
 Import is a headline requirement, so the application must state the truth about every format before a user selects a file.
 
-`core/import_capabilities.py` is the single source of truth for format support. Each format carries one of five statuses: `supported` (deterministic built-in path), `optional_engine` (needs the optional document parser), `convert_first` (for example legacy `.xls`), `not_implemented` (recognised but placeholder only, currently LAS, WITSML and generic XML) and `unsupported`.
+`core/import_capabilities.py` is the single source of truth for format support. Each format carries one of five statuses: `supported` (deterministic built-in path), `optional_engine` (needs the optional document parser), `convert_first` (for example legacy `.xls`), `not_implemented` (recognised but placeholder only, currently LAS, WITSML files and generic XML) and `unsupported`.
 
-`tests/test_import_capabilities.py` enforces parity with `core/import_router.py`, so a format can never be advertised as working while the router rejects it. LAS and WITSML remain placeholders and must not be presented as working until a real parser plus review, validation and atomic persistence exist.
+`tests/test_import_capabilities.py` enforces parity with `core/import_router.py`, so a format can never be advertised as working while the router rejects it. LAS and WITSML files remain placeholders and must not be presented as working until a real parser plus review, validation and atomic persistence exist.
 
-PR #14 extends the deterministic import path to `.csv`, `.tsv` and `.tab` with
-Persian/Arabic encoding and delimiter detection. The Qt file-filter builder
-`file_dialog_filter()` is already shipped and must now be wired into the
-import dialog so the user sees exactly the supported formats.
+PR #14 extends the deterministic import path to `.csv`, `.tsv` and `.tab` with Persian/Arabic encoding and delimiter detection. The Qt file-filter builder `file_dialog_filter()` is already shipped and must now be wired into the import dialog so the user sees exactly the supported formats.
+
+## Import Channel Truth
+
+The file-capability matrix answers only "can this file suffix be imported". It said WITSML is a placeholder, which is true for WITSML *files* but hid a working channel:
+
+| Channel | Status | Module | Dialog | Imports |
+|---|---|---|---|---|
+| WITSML 1.4.1.1 store, trajectory | pilot (read-only, not certified, not real-time, not field-accepted) | `core/witsml_pilot.py` | `dialogs/witsml_import_dialog.py` | trajectory stations saved as an immutable survey revision after review |
+| WITSML file `.witsml` / `.xml` | not implemented | `core/witsml_import.py` | none | nothing |
+| LAS file `.las` | not implemented | `core/witsml_import.py` | none | nothing |
+
+`core/import_channels.py` records this; `tests/test_import_channels.py` fails if a channel's module or dialog disappears, if the store client gains a write operation, if the placeholder file engine starts claiming success without the registry being updated, or if a file-channel claim disagrees with `core/import_capabilities.py`. `core/witsml_import.py` is frozen as a placeholder, not deleted.
 
 ## Third-Party Source Policy
 
@@ -98,7 +97,8 @@ The open-source adoption register in `docs/engineering/OPEN_SOURCE_ADOPTION_REGI
 3. Procedure/program workflow code exists in the repository although program/procedure generation is outside DrillMaster scope. It must be frozen before any approved removal; existing code is not to be deleted in this phase.
 4. DDR, import, chart, engineering, assistant, backup/restore, and Windows packaging surfaces already exist, but each requires acceptance against the current product scope rather than being assumed production-ready from file presence.
 5. Import format support was previously described in several documents with different wording; it now has one machine-checked source.
-6. `UnitManager` had a dormant `KeyError` on every underscore-keyed unit; the torque canonical unit is one of those, so every torque conversion crashed. Fixed by PR #15 with regression tests.
+6. `UnitManager` had a dormant `KeyError` on every underscore-keyed unit; the torque canonical unit is one of those, so every torque conversion crashed. Fixed by PR #15.
+7. DDR activity codes 1 (rig up/move), 4 (coring) and `TRP` pointed at canonical activities that did not exist, so they were classified by free-text guessing. Fixed by the activity-code integrity PR.
 
 ## Delivery Roadmap
 
@@ -116,24 +116,12 @@ The open-source adoption register in `docs/engineering/OPEN_SOURCE_ADOPTION_REGI
 
 ## Immediate Next Actions
 
-1. Merge PR #14 (delimited reader) onto the base branch.
-2. Merge PR #15 (unit conversion key lookup) onto the base branch.
-3. Wire `file_dialog_filter()` into `dialogs/excel_import_dialog.py` and show the detected encoding/delimiter in the import preview.
-4. Make CI publish exact JUnit totals and failing node IDs as durable baseline evidence.
-5. Begin DDR and coding acceptance only after the baseline and boundary gates are durable.
+1. Confirm the Windows pytest result of PR #14's own tests, resolve its `DEVELOPMENT_STATUS.md` conflict, then request owner approval to merge.
+2. Merge the activity-code integrity PR after CI and owner approval.
+3. Coding follow-ups: word-boundary keyword matching; owner decision on the `NPT` code; one cross-reference between `npt_catalog.NPT_CODES` and canonical NPT categories.
+4. Wire `file_dialog_filter()` into `dialogs/excel_import_dialog.py` and show the detected encoding/delimiter in the import preview (requires a complete read of the 73 KB dialog file or an owner upload).
+5. Make CI publish exact JUnit totals and failing node IDs as durable baseline evidence.
 
 ## Production-Ready Definition
 
 DrillMaster is ready for use only when required Windows checks are green, deterministic calculations are independently verified, no UI/import/export/assistant layer owns formulas, local data survives upgrade and backup/restore, the installer runs on a clean supported Windows machine without Python, and a complete well-to-DDR-to-import-to-analysis-to-calculation-to-report journey passes with traceable evidence.
-
-## Import Channel Truth (2026-12-09, branch `arena/phase1-import-channel-truth`)
-
-The file-capability matrix answers only "can this file suffix be imported". It said WITSML is a placeholder, which is true for WITSML *files* but hid a working channel:
-
-| Channel | Status | Module | Dialog | Imports |
-|---|---|---|---|---|
-| WITSML 1.4.1.1 store, trajectory | pilot (read-only, not certified, not real-time, not field-accepted) | `core/witsml_pilot.py` | `dialogs/witsml_import_dialog.py` | trajectory stations saved as an immutable survey revision after review |
-| WITSML file `.witsml` / `.xml` | not implemented | `core/witsml_import.py` | none | nothing |
-| LAS file `.las` | not implemented | `core/witsml_import.py` | none | nothing |
-
-`core/import_channels.py` records this; `tests/test_import_channels.py` fails if a channel's module or dialog disappears, if the store client gains a write operation, if the placeholder file engine starts claiming success without the registry being updated, or if a file-channel claim disagrees with `core/import_capabilities.py`. `core/witsml_import.py` is frozen as a placeholder, not deleted.

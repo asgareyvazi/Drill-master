@@ -14,6 +14,11 @@ Design:
 - Confidence-based resolution
 - Original code preserved as provenance
 - Integrates with existing TimeLogValidator (does NOT replace it)
+
+Integrity rule (guarded by tests/test_activity_code_integrity.py): every
+canonical id referenced by ``KNOWN_CODE_PATTERNS`` must exist in
+``CANONICAL_ACTIVITIES``. A dangling target silently skips the exact-code
+match and lets the activity fall through to keyword/fuzzy guessing.
 """
 
 from dataclasses import dataclass
@@ -41,9 +46,17 @@ class CanonicalActivity:
 
 # THE canonical activity registry — single source of truth
 CANONICAL_ACTIVITIES = {
+    "RIG_UP": CanonicalActivity(
+        "RIG_UP", "Rig Up/Tear Down/Move", "Rig",
+        description="Rig move, rig up, rig down, skid rig",
+    ),
     "DRILLING": CanonicalActivity(
         "DRILLING", "Drilling", "Operations",
         description="Drilling ahead with rotary or slide",
+    ),
+    "CORING": CanonicalActivity(
+        "CORING", "Coring", "Operations",
+        description="Cutting and recovering core",
     ),
     "CONNECTION": CanonicalActivity(
         "CONNECTION", "Connection", "Operations",
@@ -52,6 +65,10 @@ CANONICAL_ACTIVITIES = {
     "CIRCULATION": CanonicalActivity(
         "CIRCULATION", "Circulation", "Operations",
         description="Circulating and conditioning mud",
+    ),
+    "TRIPPING": CanonicalActivity(
+        "TRIPPING", "Tripping", "Trips",
+        description="Trip whose direction (in or out) the source code does not state",
     ),
     "TRIPPING_IN": CanonicalActivity(
         "TRIPPING_IN", "Tripping In", "Trips",
