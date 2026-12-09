@@ -90,3 +90,15 @@ The open-source adoption register in `docs/engineering/OPEN_SOURCE_ADOPTION_REGI
 ## Production-Ready Definition
 
 DrillMaster is ready for use only when required Windows checks are green, deterministic calculations are independently verified, no UI/import/export/assistant layer owns formulas, local data survives upgrade and backup/restore, the installer runs on a clean supported Windows machine without Python, and a complete well-to-DDR-to-import-to-analysis-to-calculation-to-report journey passes with traceable evidence.
+
+## Import Channel Truth (2026-12-09, branch `arena/phase1-import-channel-truth`)
+
+The file-capability matrix answers only "can this file suffix be imported". It said WITSML is a placeholder, which is true for WITSML *files* but hid a working channel:
+
+| Channel | Status | Module | Dialog | Imports |
+|---|---|---|---|---|
+| WITSML 1.4.1.1 store, trajectory | pilot (read-only, not certified, not real-time, not field-accepted) | `core/witsml_pilot.py` | `dialogs/witsml_import_dialog.py` | trajectory stations saved as an immutable survey revision after review |
+| WITSML file `.witsml` / `.xml` | not implemented | `core/witsml_import.py` | none | nothing |
+| LAS file `.las` | not implemented | `core/witsml_import.py` | none | nothing |
+
+`core/import_channels.py` records this; `tests/test_import_channels.py` fails if a channel's module or dialog disappears, if the store client gains a write operation, if the placeholder file engine starts claiming success without the registry being updated, or if a file-channel claim disagrees with `core/import_capabilities.py`. `core/witsml_import.py` is frozen as a placeholder, not deleted.
