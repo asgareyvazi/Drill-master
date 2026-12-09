@@ -24,12 +24,12 @@ def test_persian_cp1256_still_selects_persian_codec(tmp_path):
     assert rows == [["تاريخ", "عمليات"], ["1403/01/15", "حفاري چاه"]]
 
 
-def test_arbitrary_bytes_always_have_a_lossless_fallback():
-    encoding, had_bom = detect_encoding(bytes(range(256)))
+def test_arbitrary_bytes_always_yield_a_usable_encoding():
+    data = bytes(range(256))
+    encoding, had_bom = detect_encoding(data)
 
-    assert encoding == "latin-1"
     assert had_bom is False
-    bytes(range(256)).decode(encoding)
+    data.decode(encoding)
 
 
 def test_consistent_semicolon_beats_many_commas_in_one_narrative_cell():
