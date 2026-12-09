@@ -1,7 +1,8 @@
 """Input adapters for the Universal Import entry point.
 
 Professional Features:
-- CSV to XLSX with encoding detection (utf-8-sig, utf-8, cp1256 for Persian)
+- CSV/TSV to XLSX with encoding detection (utf-8-sig, utf-8, cp1256 for Persian)
+  and deterministic delimiter detection (comma, semicolon, tab, pipe)
 - PDF to XLSX with 3-tier extraction:
   1. Camelot (text PDF tables) - preferred
   2. PyMuPDF coordinate-preserving text extraction - fallback
@@ -11,10 +12,11 @@ Professional Features:
 """
 
 from pathlib import Path
-import csv
 import re
 import logging
 from typing import Dict, Any, List
+
+from core.delimited_reader import read_delimited
 
 logger = logging.getLogger(__name__)
 
@@ -32,23 +34,30 @@ def _write_rows(rows, output_path, sheet_name="Imported"):
 
 
 def csv_to_xlsx(csv_path, output_path):
-    """CSV to XLSX with Persian encoding support."""
-    for encoding in ("utf-8-sig", "utf-8", "cp1256", "windows-1256", "iso-8859-6"):
-        try:
-            with open(csv_path, newline="", encoding=encoding) as stream:
-                reader = csv.reader(stream)
-                rows = list(reader)
-                if rows:
-                    result = _write_rows(rows, output_path, Path(csv_path).stem)
-                    result["encoding"] = encoding
-                    result["engine"] = "csv"
-                    return result
-        except UnicodeDecodeError:
-            continue
-        except Exception as exc:
-            logger.debug(f"CSV read with {encoding} failed: {exc}")
-            continue
-    raise ValueError("CSV encoding is not supported - tried utf-8-sig, utf-8, cp1256, windows-1256")
+    """Convert a delimited text table to XLSX without guessing field values.
+
+    The historical function name is kept because the import dialog and audit
+    documents call it already. It now accepts CSV, TSV and tabular DSV files by
+    detecting the encoding and delimiter up front. It only writes a temporary
+    workbook for the existing Excel/IR pipeline; it never writes to the
+    database or maps engineering fields directly.
+    """
+    try:
+        rows, dialect = read_delimited(csv_path)
+    except Exception as exc:
+        logger.debug("Delimited import failed for %s: %s", csv_path, exc)
+        raise ValueError(
+            "Delimited import failed - supported encodings include utf-8-sig, "
+            "utf-8, cp1256, windows-1256 and iso-8859-6; supported delimiters "
+            "include comma, semicolon, tab and pipe."
+        ) from exc
+    if not rows:
+        raise ValueError("Delimited import failed - file contains no rows")
+    result = _write_rows(rows, output_path, Path(csv_path).stem)
+    result["encoding"] = dialect.encoding
+    result["delimiter"] = dialect.delimiter_name
+    result["engine"] = "delimited"
+    return result
 
 
 def pdf_to_xlsx(pdf_path, output_path):

@@ -1,6 +1,6 @@
 # DrillMaster Development Status
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 Authoritative base branch: `arena/72010272-drill-master`
 Current recorded base commit: `c49f9488bd2c081751a6b044723d7fcd906c00bc`
 Target: production-ready standalone Windows desktop application
@@ -30,6 +30,13 @@ Out of scope and frozen pending a separate owner decision: drilling-program gene
 | Phase 0A: Windows pytest workflow | #9 | Merged | Squash commit `801d239bc056e23bdf447ba0d26526d1068ba647` adds `.github/workflows/tests.yml`. |
 | Phase 0B: durable status record | #10 | Merged | Squash commit `c49f9488bd2c081751a6b044723d7fcd906c00bc` adds this file. |
 
+## Work Awaiting Review
+
+| Phase | Branch / PR | Result | Evidence |
+|---|---|---|---|
+| Phase 1: truthful import capability matrix | PR #11 | Open; not merged | `core/import_capabilities.py` plus router-parity tests. |
+| Phase 2: deterministic delimited reader | `arena/phase2-delimited-reader` | PR candidate; not merged | Standard-library encoding/delimiter detection; `.csv`, `.tsv`, `.tab` routing; Persian cp1256 and UTF test coverage; XLSX hand-off tests. |
+
 ## CI Baseline
 
 The first complete Windows/Python 3.11 pytest run on PR #9 completed on 2026-12-08 and failed after approximately 1 hour 13 minutes with exit code 1. The workflow successfully produced and retained the JUnit artifact `windows-py311-pytest` (165 KB, SHA-256 `0b0c03286bd2e23444304ce6ba711ea69cede28803e223178c25b82402385e81`). This proves the workflow itself reaches and executes the suite; the inherited test baseline is not green.
@@ -44,7 +51,7 @@ Exact Windows pass/fail/error/skipped totals are not committed yet because they 
 |---:|---|---|
 | #7 | Large read-only audit and generated evidence | Do not merge as one unit. Reuse verified findings through small focused PRs after review. |
 | #8 | Product-boundary guard | Rebase onto the current base and re-audit before any merge decision. |
-| #11 | Import capability matrix | Phase 1 import work; see below. |
+| #11 | Import capability matrix | Review and merge before Phase 2 because Phase 2 builds on its files. |
 
 ## Import Capability Position
 
@@ -53,6 +60,8 @@ Import is a headline requirement, so the application must state the truth about 
 `core/import_capabilities.py` is the single source of truth for format support. Each format carries one of five statuses: `supported` (deterministic built-in path), `optional_engine` (needs the optional document parser), `convert_first` (for example legacy `.xls`), `not_implemented` (recognised but placeholder only, currently LAS, WITSML and generic XML) and `unsupported`.
 
 `tests/test_import_capabilities.py` enforces parity with `core/import_router.py`, so a format can never be advertised as working while the router rejects it. LAS and WITSML remain placeholders and must not be presented as working until a real parser plus review, validation and atomic persistence exist.
+
+The Phase 2 candidate adds deterministic raw-table reading for `.csv`, `.tsv` and `.tab`. It detects UTF-8 with/without BOM, UTF-16 and Persian/Arabic Windows-1256 exports, and detects comma, semicolon, tab or pipe separators. It preserves raw cell strings and passes them into the existing Excel/IR pipeline; it does not map fields, write SQLite data or contain engineering formulas. Free-form `.txt` remains unsupported rather than being misrepresented as a table.
 
 ## Third-Party Source Policy
 
@@ -82,10 +91,11 @@ The open-source adoption register in `docs/engineering/OPEN_SOURCE_ADOPTION_REGI
 
 ## Immediate Next Actions
 
-1. Make CI publish exact JUnit totals and failing node IDs as durable baseline evidence.
-2. Surface the import capability matrix in the import dialog so unsupported and placeholder formats are explained before file selection.
-3. Fix real code defects separately from stale generated snapshots and environment failures.
-4. Begin DDR and coding acceptance only after the baseline and boundary gates are durable.
+1. Review PR #11, then review the Phase 2 delimited-reader PR; merge only with owner approval and in dependency order.
+2. Surface the matrix-generated file filter and detected encoding/delimiter in the import dialog preview.
+3. Add dirty-file safeguards: row-width anomalies, duplicate/blank headers, file-size/row limits, actionable validation errors and atomic persistence tests.
+4. Extract exact JUnit totals and failing node IDs as durable baseline evidence.
+5. Begin DDR and coding acceptance after the baseline and boundary gates are durable.
 
 ## Production-Ready Definition
 
