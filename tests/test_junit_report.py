@@ -454,12 +454,22 @@ def test_a_log_without_a_crash_marker_invents_none(tmp_path, capsys):
 
 
 def test_the_crash_excerpt_survives_an_unreadable_path(tmp_path):
-    """A directory where the log should be is a real shape of this failure, and it must not raise."""
+    """A directory where the log should be is a real shape of this failure, and it must not raise.
+
+    The class named in the note is the host's own: opening a directory raises ``IsADirectoryError`` on POSIX
+    and ``PermissionError`` (EACCES) on Windows, so the expectation is taken from the same read on the host
+    running the test.  Naming one platform's class in the shared suite failed the Windows gate's own run of
+    this test while the note was, on that host, exactly right.
+    """
     module = _parser()
     directory = tmp_path / "windows-regressions.log"
     directory.mkdir()
+    with pytest.raises(OSError) as raised:
+        directory.read_text(encoding="utf-8", errors="replace")
+    expected = type(raised.value).__name__
     text = module.crash_excerpt(directory)
-    assert "could not be read" in text and "IsADirectoryError" in text
+    assert "could not be read" in text and expected in text
+    assert text.endswith(f"({expected})"), text
 
 
 def test_the_job_summary_gets_the_wider_crash_excerpt(tmp_path):
@@ -539,10 +549,10 @@ def test_the_frame_tally_says_whether_the_stack_was_deep(tmp_path):
     deep = tmp_path / "deep.log"
     frames = []
     for depth in range(150):
-        frames.append(f'  File "D:\\a\\Drill-master\\Drill-master\\packaging\\windows_release_evidence.py", '
-                      f"line 1488 in _redact_tree")
-        frames.append(f'  File "D:\\a\\Drill-master\\Drill-master\\packaging\\windows_release_evidence.py", '
-                      f"line 1486 in _redact_tree")
+        frames.append('  File "D:\\a\\Drill-master\\Drill-master\\packaging\\windows_release_evidence.py", '
+                      "line 1488 in _redact_tree")
+        frames.append('  File "D:\\a\\Drill-master\\Drill-master\\packaging\\windows_release_evidence.py", '
+                      "line 1486 in _redact_tree")
     deep.write_text("Windows fatal exception: access violation\n\nCurrent thread 0x1 (most recent call first):\n"
                     + "\n".join(frames) + "\n", encoding="utf-8")
     quoted = module.crash_excerpt(deep, limit_lines=6)
@@ -677,3 +687,128 @@ def test_the_crash_excerpt_names_the_last_test_started_when_the_stack_cannot(tmp
     plain.write_text("\n".join(lines[2:]) + "\n", encoding="utf-8")
     assert "last test started" not in module.crash_excerpt(plain), (
         "no breadcrumb in the log means no identity is invented for the excerpt")
+
+
+def test_the_exit_code_survives_a_long_quoted_tail(tmp_path, capsys):
+    """The store cuts from the front, so a long tail used to eat the very headline the note exists to carry.
+
+    The Windows gate this diagnostic was written for published exactly that: an access-violation dump whose
+    last 25 lines were the harness's own outer frames, an annotation past the stored limit, and a reader left
+    with an ellipsis where the exit code and the "JUnit report not found" statement should have been.  The
+    quote is sized to the room the headline and the verdict leave -- measured on the escaped form, because a
+    percent-dense frame is three times longer on the wire than in memory -- and this pins both ends of that
+    trade at once: the headline stays, and the line that carries it stays inside the stored limit.
+    """
+    module = _parser()
+    frames = ['  File "%s", line %d in paintEvent' % ("%" * 180, index) for index in range(60)]
+    log = tmp_path / "windows-regressions.log"
+    log.write_text("Windows fatal exception: access violation\n\n"
+                   "Current thread 0x00000b34 (most recent call first):\n" + "\n".join(frames) + "\n",
+                   encoding="utf-8")
+    module.main(["--junit", str(tmp_path / "absent.xml"), "--annotations",
+                 "--pytest-exit", "3221225477", "--pytest-log", str(log)])
+    emitted = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::error ")]
+    assert emitted, "the aborted run produced no annotation at all"
+    for line in emitted:
+        assert len(line) <= module.ANNOTATION_SAFE_LIMIT + 200, (
+            f"an emitted annotation is {len(line)} characters; past the stored limit GitHub cuts the front")
+    note = next(line for line in emitted if "no failing test to name" in line)
+    assert "pytest exited 3221225477" in note, "the exit code was cut away by the excerpt it was quoting"
+    assert "JUnit report not found" in note, "the report state is the other half of the headline"
+    assert "the run is not a pass" in note, "the verdict closes the note and must survive too"
+    assert "the captured log holds a fatal crash marker" in note
+
+
+def test_the_abort_note_names_the_dropped_tail_when_no_line_of_it_fits(tmp_path, capsys, monkeypatch):
+    """With no room for even one quoted line, the note says the tail was dropped instead of silently omitting it.
+
+    The budget loop shrinks the quote to fit beside the headline; this drives the case where it cannot shrink
+    far enough -- a stored limit smaller than one quoted line plus the headline -- by lowering the safe limit,
+    and requires the reader to be told what happened to the evidence rather than left to wonder whether the
+    log had any.
+    """
+    module = _parser()
+    monkeypatch.setattr(module, "ANNOTATION_SAFE_LIMIT", 520)
+    log = tmp_path / "windows-regressions.log"
+    log.write_text("Windows fatal exception: access violation\n"
+                   + "  File \"%s\", line 1 in paintEvent\n" % ("%" * 180), encoding="utf-8")
+    # The missing-report statement quotes the report's own path, and a Windows runner's temp directory
+    # spells that path about forty characters longer than a Linux one does.  That spelling is the whole
+    # difference between a note that fits and one the store trims from the front: on the Windows gate this
+    # test came back as "…9 and its JUnit report names no failing test", with the exit code cut off the
+    # front by the text written to explain it.  The long path is therefore part of the fixture, not a
+    # platform accident the shared suite is allowed to miss.
+    absent = tmp_path / ("b" * 70) / "test_the_abort_note_names_the_dropped_tail_whe0" / "absent.xml"
+    absent.parent.mkdir(parents=True)
+    module.main(["--junit", str(absent), "--annotations", "--pytest-exit", "139",
+                 "--pytest-log", str(log)])
+    note = next(line for line in capsys.readouterr().out.splitlines()
+                if line.startswith("::error ") and "no failing test to name" in line)
+    assert "the quoted tail was dropped here" in note, (
+        "no line of the tail fitted the budget and the note did not say so")
+    assert "pytest exited 139" in note, "the headline has to survive the case the quote could not"
+
+
+# ---- M195: what counts as a crash marker -------------------------------------------------------------------
+def _c20f5cd_shaped_log(tmp_path: Path) -> Path:
+    """The shape of the c20f5cd Windows log (job 130135216636): breadcrumbs, one of them for a test whose
+    parameter quotes a faulthandler banner, and then ordinary assertion failures -- no interpreter died."""
+    crumb = "DRILLMASTER-TEST-START "
+    lines = [
+        "collected 4990 items",
+        crumb + "tests/test_m111_isolated_parse.py::test_the_entry_points_support_frozen_spawn_children",
+        "." + crumb + "tests/test_m52_lifecycle_stress.py::test_a_logged_fatal_error_decides_whether_an_exit_code_"
+        "is_a_native_death[Fatal Python error: Aborted-3-True]",
+        "." + crumb + "tests/test_m52_lifecycle_stress.py::test_a_logged_fatal_error_decides_whether_an_exit_code_"
+        "is_a_native_death[Windows fatal exception: access violation-1-True]",
+        "." + crumb + "tests/test_m52_lifecycle_stress.py::test_something[Current thread 0x1 (most recent call first)]",
+        ".F" + crumb + "tests/test_database_migration_acceptance.py::test_v5_upgrade_adds_the_secondary_indexes",
+        "E   AssertionError: assert {'ix_activity_codes_well_id'} == {'ix_activity_codes_well_id', 'x'}",
+        "the docstring says the current thread must not block",
+        "=========================== 1 failed, 4989 passed in 1500.00s ===========================",
+    ]
+    path = tmp_path / "windows-regressions.log"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_a_banner_quoted_in_a_test_id_is_not_a_crash_dump(tmp_path, capsys):
+    """M195: the c20f5cd annotation was an excerpt of the harness output, not an interpreter crash."""
+    module = _parser()
+    log = _c20f5cd_shaped_log(tmp_path)
+    assert module.crash_excerpt(log) == ""
+    module.main(["--junit", str(tmp_path / "absent.xml"), "--annotations", "--pytest-exit", "1",
+                 "--pytest-log", str(log)])
+    captured = capsys.readouterr().out
+    assert "fatal crash dump" not in captured
+    assert "holds a fatal crash marker" not in captured
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("Fatal Python error: Segmentation fault", True),
+    ("..Fatal Python error: Aborted", True),                     # progress dots share faulthandler's line
+    ("Windows fatal exception: access violation", True),
+    ("Current thread 0x00000a4c (most recent call first):", True),
+    ("Current thread 0x1:", True),
+    ("DRILLMASTER-TEST-START tests/x.py::t[Fatal Python error: Aborted-3-True]", False),
+    (".DRILLMASTER-TEST-START tests/x.py::t[Windows fatal exception: access violation]", False),
+    ("DRILLMASTER-TEST-START tests/x.py::t[Current thread 0x1]", False),
+    ("Windows fatal exception: access violation DRILLMASTER-TEST-START tests/x.py::t", True),
+    ("the current thread is the GUI thread", False),
+    ("Current thread state is checked here", False),            # the words alone, as in assertion output
+    ("Fatal Python error", False),                              # no banner colon: prose, not faulthandler
+])
+def test_crash_markers_are_faulthandler_banners_outside_breadcrumbs(line, expected):
+    assert _parser().is_crash_marker(line) is expected
+
+
+def test_a_real_dump_after_a_breadcrumb_that_quotes_a_banner_is_still_found(tmp_path):
+    module = _parser()
+    log = _c20f5cd_shaped_log(tmp_path)
+    text = log.read_text(encoding="utf-8") + (
+        "Windows fatal exception: access violation\n\nCurrent thread 0x00000b34 (most recent call first):\n"
+        '  File "D:\\\\a\\\\tabs\\\\w13.py", line 9 in paintEvent\n')
+    log.write_text(text, encoding="utf-8")
+    excerpt = module.crash_excerpt(log)
+    assert excerpt.startswith("crash dump from windows-regressions.log, marker at line 10 of")
+    assert "w13.py" in excerpt and "access violation" in excerpt

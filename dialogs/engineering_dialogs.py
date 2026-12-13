@@ -11,9 +11,14 @@ Engineering Dialogs - دیالوگ‌های حرفه‌ای برای Engineering
 """
 import math
 import logging
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTextEdit, QVBoxLayout,
+)
+
+from core.engineering import value_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +215,12 @@ class AddPipeDialog(EngineeringBaseDialog):
 
     GRADES = ["E-75", "X-95", "G-105", "S-135", "Z-140", "V-150", "4145H", "NM"]
 
-    def __init__(self, parent=None, edit_data=None, reference_repo=None):
+    def __init__(self, parent=None, edit_data=None, reference_repo=None, tubular_db=None):
+        # M184-M186: the versioned tubular reference library (core.engineering.tubular_reference). The database
+        # is the caller's (W13 passes nothing: its own ``db`` is used). A picked item is stored on the component
+        # as an immutable binding (core.engineering.reference_binding) only while its values are unchanged.
+        self._tubular_db = tubular_db if tubular_db is not None else getattr(parent, "db", None)
+        self._tubular_binding = None
         # Optional persisted drill-pipe reference catalog
         # (core.repositories.drill_pipe_reference_repository.DrillPipeReferenceRepository).
         # When supplied, its canonical DrillPipeSpec records are offered in the
@@ -244,7 +254,8 @@ class AddPipeDialog(EngineeringBaseDialog):
             return {}
         try:
             specs = self._reference_repo.all()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Casing reference catalogue unavailable: %s", type(exc).__name__)
             return {}
         return build_reference_choices(specs)
 
@@ -265,6 +276,15 @@ class AddPipeDialog(EngineeringBaseDialog):
         self.quick_combo.addItem("-- Manual Entry --")
         self.quick_combo.currentTextChanged.connect(self._on_quick_selected)
         f1.addRow("📋 Quick Select:", self.quick_combo)
+        self.library_btn = QPushButton("📚 From tubular library…")
+        self.library_btn.setEnabled(self._tubular_db is not None)
+        self.library_btn.setToolTip("Fill OD / ID / weight / grade / connection / TJ OD from a PUBLISHED library item; "
+                                    "the item is stored with the component as an immutable snapshot")
+        self.library_btn.clicked.connect(self._library_clicked)
+        self.library_label = QLabel("")
+        self.library_label.setWordWrap(True)
+        f1.addRow("", self.library_btn)
+        f1.addRow("", self.library_label)
         layout.addWidget(g1)
 
         # Dimensions
@@ -350,7 +370,7 @@ class AddPipeDialog(EngineeringBaseDialog):
         for label in self._reference_specs:
             self.quick_combo.addItem(label)
         for name in self.PIPE_DB.get(ptype, {}):
-            self.quick_combo.addItem(name)
+            self.quick_combo.addItem(value_provenance.display_name(name))   # M206: visibly unverified
 
     def _on_quick_selected(self, name):
         if not name or name == "-- Manual Entry --":
@@ -371,14 +391,23 @@ class AddPipeDialog(EngineeringBaseDialog):
             return
         # Any non-reference selection clears the remembered reference.
         self._selected_reference_spec = None
-        # Built-in curated preset
-        data = self.PIPE_DB.get(self.type_combo.currentText(), {}).get(name)
+        # Built-in preset (M206: LEGACY_PRESET — SOURCE UNVERIFIED, never manufacturer data)
+        entry = value_provenance.entry_name(name)
+        data = self.PIPE_DB.get(self.type_combo.currentText(), {}).get(entry)
         if data:
             self.od.setValue(data["od"])
             self.id_.setValue(data["id"])
             self.weight.setValue(data["wt"])
             self.grade.setCurrentText(data.get("grade", ""))
             self.conn.setCurrentText(data.get("conn", ""))
+            self._legacy_preset = value_provenance.preset_record(
+                "pipe_db", entry, {"od": self.od.value(), "id": self.id_.value(), "weight": self.weight.value(),
+                                   "grade": self.grade.currentText(), "connection": self.conn.currentText()},
+                table_values={"od": data["od"], "id": data["id"], "weight": data["wt"],
+                              "grade": data.get("grade"), "connection": data.get("conn")})
+            self.library_label.setText(f"Values from a built-in preset: {value_provenance.PRESET_LABEL}. "
+                                       "Not manufacturer data — replace from the tubular library or enter "
+                                       "measured values.")
 
     def _joints_to_length(self, n):
         if n > 0:
@@ -410,6 +439,56 @@ class AddPipeDialog(EngineeringBaseDialog):
                 label.setText("Not assessed: enter measured positive OD and ID")
             self.error.setText("⚠️ Enter measured positive dimensions with OD > ID")
 
+    # ---------------------------------------------------------------- M184-M186 tubular library
+    def apply_library_snapshot(self, snapshot) -> bool:
+        """Fill the fields the library item provides; unavailable values are cleared, never guessed."""
+        from core.engineering import reference_binding as rb
+
+        try:
+            binding = rb.make_binding(snapshot, rb.PIPE_COMPONENT_FIELDS)
+        except rb.BindingError as exc:
+            self.library_label.setText(f"Library item NOT USED — {exc}")
+            return False
+        spec = binding["snapshot"]["spec"]
+        wanted = {code: name for name, code in rb.PIPE_TYPE_TO_COMPONENT.items()}.get(spec.get("component_type"))
+        if wanted and self.type_combo.currentText() != wanted:
+            self.type_combo.setCurrentText(wanted)
+        values = rb.bound_values(binding)
+        for key, widget in (("od", self.od), ("id", self.id_), ("weight", self.weight), ("tj_od", self.tj_od)):
+            widget.setValue(float(values[key]) if key in values else 0.0)     # 0 = not entered (unavailable)
+        self.grade.setCurrentText(str(values.get("grade") or ""))
+        self.conn.setCurrentText(str(values.get("connection") or ""))
+        self._selected_reference_spec = None
+        self._tubular_binding = binding
+        self._legacy_preset = None                  # M206: the library replaces the preset
+        self._show_binding()
+        return True
+
+    def _show_binding(self):
+        binding = self._tubular_binding
+        if not binding:
+            self.library_label.setText("")
+            return
+        snap = binding["snapshot"]
+        missing = ", ".join(binding.get("unavailable") or [])
+        self.library_label.setText(
+            f"Library: {snap['spec'].get('designation')} ({snap['set_name']} v{snap['set_version']})"
+            + (f". Unavailable in the library: {missing} — enter measured values; they are recorded as "
+               f"user-entered." if missing else ".")
+            + " Editing a filled value detaches the library reference.")
+
+    def _library_clicked(self, _checked=False):
+        from core.engineering import reference_binding as rb
+        from dialogs.tubular_reference_dialog import TubularReferenceDialog
+
+        dialog = TubularReferenceDialog(self._tubular_db, self,
+                                        component_type=rb.PIPE_TYPE_TO_COMPONENT.get(self.type_combo.currentText()))
+        try:
+            if dialog.exec() and dialog.selected_snapshot:
+                self.apply_library_snapshot(dialog.selected_snapshot)
+        finally:
+            dialog.deleteLater()
+
     def _load_data(self, d):
         idx = self.type_combo.findText(d.get('type', ''))
         if idx >= 0:
@@ -422,6 +501,12 @@ class AddPipeDialog(EngineeringBaseDialog):
             self.grade.setCurrentText(d['grade'])
         if d.get('connection'):
             self.conn.setCurrentText(d['connection'])
+        if d.get('tj_od') is not None:
+            self.tj_od.setValue(d.get('tj_od') or 0)
+        from core.engineering import reference_binding as rb
+        binding = d.get(rb.BINDING_KEY)
+        self._tubular_binding = dict(binding) if isinstance(binding, dict) else None
+        self._show_binding()
 
     def _save(self):
         errors = []
@@ -447,9 +532,15 @@ class AddPipeDialog(EngineeringBaseDialog):
             "joints": self.joints.value(),
             "serial": self.serial.text(),
         }
+        # M206: the preset origin is kept only while every copied value is unchanged.
+        preset = getattr(self, "_legacy_preset", None)
+        if value_provenance.preset_holds(preset, self.result):
+            self.result["legacy_preset"] = dict(preset)
         fp = self._reference_fingerprint_if_unchanged()
         if fp:
             self.result["reference_fingerprint"] = fp
+        from core.engineering import reference_binding as rb
+        self.result = rb.attach(self.result, self._tubular_binding)    # dropped when a bound value was edited
         self.accept()
 
     def _reference_fingerprint_if_unchanged(self):
@@ -475,7 +566,8 @@ class AddPipeDialog(EngineeringBaseDialog):
                     and _txt(spec.grade, self.grade.currentText())
                     and _txt(spec.connection, self.conn.currentText())):
                 return spec.identity_fingerprint()
-        except Exception:
+        except Exception as exc:
+            logger.warning("Casing reference identity not compared: %s", type(exc).__name__)
             return None
         return None
 
@@ -553,6 +645,9 @@ class AddCasingDialog(EngineeringBaseDialog):
         self.quick_combo.addItem("-- Manual Entry --")
         self.quick_combo.currentTextChanged.connect(self._on_quick_selected)
         f1.addRow("📋 Quick Select:", self.quick_combo)
+        self.preset_label = QLabel("")
+        self.preset_label.setWordWrap(True)
+        f1.addRow("", self.preset_label)
         layout.addWidget(g1)
 
         # Dimensions
@@ -639,7 +734,7 @@ class AddCasingDialog(EngineeringBaseDialog):
         self.quick_combo.clear()
         self.quick_combo.addItem("-- Manual Entry --")
         for name in self.CASING_DB.get(ctype, {}):
-            self.quick_combo.addItem(name)
+            self.quick_combo.addItem(value_provenance.display_name(name))   # M206: visibly unverified
         is_oh = "Open" in ctype
         self.wt.setEnabled(not is_oh)
         self.grade.setEnabled(not is_oh)
@@ -651,7 +746,8 @@ class AddCasingDialog(EngineeringBaseDialog):
     def _on_quick_selected(self, name):
         if name == "-- Manual Entry --":
             return
-        data = self.CASING_DB.get(self.type_combo.currentText(), {}).get(name)
+        entry = value_provenance.entry_name(name)
+        data = self.CASING_DB.get(self.type_combo.currentText(), {}).get(entry)
         if data:
             self.od.setValue(data["od"])
             self.id_.setValue(data["id"])
@@ -659,6 +755,15 @@ class AddCasingDialog(EngineeringBaseDialog):
             self.grade.setCurrentText(data.get("grade", ""))
             self.burst.setValue(data.get("burst", 0))
             self.collapse.setValue(data.get("collapse", 0))
+            # M206: LEGACY_PRESET — SOURCE UNVERIFIED (also the burst / collapse figures)
+            self._legacy_preset = value_provenance.preset_record(
+                "casing_db", entry, {"od": self.od.value(), "id": self.id_.value(), "weight": self.wt.value(),
+                                     "grade": self.grade.currentText(), "burst": self.burst.value(),
+                                     "collapse": self.collapse.value()},
+                table_values={"od": data["od"], "id": data["id"], "weight": data["wt"], "grade": data.get("grade"),
+                              "burst": data.get("burst"), "collapse": data.get("collapse")})
+            self.preset_label.setText(f"Values from a built-in preset: {value_provenance.PRESET_LABEL}. "
+                                      "Not manufacturer data.")
 
     def _update_calc(self):
         id_ = self.id_.value()
@@ -713,6 +818,9 @@ class AddCasingDialog(EngineeringBaseDialog):
             "tensile": self.tensile.value(),
             "drift": self.drift.value(),
         }
+        preset = getattr(self, "_legacy_preset", None)
+        if value_provenance.preset_holds(preset, self.result):
+            self.result["legacy_preset"] = dict(preset)
         self.accept()
 
 
@@ -1107,7 +1215,7 @@ class AddSurveyDialog(EngineeringBaseDialog):
             east = float(self.calc_east.text().split(' ')[0])
             dls = float(self.calc_dls.text().split(' ')[0])
             hd = float(self.calc_hd.text().split(' ')[0])
-        except (ValueError, IndexError):
+        except (ValueError, IndexError):  # silent-ok: uncalculated labels stay at 0 in the result payload
             pass  # uncalculated labels stay at 0 in the result payload
 
         self.result = {

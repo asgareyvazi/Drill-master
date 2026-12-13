@@ -6,9 +6,12 @@ Equipment Widget - ویجت تجهیزات با قابلیت‌های کامل (
 import logging
 from datetime import datetime
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QTabWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
 from core.managers import StatusBarManager, TableManager, ExportManager
 from core.editor_state import editor_loaded, editor_saved
@@ -704,13 +707,8 @@ class EquipmentWidget(DrillTabBase):
         """Override - sync combo + load data"""
         self.current_well = well_id
         
-        # Sync combo
-        self.well_combo.blockSignals(True)
-        for i in range(self.well_combo.count()):
-            if self.well_combo.itemData(i) == well_id:
-                self.well_combo.setCurrentIndex(i)
-                break
-        self.well_combo.blockSignals(False)
+        # Sync combo (Phase 1: reloads once for a well created after the picker was filled)
+        self.sync_well_picker(self.well_combo, well_id, self.populate_wells)
         
         self.load_all_data()
 
@@ -723,6 +721,8 @@ class EquipmentWidget(DrillTabBase):
         if index >= 0:
             well_id = self.well_combo.currentData()
             if well_id and well_id != self.current_well:
+                if self.select_well_from_picker(well_id):    # M124: one well for the whole application
+                    return
                 self.current_well = well_id
                 self.load_all_data()
 
@@ -895,7 +895,8 @@ class EquipmentWidget(DrillTabBase):
             return None
         try:
             report = self.db.get_daily_report_by_id(self.current_report_id)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Daily report lookup failed for the inventory tab: %s", type(exc).__name__)
             return None
         if not report:
             return None
@@ -909,7 +910,8 @@ class EquipmentWidget(DrillTabBase):
         try:
             from core.permissions import permissions
             user_id = getattr(permissions, "user_id", None)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Current user unavailable for the inventory save: %s", type(exc).__name__)
             user_id = None
         return self.db.save_inventory_items(
             self.current_well,
@@ -948,7 +950,8 @@ class EquipmentWidget(DrillTabBase):
                 items = self.db.get_legacy_inventory_notes(
                     self.current_well, report_id=self.current_report_id)
                 legacy = bool(items)
-            except Exception:
+            except Exception as exc:
+                logger.warning("Legacy inventory notes unavailable: %s", type(exc).__name__)
                 items = []
         if not items:
             return
@@ -1076,6 +1079,11 @@ class EquipmentWidget(DrillTabBase):
         self.populate_wells()
         self.load_all_data()
 
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.equipment_data = {}
+        self.reset_context_view(pickers=(self.well_combo,), table_roots=tuple(self.tabs.values()))
+
     def clear_all_data(self):
         reply = QMessageBox.question(self, "Clear All", "Are you sure?", QMessageBox.Yes | QMessageBox.No)
         if reply == QMessageBox.Yes:
@@ -1086,13 +1094,24 @@ class EquipmentWidget(DrillTabBase):
             self.show_message("All tables cleared")
 
     def populate_wells(self):
+        """Fill the picker without selecting anything (M124, D7).
+
+        Before M124 filling the picker emitted ``currentIndexChanged`` for the first well, so the tab
+        loaded (and could save) that well's equipment while the application had another well or none
+        selected.  Now the picker shows the application's selected well, else "-- Select Well --".
+        """
         if self.db:
+            self.well_combo.blockSignals(True)
             self.well_combo.clear()
+            self.well_combo.addItem("-- Select Well --", None)
             hierarchy = self.db.get_hierarchy()
             for company in hierarchy:
                 for project in company.get('projects', []):
                     for well in project.get('wells', []):
                         self.well_combo.addItem(f"{well['name']} ({project['name']})", well['id'])
+            index = self.well_combo.findData(self.current_well) if self.current_well else -1
+            self.well_combo.setCurrentIndex(index if index >= 0 else 0)
+            self.well_combo.blockSignals(False)
 
     def save_data(self):
         """Used by AutoSaveManager"""

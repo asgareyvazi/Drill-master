@@ -2,28 +2,17 @@
 Trajectory Widget - ابزار مدیریت تراژکتوری چاه با قابلیت‌های پیشرفته (بازنویسی کامل)
 """
 
-import csv
-import json
 import logging
 from core.permissions import require_permission
 from core.text_utils import fmt_num
-from datetime import datetime, date
-from typing import Dict, List
+from datetime import datetime
 
-try:
-    import pyqtgraph as pg
-    PYQTGRAPH_AVAILABLE = True
-except ImportError:
-    PYQTGRAPH_AVAILABLE = False
-    pg = None
-    logging.getLogger(__name__).warning(
-        "pyqtgraph not installed. Trajectory plots disabled."
-    )
-
-
-from PySide6.QtCore import *
-from PySide6.QtWidgets import *
-from PySide6.QtGui import *
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
 from core.database import (
     TripSheetEntry, DatabaseManager
@@ -359,9 +348,35 @@ class SurveyDataTab(QWidget):
             self.table_manager.delete_row()
     
     def import_data(self):
-        filename, _ = QFileDialog.getOpenFileName(self, "Import Survey Data", "", "CSV Files (*.csv);;All Files (*.*)")
-        if filename:
-            self.table_manager.import_from_csv(filename)
+        """M55: validated survey import (CSV/TXT/XLSX) with unit and row review; nothing is saved."""
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Import Survey Data", "",
+            "Survey tables (*.csv *.txt *.dat *.xlsx *.xlsm);;All Files (*.*)")
+        if not filename:
+            return False
+        from dialogs.survey_import_dialog import SurveyImportDialog
+        dialog = SurveyImportDialog(filename, self)
+        if dialog.exec() != SurveyImportDialog.Accepted:
+            return False
+        if not self.apply_imported_surveys(dialog.result):
+            return False
+        QMessageBox.information(self, "Survey import",
+                                self.survey_import_note + ".\nSaving replaces the surveys of this report scope.")
+        return True
+
+    def apply_imported_surveys(self, result) -> bool:
+        """Replace the editable survey rows with reviewed stations (MD m). The user saves."""
+        if result is None or not result.ok or not result.stations:
+            return False
+        self.survey_table.setRowCount(0)
+        for station in result.stations:
+            row = self.survey_table.rowCount()
+            self.survey_table.insertRow(row)
+            for column, key in enumerate(("md", "inc", "azi"), 1):
+                self.survey_table.setItem(row, column, QTableWidgetItem(f"{station[key]:.4f}".rstrip("0").rstrip(".")))
+        self.survey_import_note = (f"{len(result.stations)} stations imported from {result.unit} "
+                                   f"(azimuth reference: {result.azimuth_reference}, as stated); not saved yet")
+        return True
     
     def calculate_trajectory(self):
         from core.survey_records import prepare_surveys, DERIVED_FIELDS
@@ -423,7 +438,7 @@ class SurveyDataTab(QWidget):
             return None
         try:
             return float(s)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # silent-ok: non-numeric cell parsed as missing
             return None
     
     @editor_saved()
@@ -456,14 +471,6 @@ class SurveyDataTab(QWidget):
                                     "\n".join(f"Row {r['row']}: {r['reason']}" for r in result["review_items"]))
             if not result["rejected"]:
                 self.load_data()
-                parent = self.parentWidget()
-                # The owner also refreshes plots on report selection; an
-                # explicit save must refresh the sibling plot tab as well.
-                while parent is not None:
-                    if hasattr(parent, "plot_tab"):
-                        parent.plot_tab.load_for_report(self.current_report_id)
-                        break
-                    parent = parent.parentWidget()
             return result["rejected"] == 0
         except Exception as exc:
             logger.exception("Survey persistence/calculation failure")
@@ -480,6 +487,15 @@ class SurveyDataTab(QWidget):
                 well_id=self.current_well_id,
                 report_id=self.current_report_id
             )
+            if not self.current_report_id:
+                # No report selected: the editor's scope is the well-level
+                # rows (report_id NULL) - exactly what Save writes
+                # (replace_scope=(well, None)).  Daily-report rows carry
+                # per-report derived frames that restart at N=E=0; mixing
+                # them here showed TVD/N/E of different frames as one
+                # computed table and made Save fail (M46).  The whole-well
+                # path is the Well Trajectory Viewer.
+                points = [p for p in points if p.get('report_id') is None]
             for point in points:
                 row = self.survey_table.rowCount()
                 self.survey_table.insertRow(row)
@@ -506,218 +522,33 @@ class SurveyDataTab(QWidget):
 
 
 # ==================== Trajectory Plot Tab ====================
-class TrajectoryPlotTab(QWidget):
-    """تب نمودارهای تراژکتوری"""
-    
-    def __init__(self, db_manager: DatabaseManager = None, parent=None):
-        super().__init__(parent)
-        self.db_manager = db_manager
-        self.current_report_id = None
-        self.plots = {}
-        self.init_ui()
-    
-    def init_ui(self):
-        layout = QVBoxLayout(self)
- 
-        if not PYQTGRAPH_AVAILABLE:
-            # نمایش پیام جایگزین به جای crash
-            placeholder = QLabel(
-                "📊 Trajectory plots require pyqtgraph.\n"
-                "Install: pip install pyqtgraph"
-            )
-            placeholder.setAlignment(Qt.AlignCenter)
-            placeholder.setStyleSheet(
-                "color: #7f8c8d; font-size: 12px; padding: 20px;"
-            )
-            layout.addWidget(placeholder)
-            
-            # ایجاد placeholder برای جلوگیری از AttributeError
-            self.plot_2d_plan = None
-            self.plot_2d_side = None
-            self.plot_3d_container = QWidget()
-            self.plot_3d_label = QLabel("pyqtgraph not available")
-            
-            control_layout = QHBoxLayout()
-            self.plot_btn = QPushButton("📊 Plot (unavailable)")
-            self.plot_btn.setEnabled(False)
-            control_layout.addWidget(self.plot_btn)
-            layout.addLayout(control_layout)
-            return
-            
-        self.plot_tabs = QTabWidget()
-        self.plot_2d_plan = pg.PlotWidget()
-        self.plot_2d_plan.setBackground("w")
-        self.plot_2d_plan.setLabel("left", "North (m)")
-        self.plot_2d_plan.setLabel("bottom", "East (m)")
-        self.plot_2d_plan.setTitle("2D Plan View")
-        self.plot_2d_plan.showGrid(x=True, y=True)
-        self.plot_tabs.addTab(self.plot_2d_plan, "2D Plan View")
-        
-        self.plot_2d_side = pg.PlotWidget()
-        self.plot_2d_side.setBackground("w")
-        self.plot_2d_side.setLabel("left", "TVD (m)")
-        self.plot_2d_side.setLabel("bottom", "Horizontal Displacement (m)")
-        self.plot_2d_side.setTitle("2D Side View")
-        self.plot_2d_side.showGrid(x=True, y=True)
-        self.plot_tabs.addTab(self.plot_2d_side, "2D Side View")
-        
-        self.plot_3d_container = QWidget()
-        self.plot_3d_layout = QVBoxLayout(self.plot_3d_container)
-        self.plot_3d_label = QLabel("3D Plot (requires additional 3D plotting library)")
-        self.plot_3d_label.setAlignment(Qt.AlignCenter)
-        self.plot_3d_layout.addWidget(self.plot_3d_label)
-        from matplotlib.figure import Figure
-        from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-        self.figure_3d = Figure()
-        self.canvas_3d = FigureCanvasQTAgg(self.figure_3d)
-        self.axes_3d = self.figure_3d.add_subplot(111, projection="3d")
-        self.plot_3d_layout.addWidget(self.canvas_3d)
-        self.plot_tabs.addTab(self.plot_3d_container, "3D View")
-        
-        layout.addWidget(self.plot_tabs)
-        
-        control_layout = QHBoxLayout()
-        self.plot_btn = QPushButton("📊 Plot Trajectory")
-        self.plot_btn.clicked.connect(self.plot_trajectory)
-        self.save_plot_btn = QPushButton("💾 Save Plot")
-        self.save_plot_btn.clicked.connect(self.save_plot)
-        self.load_plot_btn = QPushButton("📂 Load Plot")
-        self.load_plot_btn.clicked.connect(self.load_plots)
-        self.clear_plot_btn = QPushButton("🗑️ Clear Plot")
-        self.clear_plot_btn.clicked.connect(self.clear_plots)
-        self.export_plot_btn = QPushButton("📤 Export Data")
-        self.export_plot_btn.clicked.connect(self.export_plot_data)
-        
-        control_layout.addWidget(self.plot_btn)
-        control_layout.addWidget(self.save_plot_btn)
-        control_layout.addWidget(self.load_plot_btn)
-        control_layout.addWidget(self.clear_plot_btn)
-        control_layout.addWidget(self.export_plot_btn)
-        control_layout.addStretch()
-        layout.addLayout(control_layout)
-    
-    def load_for_report(self, report_id: int):
-        self.current_report_id = report_id
-        if report_id:
-            self.load_plots()
-    
-    def plot_trajectory(self, survey_data: List[Dict] = None):
-        from core.survey_records import plot_series
-        if survey_data is None and self.db_manager and self.current_report_id:
-            survey_data = self.db_manager.load_survey_points(report_id=self.current_report_id)
-        series = plot_series(survey_data or [])
-        self.clear_plots()
-        if not series["md"]:
-            self.plot_3d_label.setText("No complete calculated survey stations. Supply missing MD/inclination/azimuth.")
-            return
-        east, north, tvd, hd = (series[k] for k in ("east", "north", "tvd", "hd"))
-        if self.plot_2d_plan is not None:
-            self.plot_2d_plan.plot(east, north, pen=pg.mkPen('b', width=2), symbol='o')
-            self.plot_2d_side.plot(hd, tvd, pen=pg.mkPen('r', width=2), symbol='s')
-            self.plot_2d_side.invertY(True)
-        if hasattr(self, "axes_3d"):
-            from core.trajectory_plot import draw_trajectory_3d
-            draw_trajectory_3d(self.axes_3d, survey_data or [])
-            self.canvas_3d.draw_idle()
-        self.plot_3d_label.setText(f"Measured survey stations: {len(tvd)}")
-        self.plots = {"2d_plan": {"east": east, "north": north},
-                      "2d_side": {"hd": hd, "tvd": tvd}, "3d": series}
-
-    def save_plot(self):
-        if not self.current_report_id:
-            QMessageBox.warning(self, "Trajectory plot", "Select a daily report before saving a plot")
-            return False
-        plot_data = {
-            'report_id': self.current_report_id,
-            'plot_type': '2d_plan',
-            'title': f'Trajectory Plot {datetime.now():%Y-%m-%d %H:%M}',
-            'plot_data': json.dumps(self.plots),
-            'image_data': None,
-            'image_format': 'png'
-        }
-        if self.db_manager:
-            plot_id = self.db_manager.save_trajectory_plot(plot_data)
-            if plot_id:
-                logger.info(f"Plot saved with ID: {plot_id}")
-                return True
-        return False
-    
-    def load_plots(self):
-        # Rebuild from persisted surveys; saved presentation snapshots are not
-        # an authoritative second trajectory and may be stale after edits.
-        self.plot_trajectory()
-
-    def clear_plots(self):
-        for plot in (self.plot_2d_plan, self.plot_2d_side):
-            if plot is not None:
-                plot.clear()
-        if hasattr(self, "axes_3d"):
-            self.axes_3d.clear()
-            self.canvas_3d.draw_idle()
-        self.plots.clear()
-
-    def export_plot_data(self):
-        if not self.plots:
-            QMessageBox.warning(self, "Warning", "No plot data to export")
-            return
-        filename, _ = QFileDialog.getSaveFileName(self, "Export Plot Data", "", "CSV Files (*.csv);;JSON Files (*.json)")
-        if filename:
-            if filename.endswith('.json'):
-                with open(filename, 'w', encoding='utf-8') as f:
-                    json.dump(self.plots, f, indent=2)
-            else:
-                with open(filename, 'w', newline='', encoding='utf-8') as f:
-                    writer = csv.writer(f)
-                    writer.writerow(['Type', 'Index', 'X', 'Y', 'Z'])
-                    if '2d_plan' in self.plots:
-                        east = self.plots['2d_plan'].get('east', [])
-                        north = self.plots['2d_plan'].get('north', [])
-                        for i, (e, n) in enumerate(zip(east, north)):
-                            writer.writerow(['2D_Plan', i, e, n, 0])
-                    if '2d_side' in self.plots:
-                        hd = self.plots['2d_side'].get('hd', [])
-                        tvd = self.plots['2d_side'].get('tvd', [])
-                        for i, (h, t) in enumerate(zip(hd, tvd)):
-                            writer.writerow(['2D_Side', i, h, t, 0])
-
-
-# ==================== Trajectory Calculation Manager ====================
-class TrajectoryCalculationManager:
-    def __init__(self, db_manager: DatabaseManager = None):
-        self.db_manager = db_manager
-        self.calculations = []
-    
-    def create_calculation(self, well_id: int, report_id: int = None, method: str = "Minimum Curvature", description: str = "") -> int:
-        calculation_data = {
-            'well_id': well_id,
-            'report_id': report_id,
-            'method': method,
-            'calculation_date': date.today(),
-            'parameters': {},
-            'results': {},
-            'description': description
-        }
-        if self.db_manager:
-            calc_id = self.db_manager.save_trajectory_calculation(calculation_data)
-            if calc_id:
-                return calc_id
-        return None
+# M180: the legacy "Trajectory Plot" sub-tab (TrajectoryPlotTab) and the unused TrajectoryCalculationManager were
+# retired. Their save / load / export moved to the Well Trajectory Viewer ("Saved views", core.trajectory_views):
+# named views bound to the well, wellbore and survey revision, reopened from their snapshot, exported with units and
+# without a constant Z = 0. Rows saved by the old tab stay in ``trajectory_plots`` and are listed read-only there
+# (core.trajectory_views.legacy_plots). The forensic inventory is docs/engineering/M177_LEGACY_TRAJECTORY_PLOT.md.
 
 
 # ==================== Main Trajectory Widget ====================
 class TrajectoryWidget(DrillTabBase):
     """ویجت اصلی تراژکتوری"""
     
+    def cleanup(self):
+        """M132: app shutdown - cancel and join (bounded) the 3D layer reader; never deletes a running thread."""
+        viewer = getattr(self, "viewer_tab", None)
+        if viewer is not None:
+            viewer.shutdown(5000)
+        super().cleanup()
+
     def __init__(self, db_manager: DatabaseManager = None, parent=None):
         super().__init__("TrajectoryWidget", db_manager, parent)
-        self.current_well_id = None
-        self.current_report_id = None
-        self.current_section_id = None
+        # M124 (D7): keep the well/section/report DrillTabBase read from the central selection.  Resetting
+        # them to None here hid an existing selection from the picker and from the base showEvent
+        # bootstrap, so a W6 built after a selection never loaded it.
         
         self.trip_sheet_tab = None
         self.survey_data_tab = None
-        self.plot_tab = None
-        self.calculation_manager = TrajectoryCalculationManager(db_manager)
+        self.viewer_tab = None
         
         self.init_ui()
         setup_widget_with_managers(self, "TrajectoryWidget", enable_autosave=True, autosave_interval=5, setup_shortcuts=True)
@@ -745,10 +576,11 @@ class TrajectoryWidget(DrillTabBase):
         self.tab_widget = QTabWidget()
         self.trip_sheet_tab = TripSheetTab(self.db)
         self.survey_data_tab = SurveyDataTab(self.db)
-        self.plot_tab = TrajectoryPlotTab(self.db)
+        from tabs.trajectory_viewer import TrajectoryViewerTab
+        self.viewer_tab = TrajectoryViewerTab(self.db)
+        self.tab_widget.addTab(self.viewer_tab, "Well Trajectory Viewer")
         self.tab_widget.addTab(self.trip_sheet_tab, "Trip Sheet")
         self.tab_widget.addTab(self.survey_data_tab, "Survey Data")
-        self.tab_widget.addTab(self.plot_tab, "Trajectory Plot")
         main_layout.addWidget(self.tab_widget)
         
         self.status_label = QLabel("Ready")
@@ -758,7 +590,12 @@ class TrajectoryWidget(DrillTabBase):
         self.load_wells()
     
     def load_wells(self):
+        """Fill the picker without selecting anything (M124, D7): it shows the application's selected
+        well, else "-- Select Well --".  Before M124 filling it switched the tab (viewer, comparison,
+        survey table) to the first well while the application had another well or none selected."""
+        self.well_combo.blockSignals(True)
         self.well_combo.clear()
+        self.well_combo.addItem("-- Select Well --", None)
         if self.db:
             hierarchy = self.db.get_hierarchy()
             for company in hierarchy:
@@ -766,11 +603,16 @@ class TrajectoryWidget(DrillTabBase):
                     for well in project.get('wells', []):
                         display = f"{well['name']} ({well['code']}) - {project['name']}"
                         self.well_combo.addItem(display, well['id'])
+        index = self.well_combo.findData(self.current_well_id) if self.current_well_id else -1
+        self.well_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.well_combo.blockSignals(False)
     
     def on_well_combo_changed(self, index):
         if index >= 0:
             well_id = self.well_combo.currentData()
             if well_id != self.current_well_id:
+                if self.select_well_from_picker(well_id):    # M124: one well for the whole application
+                    return
                 self.current_well_id = well_id
                 self.load_sections(well_id)
                 self.update_tabs()
@@ -794,16 +636,31 @@ class TrajectoryWidget(DrillTabBase):
     def on_well_changed(self, well_id, well_data):
         """Override DrillTabBase - sync با combo داخلی"""
         self.current_well_id = well_id
-        # Sync internal combo
-        self.well_combo.blockSignals(True)
-        for i in range(self.well_combo.count()):
-            if self.well_combo.itemData(i) == well_id:
-                self.well_combo.setCurrentIndex(i)
-                break
-        self.well_combo.blockSignals(False)
+        # Sync internal combo (Phase 1: reloads once for a well created after the picker was filled)
+        self.sync_well_picker(self.well_combo, well_id, self.load_wells)
         
         self.load_sections(well_id)
         self.update_tabs()
+
+    def on_selection_cleared(self):
+        """M70.7: the selection was cleared (e.g. the well was deleted).
+
+        The 2D/3D viewer, plan designer and survey table must not keep showing
+        - or saving against - the previous well.
+        """
+        self.current_well_id = self.current_section_id = self.current_report_id = None
+        survey = getattr(self, "survey_data_tab", None)
+        if survey is not None:
+            survey.current_well_id = survey.current_report_id = survey.current_section_id = None
+            if hasattr(survey, "survey_table"):
+                survey.survey_table.setRowCount(0)
+        viewer = getattr(self, "viewer_tab", None)
+        if viewer is not None:
+            viewer.set_context(None, None)
+        self.section_combo.blockSignals(True)
+        self.section_combo.clear()
+        self.section_combo.blockSignals(False)
+        self.reset_context_view(pickers=(self.well_combo,))   # M83: no stale well in the picker
 
     def on_section_changed(self, section_id, section_data):
         """Override DrillTabBase"""
@@ -823,6 +680,11 @@ class TrajectoryWidget(DrillTabBase):
         self.current_report_id = report_id
         self.update_tabs()
     
+    def show_viewer(self):
+        """Bring the Well Trajectory Viewer sub-tab to the front."""
+        if self.viewer_tab is not None:
+            self.tab_widget.setCurrentWidget(self.viewer_tab)
+
     def update_tabs(self):
         """به‌روزرسانی همه زیرتب‌ها با وضعیت جاری"""
         if self.trip_sheet_tab:
@@ -839,10 +701,8 @@ class TrajectoryWidget(DrillTabBase):
             if self.current_well_id:
                 self.survey_data_tab.load_data()
 
-        if self.plot_tab:
-            self.plot_tab.current_report_id = self.current_report_id
-            if self.current_report_id:
-                self.plot_tab.load_plots()
+        if self.viewer_tab:
+            self.viewer_tab.set_context(self.current_well_id, self.current_report_id)
     
     def get_survey_data(self):
         data = []
@@ -868,8 +728,8 @@ class TrajectoryWidget(DrillTabBase):
         if self.survey_data_tab:
             steps.append(("Survey", self.survey_data_tab.save_data))
         self.last_save_outcome = save_all(steps)
-        if self.plot_tab and self.current_report_id:
-            self.plot_tab.load_for_report(self.current_report_id)
+        if self.viewer_tab:
+            self.viewer_tab.reload()
         (self.show_success if self.last_save_outcome else self.show_error)(self.last_save_outcome.summary())
         return bool(self.last_save_outcome)
 

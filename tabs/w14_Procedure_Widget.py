@@ -6,9 +6,14 @@ DWI / Operational Procedure Module
 import logging
 from datetime import datetime
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QProgressBar, QPushButton, QScrollArea, QStackedWidget,
+    QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+)
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog
 
 from core.editor_state import editor_loaded, editor_saved
@@ -173,7 +178,29 @@ class ProcedureWidget(DrillTabBase):
         ops_layout.addWidget(export_btn)
         layout.addLayout(ops_layout)
 
+        # M672: W14 v2 - revisioned program with a review workflow (the legacy procedures above are unchanged)
+        self.program_btn = QPushButton("Revisioned program (v2)...")
+        self.program_btn.setObjectName("w14ProgramButton")
+        self.program_btn.setToolTip("Structured, immutable program revisions with Draft / In Review / Changes "
+                                    "Requested / Reviewed / Approved by named users (not a signature)")
+        self.program_btn.clicked.connect(self.open_program_dialog)
+        layout.addWidget(self.program_btn)
+
         return panel
+
+    def open_program_dialog(self):
+        """M672: open the W14 v2 program dialog bound to the current well."""
+        if not self.current_well_id or not self.db:
+            QMessageBox.information(self, "Revisioned program", "Select a well first.")
+            return None
+        from core.permissions import permissions
+        from dialogs.procedure_program_dialog import ProcedureProgramDialog
+
+        dialog = ProcedureProgramDialog(self.db, self.current_well_id, user_id=permissions.user_id,
+                                        has_permission=permissions.has_permission, parent=self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
 
     def _create_welcome_page(self) -> QWidget:
         page = QWidget()
@@ -238,9 +265,10 @@ class ProcedureWidget(DrillTabBase):
             proc_type = proc.get('procedure_type', '')
             type_label = PROCEDURE_TYPES.get(proc_type, proc_type)
             
+            # M672: the legacy status is typed text, not a workflow approval (see "Revisioned program (v2)")
             item.setText(
-                f"{'✅' if status == 'Approved' else '📝'} {proc['title']}\n"
-                f"  {type_label[:30]} | {status}\n"
+                f"📝 {proc['title']}\n"
+                f"  {type_label[:30]} | {status} (typed)\n"
                 f"  Rev: {proc.get('revision', 'Rev 0')}"
             )
             item.setData(Qt.UserRole, proc['id'])
@@ -385,6 +413,8 @@ class ProcedureEditorPage(QWidget):
         # Status combo
         self.status_combo = QComboBox()
         self.status_combo.addItems(["Draft", "Under Review", "Approved", "Superseded"])
+        self.status_combo.setToolTip("Legacy typed status: any user may pick it; it is NOT a workflow approval. "
+                                     "Use 'Revisioned program (v2)' for review and approval by named users.")
         self.status_combo.setStyleSheet("""
             QComboBox { background: #34495e; color: white; padding: 4px 8px; border-radius: 3px; border: 1px solid #555; }
         """)
@@ -1629,7 +1659,7 @@ class ProcedurePDFExporter:
                 doc.print_(printer)
                 return True
                 
-            except Exception as e:
+            except Exception:
                 # روش 2: reportlab fallback
                 return self._export_with_reportlab(proc, steps, checklist, filename)
                 
@@ -1788,7 +1818,7 @@ class ProcedurePDFExporter:
                 if step.get('caution_notes'):
                     html += f"<p>⚠️ {step.get('caution_notes', '')}</p>"
         
-        html += f"<h2>Approval</h2>"
+        html += "<h2>Approval</h2>"
         html += f"<p>Prepared by: {proc.get('prepared_by', '')}</p>"
         html += f"<p>Checked by: {proc.get('checked_by', '')}</p>"
         html += f"<p>Approved by: {proc.get('approved_by', '')}</p>"

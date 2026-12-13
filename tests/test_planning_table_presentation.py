@@ -43,7 +43,8 @@ _CHILD = textwrap.dedent(
 
     # Bring each sub-tab forward, then measure its primary table(s).
     tw = pw.tab_widget
-    assert tw.count() == 8, tw.count()
+    assert tw.count() == 9, tw.count()          # Phase 9 added the Wellbore Stability workspace
+    assert tw.indexOf(pw.wellbore_stability_tab) == 8
 
     # Code Management primary table.
     code_tab = pw.code_tab

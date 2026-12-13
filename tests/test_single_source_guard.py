@@ -107,6 +107,15 @@ class TestW13DelegationParity:
         # no input → legacy 0 (no crash, no invented value)
         assert self.E.calc_buoyancy_factor(0.0) == 0.0
 
+    def test_buoyancy_factor_legacy_scalar_refusals_return_zero(self):
+        # The handler is narrowed to EngineeringError: mud at or above steel
+        # density, and a non-finite input, are refused by the canonical engine
+        # and reported by the legacy scalar as 0.0 (not assessed), never raised.
+        assert self.E.calc_buoyancy_factor(490.0) == 0.0     # mud == steel
+        assert self.E.calc_buoyancy_factor(600.0) == 0.0     # mud > steel
+        assert self.E.calc_buoyancy_factor(float("nan")) == 0.0
+        assert self.E.calc_buoyancy_factor(float("inf")) == 0.0
+
     def test_formation_pressure_delegates_to_well_control(self):
         r = self.E.calc_formation_pressure(mw_pcf=90.0, tvd_ft=8000.0,
                                            sidpp=250.0)
@@ -137,7 +146,7 @@ class TestW13DelegationParity:
         assert fp == round(735294.0 * 12 * 19.5 / 30000, 1)
         assert self.E.calc_free_point(12, 19.5, 0) == 0.0
         ss = self.E.calc_string_stretch(5000, 12)
-        assert ss == round(5000 / 96250000.0 * (65.44 - 1.44 * 12), 2)
+        assert ss == round(5000 ** 2 * (65.44 - 1.44 * 12) / 96250000.0, 2)   # D81: length squared
         aw = self.E.calc_adjusted_weight(5.0, 4.276)
         assert aw == round(2.67 * (25.0 - 4.276 ** 2), 2)
         j = self.E.calc_jar_operating_range(150000, 0.8168, 40000)
@@ -259,9 +268,12 @@ class TestEngineeringIntegrationClosure:
             encoding="utf-8",
         ).read()
         weight_section = source[source.index("    def _wt_calculate(self):"):source.index("    def _wt_run_td(", source.index("    def _wt_calculate(self):"))]
+        # M127: the page and its case contract share core/w13_weight, which calls the canonical engine
+        helper = open(os.path.join(REPO, "core", "w13_weight.py"), encoding="utf-8").read()
         for inline_formula in ("489.5", "inc_rad", "hook_load =", "drag =", "pickup =", "slackoff ="):
-            assert inline_formula not in weight_section
-        assert "TorqueDragEngine.calculate_weight_card" in weight_section
+            assert inline_formula not in weight_section and inline_formula not in helper
+        assert "w13_weight.weight_card(" in weight_section
+        assert "TorqueDragEngine.calculate_weight_card" in helper
 
     def test_casing_landing_load_delegates_to_canonical_engine(self):
         canonical = TorqueDragEngine.casing_landing_load(47.0, 5000.0, 0.8163, 0.25)

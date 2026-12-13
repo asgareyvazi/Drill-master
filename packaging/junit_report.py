@@ -301,6 +301,23 @@ def _bounded(body: str) -> str:
     return body
 
 
+def _clipped(value: str, limit: int) -> str:
+    """One quoted piece shortened from its middle, so both its beginning and its end survive.
+
+    ``_bounded`` trims the front because the *tail* of a log is its informative part; a report path is the
+    opposite -- the prefix says which report, the suffix names the file -- so this keeps both ends and states
+    how much went.  A caller that measures the whole note afterwards may still ask for a smaller limit, which
+    is how the pieces that are not the headline give way first.
+    """
+    text = value or ""
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    keep = max(1, (limit - 32) // 2)
+    return f"{text[:keep]}...[{len(text) - 2 * keep} characters elided]...{text[-keep:]}"
+
+
 def build_stage_annotation(title: str, message: str, log_paths: list[Path], tail_lines: int = 25) -> str:
     """Compose one bounded, redacted ``::error::`` annotation for a build stage.
 
@@ -310,6 +327,27 @@ def build_stage_annotation(title: str, message: str, log_paths: list[Path], tail
     parts = [f"stage failure: {redact(message)}"] if message else ["stage failure: no exception message"]
     parts.extend(_log_parts(log_paths, tail_lines))
     return f"::error title={_escape_property(title)}::{_escape_data(_bounded(' ;; '.join(parts)))}"
+
+
+# What faulthandler itself prints when the interpreter dies: the banner with its colon, or a thread header with
+# its address.  M195: the bare words are not enough -- the c20f5cd Windows run (job 130135216636) quoted a
+# "fatal crash dump" whose marker was the parametrized test id
+# ``test_a_logged_fatal_error_decides_whether_an_exit_code_is_a_native_death[Fatal Python error: Aborted-3-True]``
+# inside a breadcrumb line; no interpreter had died (the run ended with ordinary assertion failures).
+CRASH_MARKERS = (re.compile(r"Fatal Python error: "), re.compile(r"Windows fatal exception: "),
+                 re.compile(r"Current thread 0x[0-9A-Fa-f]+"))
+
+
+def is_crash_marker(line: str) -> bool:
+    """True when ``line`` carries a faulthandler death notice outside a test-start breadcrumb.
+
+    A breadcrumb names the test that is starting, and a test id may quote a banner as a parameter; the text after
+    the breadcrumb token is therefore never a marker.  Progress dots before a real banner (``..Fatal Python
+    error: ...``) still are, because faulthandler writes to the same stream without a newline of its own.
+    """
+    at = line.find(TEST_START_BREADCRUMB)
+    text = line if at < 0 else line[:at]
+    return any(pattern.search(text) for pattern in CRASH_MARKERS)
 
 
 def crash_excerpt(path: Path, limit_lines: int = 20, line_width: int = 200, *, separator: str = " | ",
@@ -324,12 +362,11 @@ def crash_excerpt(path: Path, limit_lines: int = 20, line_width: int = 200, *, s
 
     Returns the empty string when the log holds no crash marker, leaving the ordinary tail quote to speak.
     """
-    markers = ("Fatal Python error", "Windows fatal exception", "Current thread")
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as exc:
         return f"{path.name}: the captured log could not be read ({type(exc).__name__})"
-    start = next((index for index, line in enumerate(lines) if any(marker in line for marker in markers)), None)
+    start = next((index for index, line in enumerate(lines) if is_crash_marker(line)), None)
     if start is None:
         return ""
     header = f"crash dump from {path.name}, marker at line {start + 1} of {len(lines)}: "
@@ -418,26 +455,72 @@ def describe_abort(result: dict, pytest_exit: int | None, pytest_log: Path | Non
     With the run's exit code and the captured log supplied, the reader instead gets the exit code, whether the
     report was absent, unparsable or merely empty of cases, and the redacted tail of what pytest printed.
     Failures that *are* in the report are left to the per-failure annotations; this says nothing they cover.
+    The headline is kept at any cost and the quote shrinks to fit beside it: the store cuts an oversized
+    annotation from the front, so the reverse arrangement silently publishes the evidence instead of the fact.
     """
     if pytest_exit is None or int(pytest_exit) == 0:
         return ""
     if not result.get("parse_error") and (result.get("failed") or result.get("errors")):
         return ""
     exit_code = int(pytest_exit)
-    pieces = [f"pytest exited {exit_code} and its JUnit report names no failing test"]
+    headline = f"pytest exited {exit_code} and its JUnit report names no failing test"
     if result.get("parse_error"):
-        pieces.append(redact(result["parse_error"]))
+        state = redact(result["parse_error"])
     else:
-        pieces.append(f"the report holds {result.get('collected', 0)} case(s), "
-                      f"{result.get('failed', 0)} failure(s) and {result.get('errors', 0)} error(s), which is "
-                      "what an interrupted, aborted or refused run leaves behind")
-    if pytest_log is not None:
-        pieces.extend(_log_parts([pytest_log], tail_lines))
-        if crash_excerpt(pytest_log):
-            pieces.append("the captured log holds a fatal crash marker; the interpreter died inside a test, "
+        state = (f"the report holds {result.get('collected', 0)} case(s), "
+                 f"{result.get('failed', 0)} failure(s) and {result.get('errors', 0)} error(s), which is "
+                 "what an interrupted, aborted or refused run leaves behind")
+    trailer = ["the run is not a pass, and it is not a mystery: the exit code above is the verdict"]
+    if pytest_log is not None and crash_excerpt(pytest_log):
+        trailer.insert(0, "the captured log holds a fatal crash marker; the interpreter died inside a test, "
                           "and its frames are quoted in a separate annotation")
-    pieces.append("the run is not a pass, and it is not a mystery: the exit code above is the verdict")
-    return _bounded(" ;; ".join(pieces))
+    budget = ANNOTATION_SAFE_LIMIT - 8
+
+    def note_of(*parts: str) -> str:
+        """The joined note if it fits the safe limit *once escaped*, otherwise an empty string.
+
+        Measured on the escaped form because a percent-dense frame is three times longer on the wire than it
+        is in memory, and the workflow-command framing has to fit in the same annotation.
+        """
+        candidate = " ;; ".join(parts)
+        return candidate if len(_escape_data(candidate)) <= budget else ""
+
+    if pytest_log is None:
+        for cap in (None, 200, 140, 100, 64):
+            fitted = note_of(headline, state if cap is None else _clipped(state, cap), *trailer)
+            if fitted:
+                return fitted
+        return note_of(headline, trailer[-1]) or note_of(headline) or _bounded(headline)
+    # The store trims an oversized annotation from the *front*, so quoting the full tail of a runner log used
+    # to eat the headline this note exists to carry, and the note is never handed to `_bounded` afterwards:
+    # more of the tail is quoted only while the whole note fits beside the headline.  The frames are not lost
+    # with the quote: they ride in the crash annotation and, uncapped, in the job summary.
+    for count in range(max(1, tail_lines), 0, -1):
+        fitted = note_of(headline, state, *_log_parts([pytest_log], count), *trailer)
+        if fitted:
+            return fitted
+    dropped = (f"{pytest_log.name}: the quoted tail was dropped here to keep the exit code and the report "
+               "state readable")
+    # With no line of the tail beside it, the note states the omission -- and what gives way now is the
+    # report state, the only piece whose length the runner's own paths decide, never the headline.  The first
+    # Windows path this note was ever assembled against was long enough to take it past the limit, and the
+    # annotation written to name the exit code arrived as "…9 and its JUnit report names no failing test":
+    # the exit code had been cut off the front by the text written to explain it.
+    for cap in (None, 200, 140, 100, 64):
+        fitted = note_of(headline, state if cap is None else _clipped(state, cap), dropped, *trailer)
+        if fitted:
+            return fitted
+    # Still too long: the crash-marker sentence is the next to give way, and it gives way *visibly* -- the
+    # separate crash annotation carries the marker in full, while the exit code and the verdict are what this
+    # note exists to carry.
+    for cap in (None, 140, 100, 64, 40):
+        rest = ([f"the crash-marker notice did not fit beside the headline; the crash annotation carries it"]
+                if trailer[:-1] else [])
+        fitted = note_of(headline, state if cap is None else _clipped(state, cap), dropped, *rest, trailer[-1])
+        if fitted:
+            return fitted
+    return (note_of(headline, dropped, trailer[-1]) or note_of(headline, dropped)
+            or note_of(headline) or _bounded(headline))
 
 
 

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import zipfile
 from pathlib import PurePosixPath
 from pathlib import Path
@@ -104,6 +105,55 @@ SIGNING_PROBE_SCRIPT = (
     "if ($command.Source) { $probe.module = [string]$command.Source } }; "
     "$probe | ConvertTo-Json -Compress"
 )
+# Two further probes, both read-only, both optional, and both existing for one reason: the recorded
+# samples can say what the work root looked like, but not who was touching it.  A lifecycle failure
+# in which the tree empties and an uninstall log appears between two adjacent samples is either this
+# gate's own uninstall running (which the launch record contradicts) or something else operating in
+# the window.  Process lineage and the security channel are the only two observations that can
+# separate those without a debugger, and neither can change the lifecycle conclusion: a probe that
+# cannot run is published as unavailable, and a probe that answers publishes evidence, not a verdict.
+PROCESS_PROBE_SCRIPT = (
+    "$root = $env:DRILLMASTER_TARGET_PATH; "
+    "$probe = @{state='unavailable'; processes=@(); reason=''; matched=0}; "
+    "try { "
+    "$all = Get-CimInstance Win32_Process -ErrorAction Stop; "
+    "$hits = @($all | Where-Object { "
+    "  ($_.ExecutablePath -and $_.ExecutablePath -like \"$root*\") -or "
+    "  ($_.CommandLine -and $_.CommandLine -like \"*$root*\") -or "
+    "  ($_.Name -like 'unins*') -or ($_.Name -like 'msiexec*') }); "
+    "$probe.matched = $hits.Count; "
+    "$probe.processes = @($hits | Select-Object -First 12 | ForEach-Object { @{ "
+    "  pid=[int]$_.ProcessId; ppid=[int]$_.ParentProcessId; name=[string]$_.Name; "
+    "  path=[string]$_.ExecutablePath; "
+    "  created_utc=$(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }); "
+    "  command_line=[string]$_.CommandLine } }); "
+    "$probe.state = 'ok' } "
+    "catch { $probe.reason = [string]$_.Exception.Message }; "
+    "$probe | ConvertTo-Json -Depth 5 -Compress"
+)
+DEFENDER_PROBE_SCRIPT = (
+    "$probe = @{state='unavailable'; reason=''; events=@(); channel_enabled=$null; window_minutes=10}; "
+    "try { "
+    "$channel = Get-WinEvent -ListLog 'Microsoft-Windows-Windows Defender/Operational' -ErrorAction Stop; "
+    "$probe.channel_enabled = [bool]$channel.IsEnabled; "
+    "if (-not $channel.IsEnabled) { $probe.state = 'channel_disabled' } else { "
+    "$since = (Get-Date).AddMinutes(-1 * $probe.window_minutes); "
+    "try { "
+    "$events = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; "
+    "StartTime=$since} -MaxEvents 12 -ErrorAction Stop; "
+    "$probe.events = @($events | ForEach-Object { @{ id=[int]$_.Id; "
+    "  level=[string]$_.LevelDisplayName; "
+    "  at_utc=$_.TimeCreated.ToUniversalTime().ToString('o'); "
+    "  message=[string](($_.Message -split \"`n\")[0]) } }); "
+    "$probe.state = 'ok' } "
+    "catch { if ([string]$_.Exception.Message -like '*No events were found*') { $probe.state = 'no_events' } "
+    "else { $probe.reason = [string]$_.Exception.Message } } } } "
+    "catch { $probe.reason = [string]$_.Exception.Message }; "
+    "$probe | ConvertTo-Json -Depth 5 -Compress"
+)
+# A probe budget separate from the lifecycle timeout: a shell that hangs must not eat the window in
+# which the failure it is describing is still observable.
+SYSTEM_PROBE_TIMEOUT = 20
 SECRET_ENV_PATTERN = re.compile(r"(PASSWORD|API_KEY|TOKEN|SECRET|CREDENTIAL)", re.IGNORECASE)
 # Stated once, because both the record a Windows run produces and the record a non-Windows host
 # publishes have to promise the same thing about what a signature finding does to the gate.
@@ -139,6 +189,18 @@ def bound(text: str, limit: int = DIAGNOSTIC_LIMIT) -> str:
     return text[:keep] + f"\n...[{len(text) - 2 * keep} characters elided]...\n" + text[-keep:]
 
 
+def utc_now() -> str:
+    """One timestamp format for every record in this module.
+
+    The lifecycle findings are ordered by when they were taken, and an ISO-8601 UTC stamp with
+    milliseconds is the only form that survives being read next to a GitHub runner log (which is also
+    UTC) without a timezone argument.  ``time.gmtime`` is used rather than a local clock because the
+    runner's local zone has changed between images.
+    """
+    seconds = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{int(seconds % 1 * 1000):03d}Z"
+
+
 def redact(text: str, secret_values: list[str]) -> str:
     for value in secret_values:
         if value:
@@ -153,6 +215,34 @@ def default_runner(argv: list[str], environment: dict[str, str] | None,
                           timeout=timeout)
 
 
+def windows_powershell_environment(base: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """Hand Windows PowerShell a module path it can actually resolve its own modules from.
+
+    ``powershell.exe`` is Windows PowerShell 5.1 and reads ``PSModulePath`` before it reads
+    anything else about where a module lives.  When its parent is PowerShell 7 -- which is what
+    every step of the Windows release workflow is, ``shell: pwsh`` -- that variable arrives
+    carrying PowerShell 7's module directories ahead of the ones 5.1 ships with, so a bare
+    ``Import-Module Microsoft.PowerShell.Security`` resolves the *PowerShell 7* copy.  Since 7.3
+    that manifest processes ``Security.types.ps1xml``, whose ``System.Security.AccessControl.
+    ObjectSecurity`` type data duplicates members .NET Framework already provides on 5.1: the
+    import is refused with ``FormatXmlUpdateException``, the module never loads, and every cmdlet
+    it owns -- ``Get-AuthenticodeSignature`` among them -- becomes unresolvable.  That is exactly
+    the ``cmdlet=missing``/``security_module_import=failed`` pair two instrumented release runs
+    recorded, and it is a property of the launch environment rather than of the files being
+    examined.
+
+    Removing the variable is the vendor-recommended remediation: without it, Windows PowerShell
+    rebuilds its own default module path from the registry and finds version 3.0.0.0 of the
+    module instead of the incompatible 7.x one.  The comparison is case-insensitive because
+    Windows environment names are, so ``PSModulePath``/``PSMODULEPATH`` cannot smuggle one
+    spelling past a case-sensitive filter.  Returns the cleaned environment and whether anything
+    was removed, so the record can say the isolation was applied instead of leaving a later
+    reader to infer it.
+    """
+    cleaned = {key: value for key, value in base.items() if key.upper() != "PSMODULEPATH"}
+    return cleaned, len(cleaned) != len(base)
+
+
 def run_powershell(script: str, target: Path, runner: Runner, timeout: int, *,
                    required_field: str = "") -> dict:
     """Query Windows shell metadata for a path without interpolating it into the script.
@@ -164,7 +254,7 @@ def run_powershell(script: str, target: Path, runner: Runner, timeout: int, *,
     is what turns "UNKNOWN" into "UNKNOWN because ...".  A call that never returned -- a timed-out
     or unstartable shell -- is reported the same way rather than allowed to escape as a traceback.
     """
-    environment = dict(os.environ)
+    environment, module_path_dropped = windows_powershell_environment(dict(os.environ))
     environment["DRILLMASTER_TARGET_PATH"] = str(target)
     try:
         completed = runner(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -200,6 +290,11 @@ def run_powershell(script: str, target: Path, runner: Runner, timeout: int, *,
     # to stderr: the record should report what the host returned rather than let a reader infer that
     # a printed payload implies a zero exit status.
     payload.setdefault("powershell_exit_code", completed.returncode)
+    # Stated on every parsed payload, because the launch environment is a fact about the *child*
+    # this function created and only this function knows it: when a future run reports that the
+    # Security module would not load, the record can say whether the isolation was applied rather
+    # than leaving the reader to reconstruct it from the workflow's shell.
+    payload.setdefault("powershell_module_path_isolated", module_path_dropped)
     if error_text:
         # A statement-level failure inside a script that still printed a payload used to be
         # invisible, because a parseable object was treated as a complete answer.
@@ -229,13 +324,31 @@ def normalize_version(value: str) -> tuple[str, ...]:
     return tuple(parts[:3]) if parts else ()
 
 
-def snapshot(directory: Path) -> dict[str, int]:
+def snapshot(directory: Path, *, vanished: list[str] | None = None) -> dict[str, int]:
+    """List the regular files under ``directory`` with their sizes, as they are *now*.
+
+    A file that is listed and then deleted before its size is read is absent, and is recorded as
+    absent: ``is_file()`` and ``stat()`` are two system calls, and an uninstaller deleting the tree
+    runs between them.  Before M42.13 that interval raised ``FileNotFoundError`` out of this
+    function - from ``pathlib.py`` ``Path.stat`` - and because the post-launch settle loop calls
+    it, the exception reached the uninstall launch handler and was published as "the uninstaller
+    was listed but could not be launched", about an uninstaller that had in fact been launched and
+    was busy succeeding.  ``vanished``, when given, collects the relative names that disappeared
+    mid-listing, so the race stays observable instead of being silently absorbed.  Only *absence*
+    is absorbed: a file that exists and cannot be read still raises.
+    """
     if not directory.exists():
         return {}
     entries: dict[str, int] = {}
     for path in directory.rglob("*"):
         if path.is_file():
-            entries[path.relative_to(directory).as_posix()] = path.stat().st_size
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                if vanished is not None:
+                    vanished.append(path.relative_to(directory).as_posix())
+                continue
+            entries[path.relative_to(directory).as_posix()] = size
     return entries
 
 
@@ -386,6 +499,13 @@ def _uninstall_forensics(*, install_dir: Path, work_root: Path, uninstaller: Pat
             state["grew_during_read"] = True
         state["read_confinement"] = bound(observed.get("confinement", ""), 200)
         state["tail"] = bound(" ".join(observed["tail"].split()), 400)
+        # The head is sampled for the same reason as the tail and answers the opposite question:
+        # the tail says whether the run finished, the head says which executable was asked to run
+        # and with what arguments.  Both are bounded reads through the anchored open.
+        head = _bounded_head(path, lines=4, byte_limit=1024, permitted_root=work_root,
+                             root_identity=root_identity)
+        state["read_head_state"] = head["state"]
+        state["head"] = bound(" | ".join(line for line in head["head"].splitlines() if line), 400)
         return state
 
     # One listing per sample: the count and the names are two views of the same moment, and taking
@@ -414,6 +534,18 @@ def _uninstall_forensics(*, install_dir: Path, work_root: Path, uninstaller: Pat
             "filename": bound(str(getattr(error, "filename", "") or ""), 200),
             "filename2": bound(str(getattr(error, "filename2", "") or ""), 200),
             "message": bound(str(error)[:300], 300)}
+        # Where the exception was raised is a different fact from what it says.  A FileNotFoundError
+        # from `Popen` and one raised by any later statement both read "the system cannot find the
+        # file specified", and the difference decides whether a process was ever launched -- which is
+        # the entire question this sample exists to answer.  The innermost frame is the caller's
+        # statement, so it is published with the module and function that raised.
+        frames = traceback.extract_tb(error.__traceback__) if error.__traceback__ else []
+        if frames:
+            last = frames[-1]
+            sample["launch_error"]["raised_in"] = bound(
+                f"{Path(str(last.filename)).name}:{last.lineno} in {last.name}", 160)
+            sample["launch_error"]["call_chain"] = bound(
+                " <- ".join(f"{Path(str(f.filename)).name}:{f.lineno}" for f in frames[-4:]), 300)
     return sample
 
 
@@ -437,6 +569,39 @@ def _forensic_brief(sample: dict) -> str:
             f"root={flag('work_root', 'is_dir')} unins={flag('uninstaller', 'is_file')} "
             + (f"launch={error.get('class', '?')}{'' if not codes else ' (' + codes + ')'} " if error else "")
             + f"uninslog={'present' if (sample.get('uninstall_log') or {}).get('exists') else 'absent'}")
+
+
+def forensic_attribution(sample: dict) -> str:
+    """The facts that can attribute the window, in one bounded line.
+
+    The per-attempt brief describes what each sample saw; this describes the three things that could
+    say *who* acted: where the exception was raised, the first line of the uninstall log (Inno writes
+    the executable it was asked to run), and any process the probe caught touching the work root.  It
+    travels in ``uninstall_launch_notes``, which the stage annotation prints, because the artifact that
+    holds the full sample is exactly what a reader may not be able to download.
+    """
+    parts: list[str] = []
+    error = sample.get("launch_error") or {}
+    if error.get("raised_in"):
+        parts.append(f"raised={error['raised_in']}")
+    log_head = " | ".join(line for line in str((sample.get("uninstall_log") or {}).get("head") or "").splitlines()
+                          if line.strip())
+    if log_head:
+        parts.append(f'log_first="{bound(log_head, 80)}"')
+    system = sample.get("system") or {}
+    processes = system.get("processes") or {}
+    if processes.get("state"):
+        part = f"procs={processes.get('state')}/{processes.get('matched', '?')}"
+        named = [f"{row.get('name')}@{row.get('pid')}" for row in (processes.get("rows") or [])
+                 if str(row.get("name") or "").lower().startswith(("unins", "msiexec"))]
+        if named:
+            # A process named unins* or msiexec* in the window is the one observation that would move
+            # this from "unexplained" to "interference", so it is named rather than counted.
+            part += f" watchers=[{', '.join(named[:3])}]"
+        parts.append(part)
+    if (system.get("defender") or {}).get("state"):
+        parts.append(f"defender={system['defender']['state']}")
+    return "; ".join(parts)
 
 
 def _forensic_note(sample: dict) -> str:
@@ -613,7 +778,11 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
         # 6. A synthetic user-data file must survive uninstall.  This proves the
         #    uninstaller removes application files only; it is not an upgrade test.
         sentinel = data_root / "sentinel-preserve.txt"
-        sentinel.write_text(sentinel_text, encoding="utf-8")
+        # Written as bytes, not through a text-mode write: the platform translates "\n" to its own line
+        # ending on the way out of a text write (Windows writes "\r\n"), while the read that proves survival
+        # is binary and exact, so a text write makes the sentinel's *own* content fail on Windows and turns a
+        # real retention proof into a false failure -- which is what it did on the Windows lifecycle runs.
+        sentinel.write_bytes(sentinel_text.encode("utf-8"))
 
         # 7. Non-interactive uninstall, then prove the application files are gone.
         uninstall_log = work_root / "uninstall.log"
@@ -634,13 +803,17 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
         samples: dict[str, dict] = {}
 
         def forensics(label: str, error: BaseException | None = None, *, hash_uninstaller: bool = True,
-                      brief: bool = False) -> str:
+                      brief: bool = False, system: bool = False) -> str:
             """Sample, redact and publish -- and never let the sampling itself become the finding.
 
             This runs from inside a `except FileNotFoundError:` handler.  A second exception raised
             while describing the first would replace the lifecycle result with a diagnostic one and
             lose both, so any unexpected failure here is recorded as a bounded observation of its own
             and the original launch error keeps travelling to the step detail.
+
+            ``system`` adds the process and security-channel probes.  They are opt-in because each one
+            costs a shell launch, and they are attached to the two samples that straddle the moment
+            the tree disappears: ``pre_launch`` and the first refusal.
             """
             try:
                 sample = _uninstall_forensics(install_dir=install_dir, work_root=work_root,
@@ -648,6 +821,16 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
                                               uninstall_log=uninstall_log, sentinel=sentinel, error=error,
                                               hash_uninstaller=hash_uninstaller,
                                               root_identity=work_root_identity)
+                if system:
+                    # The probes are subordinate to the sample for the same reason the sample is
+                    # subordinate to the lifecycle result: a diagnostic that throws would replace the
+                    # observation it was added to explain.
+                    try:
+                        sample["system"] = system_snapshot(work_root=work_root, runner=runner,
+                                                           secret_values=secret_values)
+                    except Exception as exc:  # noqa: BLE001 - a probe defect must not mask the sample
+                        sample["system"] = {"state": "probe_failed",
+                                            "reason": bound(f"{type(exc).__name__}: {str(exc)[:160]}", 200)}
             except Exception as exc:  # noqa: BLE001 - a sampler defect must not mask a lifecycle failure
                 sample = {"state": "sampler_failed",
                           "reason": bound(f"{type(exc).__name__}: {str(exc)[:160]}", 200)}
@@ -657,17 +840,18 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
                 return f"diagnostics unavailable ({sample['reason']})"
             return _forensic_brief(samples[label]) if brief else _forensic_note(samples[label])
 
-        forensics("pre_launch")
+        forensics("pre_launch", system=True)
         if not uninstaller.is_file():
             # installed_files already proved this file existed, so its absence here is a finding
             # about what happened in between -- not a missing-artifact mystery.  Saying so, with
             # the tree listing and the installer's own log tail, is what makes the failure
             # attributable from the published record alone.
             absent = forensics("uninstaller_absent_before_launch", hash_uninstaller=False)
+            install_tail = bound(_tail(install_log, 12, permitted_root=work_root,
+                                       root_identity=work_root_identity), 200)
             record("silent_uninstall", "FAIL",
                    "unins000.exe was present after install (installed_files) and is absent now; "
-                   f"{install_tree_note()}; {absent}; installer log tail: "
-                   f"{bound(_tail(install_log, 12, permitted_root=work_root), 200) or 'no log'}")
+                   f"{install_tree_note()}; {absent}; installer log tail: {install_tail or 'no log'}")
             return _finish(evidence, "FAIL", started)
         # A Windows runner can list a file it then refuses to launch: an uninstaller under
         # antivirus quarantine, or mid-replacement, looks exactly like this from userspace, with
@@ -675,17 +859,30 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
         # created then taken away -- are different findings, so one bounded settle and a re-listing
         # follow the first refusal.  Nothing is excused: the uninstall still has to empty {app},
         # which is the claim this step exists to prove.
+        checkpoints: list[dict] = []
+        def checkpoint(name: str) -> None:
+            """One ordered, timestamped marker; bounded because a timeline nobody can read is not evidence."""
+            if len(checkpoints) < 24:
+                checkpoints.append({"name": name, "at_utc": utc_now(),
+                                    "monotonic": round(time.monotonic(), 3)})
+            evidence["diagnostics"]["lifecycle_checkpoints"] = checkpoints
+
+        checkpoint("pre_launch_passed")
         notes: list[str] = []
         refused_attempts: list[str] = []
         last_brief = ""
         removed: dict | None = None
         for attempt in (1, 2):
             try:
+                checkpoint(f"launch_attempt_{attempt}")
                 removed = _uninstall(uninstaller, uninstall_log, install_dir, runner, timeout,
-                                     poll_interval, settle_seconds, evidence)
+                                     poll_interval, settle_seconds, evidence,
+                                     root_identity=work_root_identity)
+                checkpoint(f"launch_attempt_{attempt}_returned")
                 break
             except FileNotFoundError as exc:
-                refused = forensics(f"after_refusal_{attempt}", exc, brief=True)
+                checkpoint(f"launch_attempt_{attempt}_refused")
+                refused = forensics(f"after_refusal_{attempt}", exc, brief=True, system=True)
                 refused_attempts.append(f"attempt {attempt}: refused ({refused})")
                 last_brief = refused
                 notes.append(f"attempt {attempt}: unins000.exe was listed but could not be launched "
@@ -693,6 +890,7 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
                 if attempt == 2:
                     break
                 time.sleep(2.0)
+                checkpoint("settle_elapsed")
                 relisted = uninstaller.is_file()
                 settled = forensics("after_settle", hash_uninstaller=relisted, brief=True)
                 notes.append("after a 2 second settle the uninstaller is "
@@ -706,6 +904,15 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
                     # It was taken away, not merely busy: a second attempt would be a guess, and the
                     # finding the record has to carry is the disappearance itself.
                     break
+            except UninstallObservationError as exc:
+                # The launch succeeded, so this is not a refusal and is never retried as one: running
+                # an uninstaller a second time over a tree the first one is still deleting would be
+                # the interference this record exists to rule out.  It stays a FAIL - the removal is
+                # unproven - and the sample is taken with the cause the observation raised.
+                checkpoint(f"launch_attempt_{attempt}_observation_failed")
+                observed = forensics(f"observation_error_{type(exc.cause).__name__}", exc.cause, brief=True)
+                record("silent_uninstall", "FAIL", bound(f"{exc}; {observed}", 1200))
+                return _finish(evidence, "FAIL", started)
             except (OSError, subprocess.SubprocessError) as exc:
                 # Any other launch failure is sampled the same way: a refusal with the install tree
                 # intact and its log absent is a different finding from a refusal after a completed
@@ -719,7 +926,9 @@ def run_lifecycle(*, installer: Path, expected_sha256: str, app_version: str, wo
             # tail -- so a concatenation of long per-attempt notes used to drop the very labels that
             # ordered them.  The summary names every refusal in order; the full prose stays in
             # `uninstall_launch_notes` and the structured samples in `diagnostics.uninstall_forensics`.
-            evidence["uninstall_launch_notes"] = bound("; ".join(notes), 1200)
+            attribution = forensic_attribution(samples.get("after_refusal_1") or {})
+            evidence["uninstall_launch_notes"] = bound(
+                (f"attribution: {attribution} ;; " if attribution else "") + "; ".join(notes), 1200)
             # mirrored into `diagnostics` because the acceptance report forwards that block; without
             # the copy the per-attempt prose would exist only in the evidence file on the runner.
             evidence["diagnostics"]["uninstall_launch_notes"] = evidence["uninstall_launch_notes"]
@@ -797,8 +1006,47 @@ _WIN32_FILE_KINDS = {0x0000: "unknown", 0x0001: "disk", 0x0002: "character devic
 _WIN32_REGULAR_FILE_KINDS = frozenset({"disk"})
 _WIN32_NOT_FOUND = (2, 3)  # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
 _WIN32_LINK_OR_REPARSE = (1831, 1921)  # crossing an unsupported link target, refusing to follow it
-_WIN32_HANDLE_METADATA_FIELDS = ("dwFileAttributes", "nFileSizeHigh", "nFileSizeLow", "dwVolumeSerialNumber",
-                                 "nFileIndexHigh", "nFileIndexLow")
+# `BY_HANDLE_FILE_INFORMATION` as the Windows ABI defines it: every field, in order, because
+# `GetFileInformationByHandle` fills the whole structure and not the part a caller happens to consume.  A
+# declaration that listed only the fields this module reads would place those fields at the wrong offsets
+# *and* give the kernel a 24-byte buffer for a 52-byte write -- the four bytes past the ctypes object are
+# the interpreter's own memory, so the damage surfaced wherever the next allocation happened to land
+# (redaction, traceback formatting, JUnit recording, on four consecutive Windows gate runs).  The widths
+# are spelled `c_uint32` rather than `wintypes.DWORD` because `DWORD` is the *host's* unsigned long, which
+# is eight bytes off Windows: a declaration whose meaning changes with the host cannot be guarded by the
+# source gate that runs on another one, and this one is guarded there.
+_WIN32_FILETIME_FIELDS = ("dwLowDateTime", "dwHighDateTime")
+_WIN32_HANDLE_METADATA_FIELDS = (
+    ("dwFileAttributes", "dword"), ("ftCreationTime", "filetime"), ("ftLastAccessTime", "filetime"),
+    ("ftLastWriteTime", "filetime"), ("dwVolumeSerialNumber", "dword"), ("nFileSizeHigh", "dword"),
+    ("nFileSizeLow", "dword"), ("nNumberOfLinks", "dword"), ("nFileIndexHigh", "dword"),
+    ("nFileIndexLow", "dword"),
+)
+_WIN32_HANDLE_METADATA_SIZE = 52  # what the kernel writes; a declaration that disagrees is refused
+
+
+def _by_handle_file_information(ctypes_module):
+    """The one `BY_HANDLE_FILE_INFORMATION` declaration the anchored Windows reads are built on.
+
+    A factory rather than an inline class so that the layout can be asserted on any host -- `ctypes`
+    describes structures the same way everywhere -- instead of only by a runner that happens to carry
+    `kernel32`.  The size check is the guard rail against a future edit reintroducing the overflow: a
+    declaration that disagrees with the ABI is refused here, and the caller turns any refusal into a
+    fail-closed decision not to read, which is the outcome this whole path is built around.
+    """
+    class _FileTime(ctypes_module.Structure):
+        _fields_ = [(name, ctypes_module.c_uint32) for name in _WIN32_FILETIME_FIELDS]
+
+    class _ByHandleFileInformation(ctypes_module.Structure):
+        _fields_ = [(name, _FileTime if kind == "filetime" else ctypes_module.c_uint32)
+                    for name, kind in _WIN32_HANDLE_METADATA_FIELDS]
+
+    size = ctypes_module.sizeof(_ByHandleFileInformation)
+    if size != _WIN32_HANDLE_METADATA_SIZE:
+        raise ValueError(f"the BY_HANDLE_FILE_INFORMATION declaration must be "
+                         f"{_WIN32_HANDLE_METADATA_SIZE} bytes to match the structure the kernel writes; "
+                         f"this one is {size}")
+    return _ByHandleFileInformation
 # `os.O_BINARY` exists only on Windows, and there it is not decorative: a CRT descriptor left in the default
 # mode folds every CRLF to LF while it is read, so the bytes handed back are a shortened copy of the object
 # and the recorded read stops agreeing with the size measured on the handle.  The literal mirrors the Windows
@@ -829,10 +1077,7 @@ class _Win32HandleMetadata:
         self._kernel32 = kernel32
         self.last_error = 0
 
-        class _ByHandleFileInformation(ctypes.Structure):
-            _fields_ = [(name, getattr(ctypes.wintypes, "DWORD")) for name in _WIN32_HANDLE_METADATA_FIELDS]
-
-        self._info_type = _ByHandleFileInformation
+        self._info_type = _by_handle_file_information(ctypes)
         self._kernel32.CreateFileW.restype = ctypes.c_void_p
         self._kernel32.CreateFileW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.DWORD,
                                                ctypes.wintypes.DWORD, ctypes.c_void_p, ctypes.wintypes.DWORD,
@@ -840,6 +1085,15 @@ class _Win32HandleMetadata:
         self._kernel32.GetFinalPathNameByHandleW.restype = ctypes.wintypes.DWORD
         self._kernel32.GetFileInformationByHandle.restype = ctypes.wintypes.BOOL
         self._kernel32.GetFileType.restype = ctypes.wintypes.DWORD
+        # A HANDLE is a pointer-sized value.  Without an `argtypes` entry ctypes converts the Python
+        # integer a handle came back as to a C int, which truncates it on a 64-bit runner -- the call then
+        # either fails or, worse, answers about a different object than the one that was validated.  Every
+        # call a handle travels to therefore declares the parameter it takes.
+        self._kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        self._kernel32.GetFinalPathNameByHandleW.argtypes = [ctypes.c_void_p, ctypes.wintypes.LPWSTR,
+                                                             ctypes.wintypes.DWORD, ctypes.wintypes.DWORD]
+        self._kernel32.GetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        self._kernel32.GetFileType.argtypes = [ctypes.c_void_p]
 
     def open_handle(self, path: Path, *, directory: bool):
         handle = self._kernel32.CreateFileW(str(path), _WIN32_GENERIC_READ, _WIN32_SHARE_ALL, None,
@@ -1016,8 +1270,28 @@ def _confinement_verdict(final_target: str, root_final_target: str, *, object_ki
         # component between the two was a junction or a link, so the object the handle reached is somebody
         # else's file.  For an installer digest that is the difference between evidence and theatre.
         return "skipped_unsafe_path", ("the named path reached a different object, so a link was followed; "
-                                       "nothing was read")
+                                       "nothing was read"
+                                       + _spelling_divergence(target, expected))
     return "within", ""
+
+
+def _spelling_divergence(observed: str, expected: str) -> str:
+    """Where two device-namespace spellings stop agreeing, as counts only.
+
+    The refusal must not echo host text -- a path can carry a token, and this record is published -- so the
+    note reports how far the two spellings agreed, how long each is, and which side continues past the
+    other.  That is enough to tell a link walked through from a path-assembly mistake (a doubled separator
+    makes the *name* longer at the join), which is the difference between a real refusal and a reader that
+    refuses everything: the first Windows runs to reach this comparison refused every read, and the only
+    published evidence was this sentence, with no way to see which of the two it was.
+    """
+    shared = min(len(observed), len(expected))
+    index = next((position for position in range(shared) if observed[position] != expected[position]), shared)
+    if index == shared and len(observed) != len(expected):
+        longer = ("the opened path continues past the name" if len(observed) > len(expected)
+                  else "the name continues past the opened path")
+        return f" (identical for {index} character(s), {len(observed)} vs {len(expected)}: {longer})"
+    return f" (identical for {index} character(s), {len(observed)} vs {len(expected)})"
 
 
 def _directory_identity(path: Path) -> tuple[int, ...] | None:
@@ -1095,6 +1369,23 @@ def _relative_parts(name: str, root_name: str) -> list[str]:
     if not parts or ".." in parts:
         raise AnchorRefusal("skipped_unsafe_path", "lies outside the permitted evidence root; not opened")
     return parts
+
+
+def _join_device_path(root: str, parts: list[str]) -> str:
+    """Join the root's device-namespace path with the named components, exactly one separator per join.
+
+    The separator is explicit here because the result is compared character by character against the path
+    the *handle* reports: a doubled separator assembles a path no handle can ever report, and the
+    comparison then refuses every read as one that "reached a different object ... through a link".  That is
+    exactly what the first Windows runs this comparison ever reached did -- every log inside a permitted
+    root, on every lifecycle, refused -- while the same expression passed every test that runs on Linux,
+    where the Windows branch is never entered.  Trailing separators are dropped from the root first, because
+    a directory's final path may or may not carry one and the join must not depend on which.
+    """
+    text = str(root or "").rstrip("\\/")
+    for part in parts:
+        text = f"{text}\\{part}"
+    return text
 
 
 def _open_binary_posix(path: Path, root: Path,
@@ -1185,7 +1476,7 @@ def _open_binary_windows(path: Path, root: Path,
 
     Win32 has no descriptor-relative open, and ``O_NOFOLLOW`` in the CRT is not a guard against junctions or
     symlinks at all, so the guarantee is built the other way round: the object is opened once, then
-    ``GetFinalPathNameByHandleW`` and ``GetFileInformationByHandle`* on that handle* say which object the
+    ``GetFinalPathNameByHandleW`` and ``GetFileInformationByHandle`` *on that handle* say which object the
     bytes will come from, and the answer is compared against the root's own final path and volume identity.
     A reparse point is caught by its attribute bit even when its target is inside the root, because the file
     the caller named and the file the handle reached are then different objects.
@@ -1217,7 +1508,7 @@ def _open_binary_windows(path: Path, root: Path,
             raise AnchorRefusal("skipped_unsafe_path", ("the directory behind the permitted root name is not the "
                                                         "one this run created; nothing was read"))
         root_final = api.final_path(root_opened)
-        expected = "\\\\".join([root_final, *parts]) if root_final else ""
+        expected = _join_device_path(root_final, parts) if root_final else ""
         opened = api.open_handle(Path(name), directory=False)
         if opened is None:
             error = api.last_error
@@ -1370,6 +1661,123 @@ def _tail(path: Path, lines: int = 40, *, byte_limit: int = LOG_TAIL_BYTES,
     return tail
 
 
+def _bounded_head(path: Path, *, lines: int = 4, byte_limit: int = 1024,
+                  permitted_root: Path | None = None,
+                  root_identity: tuple[int, ...] | None = None) -> dict:
+    """Read the FIRST lines of one log through the same anchored handle as every other read.
+
+    Only a suffix was readable before, which answers "did it finish" and cannot answer "who wrote
+    this".  Inno Setup's log opens with the executable it was asked to run and the command line it
+    received, so the first lines are the one place where an uninstall recorded in the work root can
+    be attributed to a process -- including a process this gate did not start, which is exactly the
+    shape the lifecycle failure takes.  Bounded like the tail, confined by the same anchored open,
+    and a refusal is returned rather than raised so describing a failure cannot replace it.
+    """
+    observed: dict = {"state": "unreadable", "bytes_read": 0, "size_bytes": None, "reason": "",
+                      "head": "", "lines_returned": 0}
+    if byte_limit <= 0:
+        raise ValueError("byte_limit must be a positive bound")  # a programming error, never an environment event
+    try:
+        stream, meta = _open_binary(path, permitted_root, root_identity)
+    except AnchorRefusal as refusal:
+        observed["state"] = refusal.state if refusal.state in _READ_STATES else "unreadable"
+        observed["reason"] = bound(refusal.reason, 200)
+        return observed
+    except FileNotFoundError:
+        observed["state"] = "absent"
+        observed["reason"] = "no such file when the read was attempted"
+        return observed
+    except OSError as exc:
+        return _read_open_error(observed, exc, path)
+    try:
+        with stream:
+            data = stream.read(byte_limit)
+            observed["bytes_read"] = len(data)
+            observed["confinement"] = meta.get("confinement", "")
+            try:
+                stream.seek(0, os.SEEK_END)
+                observed["size_bytes"] = stream.tell()
+            except OSError:
+                observed["size_bytes"] = None  # growth unknown is a weaker statement, not a wrong one
+    except OSError as exc:
+        return _read_open_error(observed, exc, path)
+    if not data:
+        observed["state"] = "empty"
+        return observed
+    text = data.decode("utf-8", errors="replace")
+    complete = text.splitlines()
+    clipped = observed["size_bytes"] is not None and observed["size_bytes"] > len(data)
+    if clipped and complete:
+        # The window ended inside a line, so the last element is a fragment.  It is dropped rather
+        # than published, because a half command line reads like a real one.
+        complete = complete[:-1]
+        observed["window_clipped_last_line"] = True
+    kept = [line.strip() for line in complete if line.strip()][:lines]
+    observed["head"] = "\n".join(kept)
+    observed["lines_returned"] = len(kept)
+    observed["state"] = "ok"
+    return observed
+
+
+def system_snapshot(*, work_root: Path, runner: Runner, timeout: int = SYSTEM_PROBE_TIMEOUT,
+                    secret_values: list[str] | None = None) -> dict:
+    """Who is running, and what the security channel recorded -- both bounded, both optional.
+
+    Neither probe may influence the lifecycle conclusion.  A probe that cannot run publishes the
+    reason (``powershell`` absent, channel disabled, access denied) as a capability limitation, and a
+    probe that answers publishes observations.  The distinction this keeps intact is the one the
+    register depends on: evidence of interference is not a verdict about the gate.
+    """
+    secrets_seen = list(secret_values or [])
+    snapshot: dict = {"collected_at_utc": utc_now(), "monotonic": round(time.monotonic(), 3)}
+    processes = run_powershell(PROCESS_PROBE_SCRIPT, work_root, runner, timeout)
+    if "error" in processes:
+        snapshot["processes"] = {"state": "unavailable", "reason": bound(str(processes["error"]), 200)}
+    else:
+        rows = []
+        for row in (processes.get("processes") or [])[:12]:
+            if not isinstance(row, dict):
+                continue
+            rows.append({"pid": row.get("pid"), "ppid": row.get("ppid"),
+                         "name": bound(str(row.get("name") or ""), 60),
+                         "path": bound(str(row.get("path") or ""), 200),
+                         "created_utc": bound(str(row.get("created_utc") or ""), 40),
+                         # The command line can echo a value from the launching environment, so it
+                         # passes through the same redaction as every other published string.
+                         "command_line": redact(bound(str(row.get("command_line") or ""), 300), secrets_seen)})
+        snapshot["processes"] = {"state": str(processes.get("state") or "unknown"),
+                                 "matched": processes.get("matched", len(rows)),
+                                 "reason": bound(str(processes.get("reason") or ""), 200),
+                                 "rows": rows}
+    defender = run_powershell(DEFENDER_PROBE_SCRIPT, work_root, runner, timeout)
+    if "error" in defender:
+        snapshot["defender"] = {"state": "unavailable", "reason": bound(str(defender["error"]), 200)}
+    else:
+        events = []
+        for event in (defender.get("events") or [])[:12]:
+            if not isinstance(event, dict):
+                continue
+            events.append({"id": event.get("id"), "level": bound(str(event.get("level") or ""), 40),
+                           "at_utc": bound(str(event.get("at_utc") or ""), 40),
+                           "message": redact(bound(str(event.get("message") or ""), 240), secrets_seen)})
+        snapshot["defender"] = {"state": str(defender.get("state") or "unknown"),
+                                "channel_enabled": defender.get("channel_enabled"),
+                                "window_minutes": defender.get("window_minutes"),
+                                "reason": bound(str(defender.get("reason") or ""), 200),
+                                "events": events}
+    # Stated as a block so a reader never has to infer from an empty list whether nothing happened
+    # or nothing could be asked.  Each entry is a capability fact about this runner, not a finding.
+    limitations = []
+    if snapshot["processes"].get("state") != "ok":
+        limitations.append(f"process listing: {snapshot['processes'].get('state')}")
+    if snapshot["defender"].get("state") != "ok":
+        limitations.append(f"defender channel: {snapshot['defender'].get('state')}")
+    snapshot["capability_limitations"] = limitations
+    snapshot["note"] = ("observations only: neither probe can change the lifecycle conclusion, and an "
+                        "unavailable probe is never read as an absence of activity")
+    return snapshot
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     """A cheap look at the *name*, used only to refuse obvious cases early -- never to authorize a read.
 
@@ -1386,25 +1794,65 @@ def _is_within(child: Path, parent: Path) -> bool:
 
 
 def _uninstall(uninstaller: Path, log: Path, install_dir: Path, runner: Runner, timeout: int,
-               poll_interval: float, settle_seconds: float, evidence: dict) -> dict:
+               poll_interval: float, settle_seconds: float, evidence: dict,
+               root_identity: tuple[int, ...] | None = None) -> dict:
     """Run the uninstaller, then wait for the install directory to actually empty.
 
     Inno Setup's uninstaller copies itself to a temp location and can return before
     the deletion pass finishes, so the exit code alone is not sufficient evidence.
+
+    The uninstall log is read through the same anchored open as every other read inside the work root,
+    and that includes the root-identity comparison: the root is *the directory this run created*, not
+    whichever directory a name resolves to by the time the uninstaller has finished.  Leaving this one
+    read without the identity would have made the boundary claim true of every read except the last one.
     """
     argv = [str(uninstaller), "/SILENT", "/NORESTART", "/SUPPRESSMSGBOXES", f"/LOG={log}"]
+    # Only this statement can refuse a launch.  Everything after it observes an uninstaller that
+    # *was* started, so an error there is wrapped: the caller's FileNotFoundError handler means
+    # "the OS would not start unins000.exe", and an observation error must never reach it.
     completed = runner(argv, None, install_dir.parent, timeout)
-    deadline = time.time() + max(settle_seconds, 0.0)
-    while time.time() < deadline:
-        if not install_dir.exists() or not snapshot(install_dir):
-            break
-        time.sleep(poll_interval)
-    # install_dir.parent is the work root by construction, so the same boundary applies here.
-    evidence["diagnostics"]["uninstall_log"] = redact(_tail(log, permitted_root=install_dir.parent), [])
+    vanished: list[str] = []
+    polls = 0
+    try:
+        deadline = time.time() + max(settle_seconds, 0.0)
+        while time.time() < deadline:
+            polls += 1
+            if not install_dir.exists() or not snapshot(install_dir, vanished=vanished):
+                break
+            time.sleep(poll_interval)
+        # install_dir.parent is the work root by construction, so the same boundary -- and the same
+        # "which directory is this?" comparison -- applies here as to every other read inside it.
+        evidence["diagnostics"]["uninstall_log"] = redact(_tail(log, permitted_root=install_dir.parent,
+                                                                root_identity=root_identity), [])
+        emptied = not sorted(snapshot(install_dir, vanished=vanished))
+    except OSError as exc:
+        raise UninstallObservationError(completed.returncode, exc) from exc
+    # Evidence only: how many listed entries were deleted before their size could be read.  A
+    # non-zero count on a green run is the race this function used to misreport, observed directly.
+    evidence["diagnostics"]["uninstall_observation"] = {
+        "exit_code": completed.returncode, "settle_polls": polls,
+        "entries_vanished_while_listing": len(vanished),
+        "vanished_sample": [bound(name, 120) for name in vanished[:5]],
+        "install_dir_emptied": emptied}
     # The exit code judges the uninstall *process*; whether the application files are
     # really gone is a separate claim, recorded by the install_files_removed step.
     return {"ok": completed.returncode == 0, "exit_code": completed.returncode,
-            "install_dir_emptied": not sorted(snapshot(install_dir))}
+            "install_dir_emptied": emptied, "entries_vanished_while_listing": len(vanished)}
+
+
+class UninstallObservationError(RuntimeError):
+    """The uninstaller was launched and returned; reading its result afterwards failed.
+
+    Deliberately not an ``OSError``: the launch loop's ``FileNotFoundError`` handler is reserved for
+    a refused launch, and this is the opposite finding.  It is still a failure of the step - an
+    unobserved result is not a removed install tree - and it carries the exit code it was given.
+    """
+
+    def __init__(self, exit_code: int, cause: OSError):
+        super().__init__(f"uninstaller launched and exited {exit_code}; observing its result failed: "
+                         f"{type(cause).__name__}: {cause}")
+        self.exit_code = exit_code
+        self.cause = cause
 
 
 def read_release_manifest(path: Path) -> dict:
@@ -1536,7 +1984,12 @@ def run_signing(*, release_metadata_path: Path, runner: Runner = default_runner,
                # "usable" means the probe answered the question it was asked, which is not the same
                # as exiting 0: a payload that parsed but named no command told us nothing either way.
                "probe_usable": "error" not in probe and bool(probe.get("cmdlet")),
-               "probe_exit_code": probe.get("powershell_exit_code", 0)}
+               "probe_exit_code": probe.get("powershell_exit_code", 0),
+               # The host-side condition this run corrected: whether the Security module's type
+               # data could be processed at all depends on the module path the child inherited,
+               # so the record says the isolation ran instead of implying the question was asked
+               # in an environment nobody can see.
+               "module_path_isolated": bool(probe.get("powershell_module_path_isolated"))}
     if import_error:
         harness["security_module_import_error"] = import_error
     for key in ("error", "powershell_stderr"):
@@ -1796,6 +2249,16 @@ def main(argv: list[str] | None = None) -> int:
                                  "raw_status": item.get("raw_status", ""),
                                  "reason": bound(str(item.get("status_message") or ""), 200)}
                                 for item in report.get("files", [])]}, sort_keys=True))
+    observation = (report.get("diagnostics") or {}).get("uninstall_observation")
+    if args.command == "lifecycle" and isinstance(observation, dict) and os.environ.get("GITHUB_ACTIONS") == "true":
+        # Evidence only, and the one channel that stays readable when the log and artifact blob hosts
+        # are not: whether the settle loop met files being deleted under it, on green runs as well as
+        # red ones.  It is printed after the verdict is fixed and cannot alter the exit code below.
+        print("::notice title=Uninstall observation::"
+              f"status={report.get('status')} exit={observation.get('exit_code')} "
+              f"vanished_while_listing={observation.get('entries_vanished_while_listing')} "
+              f"settle_polls={observation.get('settle_polls')} "
+              f"emptied={observation.get('install_dir_emptied')}")
     if args.command == "signing":
         return 0
     return 0 if str(report.get("status")) in {"PASS", "NOT_RUN"} else 1

@@ -22,10 +22,14 @@ from datetime import datetime
 from typing import Dict, List, Any, Optional, Tuple
 from difflib import SequenceMatcher
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
-from openpyxl import load_workbook
+from PySide6.QtCore import QEventLoop, QTimer, Qt, Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
+)
+from core.workbook_io import load_workbook_readonly_safe as load_workbook
 from openpyxl.utils import get_column_letter
 from core.import_quality import build_review_manifest, decision_for_confidence
 from core.value_normalizer import ValueNormalizer
@@ -1255,7 +1259,7 @@ class FieldDetector:
         try:
             float(s.replace(",", "").replace("+", ""))
             return False
-        except (ValueError, TypeError):
+        except (ValueError, TypeError):  # silent-ok: not numeric; continue with the text checks
             pass
 
         # date-like -> not a label
@@ -1392,7 +1396,7 @@ class CodeResolver:
             int_code = str(int(float(clean)))
             if int_code in MAIN_CODE_MAP:
                 return f"{int_code} - {MAIN_CODE_MAP[int_code]}"
-        except (ValueError, TypeError):
+        except (ValueError, TypeError):  # silent-ok: not a numeric code; try the text forms
             pass
 
         # try reverse lookup (name -> code)
@@ -1445,7 +1449,7 @@ class CodeResolver:
                     main_str.split("-")[0].split(" ")[0]
                     .replace(".0", "").strip()
                 )))
-            except (ValueError, TypeError):
+            except (ValueError, TypeError):  # silent-ok: not a numeric main code
                 pass
 
         # try sub code number
@@ -1539,7 +1543,8 @@ class LearningManager:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     self.corrections = json.load(f)
-            except Exception:
+            except Exception as exc:
+                logger.warning("Template learning data unreadable; starting empty: %s", type(exc).__name__)
                 self.corrections = {}
 
     def save(self):
@@ -2096,8 +2101,8 @@ class SmartTemplateDialog(QDialog):
                     for c in range(min_c, max_c + 1):
                         if r != min_r or c != min_c:
                             merged_slaves.add((r, c))
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Merged-cell ranges unavailable; reading all cells: %s", type(exc).__name__)
 
         for r in range(1, min(ws.max_row + 1, MAX_SCAN_ROWS)):
             for c in range(1, min(ws.max_column + 1, MAX_SCAN_COLS)):
@@ -2742,6 +2747,7 @@ class SmartTemplateDialog(QDialog):
                             "activity_description": str(desc_val).strip(),
                             "source_cell": f"R{r}:C{col_map['desc']}",
                             "source_row": r,
+                            "_source_row": r,       # M152: provenance read by core.ddr_continuation
                             "classification": "continuation",
                             "review_reason": "Continuation text has no independent time anchor",
                         })
@@ -2816,7 +2822,8 @@ class SmartTemplateDialog(QDialog):
             # Status
             raw_status = row_cells.get(col_map.get("status", 0))
             status = (
-                str(raw_status).strip() if raw_status else "PLN"
+                # No status in the source is an unknown status (it was an invented "PLN").
+                str(raw_status).strip() if raw_status else ""
             )
 
             # Contractor
@@ -2848,6 +2855,7 @@ class SmartTemplateDialog(QDialog):
                 "npt_category": npt_category,
                 "activity_description": description,
                 "contractor": contractor,
+                "_source_row": r,       # M152: lets the continuation contract prove the source order
             }
             logs.append(log_entry)
 
@@ -3179,6 +3187,11 @@ class SmartTemplateDialog(QDialog):
                 self.base_extracted.get("metadata", {})
             ),
         }
+        if getattr(self, "filepath", None):           # M176: same file-level provenance as the other routes
+            from core.ddr_import_pipeline import source_provenance
+            result["metadata"]["source_provenance"] = source_provenance(
+                self.filepath, route="smart_template", route_reason="operator-assigned smart template",
+                extracted=result)
         result["metadata"]["review_matrix"] = [
             {"sheet": a.get("sheet", ""), "row": a.get("row", 0), "column": a.get("col", ""), "source_value": a.get("original_value", a.get("value", "")), "normalized_value": a.get("normalized_value", a.get("value", "")), "canonical_field": a.get("canonical_field", fp), "confidence": a.get("confidence", 0), "decision": a.get("decision", "REVIEW"), "transform": a.get("transform", "")}
             for fp, a in self.assignments.items()
@@ -3448,8 +3461,6 @@ class SmartTemplateDialog(QDialog):
             return None
 
         orig_sheet = info.get("sheet", "")
-        orig_row = info.get("row", 0)
-        orig_col = info.get("col", 0)
 
         # calculate original offset from anchor to value
         # we need to find the anchor in original and compute offset

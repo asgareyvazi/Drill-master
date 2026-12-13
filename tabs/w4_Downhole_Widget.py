@@ -7,15 +7,19 @@ import json
 from datetime import date
 # Try to import pandas (optional)
 try:
-    import pandas as pd
+    import pandas as pd  # noqa: F401 - availability probe; the import itself is the check
     PANDAS_AVAILABLE = True
-except ImportError:
+except ImportError:  # silent-ok: pandas optional; PANDAS_AVAILABLE gates the features
     PANDAS_AVAILABLE = False
     
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTabWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
 from core.managers import TableManager, ExportManager
 from core.editor_state import editor_loaded, editor_saved
 from core.base_tab import DrillTabBase
@@ -720,7 +724,8 @@ class BHAManager:
 
     def delete_row(self):
         r = self.table.currentRow()
-        if r >= 0: self.table.removeRow(r)
+        if r >= 0:
+            self.table.removeRow(r)
 
 
 class DownholeEquipmentManager:
@@ -743,7 +748,8 @@ class DownholeEquipmentManager:
         default = [""] * self.table.columnCount()  # user supplies identity, dates and measured hours
         for col, val in enumerate(default):
             item = QTableWidgetItem(val)
-            if col in [6,7,8,9,10]: item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if col in [6,7,8,9,10]:
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.table.setItem(row, col, item)
         return row
 
@@ -767,7 +773,7 @@ class DownholeEquipmentManager:
             name = row.get("Equipment Name") or f"Row {index + 1}"
             try:
                 next_date = optional_date(row.get("Next Service"))
-            except ValueError:
+            except ValueError:  # silent-ok: unparseable next-service date is treated as not scheduled
                 next_date = None
             if next_date is None:
                 self.service_review.append(name)
@@ -800,7 +806,8 @@ class DownholeEquipmentManager:
 
     def delete_row(self):
         r = self.table.currentRow()
-        if r >= 0: self.table.removeRow(r)
+        if r >= 0:
+            self.table.removeRow(r)
 
 
 class FormationManager:
@@ -824,7 +831,8 @@ class FormationManager:
         self.table.insertRow(row)
         for col, header in enumerate([self.table.horizontalHeaderItem(c).text() for c in range(self.table.columnCount())]):
             item = QTableWidgetItem("" if data.get(header) is None else str(data[header]))
-            if col in [3,4,5,6]: item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if col in [3,4,5,6]:
+                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             if col == 7:
                 # Color is optional presentation metadata in formations_json.
                 # A missing/unsupported color uses the neutral widget palette;
@@ -864,7 +872,8 @@ class FormationManager:
                 formations = las.curves.get("FORMATION", [""]*len(depths))
                 groups = {}
                 for d, f in zip(depths, formations):
-                    if f not in groups: groups[f] = []
+                    if f not in groups:
+                        groups[f] = []
                     groups[f].append(d)
                 for name, dvals in groups.items():
                     self.add_formation_row({"Formation Name": name, "Top MD (m)": str(min(dvals)), "Base MD (m)": str(max(dvals)), "Color": self.current_color})
@@ -885,7 +894,7 @@ class FormationManager:
                     name = self.table.item(row, 0).text()
                     depths.append((top+base)/2)
                     formations.append(name)
-                except (AttributeError, TypeError, ValueError):
+                except (AttributeError, TypeError, ValueError):  # silent-ok: incomplete formation row stays out of the LAS export
                     pass  # incomplete formation row stays out of the LAS export
             if depths:
                 las.add_curve("DEPT", depths, unit="m")
@@ -898,4 +907,5 @@ class FormationManager:
 
     def delete_row(self):
         r = self.table.currentRow()
-        if r >= 0: self.table.removeRow(r)
+        if r >= 0:
+            self.table.removeRow(r)

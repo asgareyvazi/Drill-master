@@ -41,11 +41,63 @@ REQUIRED_MODULES = (
     "tests/test_ddr_followup_lifecycle.py",
     "tests/test_database_migration_acceptance.py",
     "tests/test_backup_restore_acceptance.py",
+    "tests/test_db_backup_service.py",
+    "tests/test_db_restore_service.py",
+    "tests/test_db_maintenance_ui.py",
     "tests/test_import_atomicity_acceptance.py",
     "tests/test_release_e2e.py",
     "tests/test_junit_report.py",
     "tests/test_windows_release_gate_contract.py",
     "tests/test_windows_release_evidence.py",
+    # M46 regressions (shared-connection rollback, 3D timer lifecycle, search parity, link atomicity,
+    # survey editor scope, principal isolation) must also run on the Windows runner.
+    "tests/test_test_isolation_m46.py",
+    "tests/test_search_parity_m46.py",
+    "tests/test_survey_editor_scope_m46.py",
+    "tests/test_hierarchy_worker_isolation_m46.py",
+    "tests/test_document_links_audit_m46.py",
+    "tests/test_trajectory_3d_lifecycle_m46.py",
+    # M47: file-backed pool isolation, maintenance gate drain, span/fold/note contracts.
+    "tests/test_sqlite_connection_reliability.py",
+    "tests/test_sqlite_pool_isolation_m47.py",
+    "tests/test_search_closure_m47.py",
+    "tests/test_m48_analysis_evidence.py",
+    "tests/test_m48_analysis_ui.py",
+    # M49: analysis cache content fingerprint, knowledge assistant (loopback fake model only).
+    "tests/test_m49_cache_integrity.py",
+    "tests/test_m49_local_llm.py",
+    "tests/test_m49_knowledge_retrieval.py",
+    "tests/test_m49_knowledge_answer.py",
+    "tests/test_m49_knowledge_gold.py",
+    "tests/test_m49_knowledge_ui.py",
+    # M50: Analysis revision off the GUI thread (file DB, real worker), GUI-thread GC policy.
+    "tests/test_m50_analysis_async.py",
+    "tests/test_m50_knowledge_retrieval.py",
+    "tests/test_m50_knowledge_gold.py",
+    "tests/test_m50_verifier.py",
+    "tests/test_m50_citation_navigation.py",
+    "tests/test_m50_trajectory_3d_disposal.py",
+    "tests/test_m50_legacy_ai_importer.py",
+    "tests/test_m50_assistant_states.py",
+    # M52: KA scope worker, sentence support, Analysis payloads / GC schedule / thread release / worker
+    # engines, trajectory comparison, balanced plug, DDR manual edit, PDF report split, stress harness.
+    "tests/test_m52_scope_choices.py",
+    "tests/test_m52_sentence_support.py",
+    "tests/test_m52_analysis_payloads.py",
+    "tests/test_m52_gc_schedule.py",
+    "tests/test_m52_thread_release.py",
+    "tests/test_m52_worker_engine.py",
+    "tests/test_m52_trajectory_compare.py",
+    "tests/test_m52_trajectory_compare_ui.py",
+    "tests/test_m52_balanced_plug.py",
+    "tests/test_m52_ddr_manual_edit.py",
+    "tests/test_m52_ddr_pdf_split.py",
+    "tests/test_m52_lifecycle_stress.py",
+    "tests/test_m111_isolated_parse.py",          # M111: spawn parser on Windows
+    "tests/test_m147_m152_ddr_continuation.py",   # M147-M152: DDR continuation contract (user on Windows)
+    "tests/test_m153_context_blocked_autosave.py",  # M153: CONTEXT_BLOCKED lifecycle in the real window
+    "tests/test_m157_m160_tubular_reference.py",  # M157-M160: tubular library, workbook warnings
+    "tests/test_m169_end_to_end_journey.py",      # M169: 20-step journey
 )
 ROOT_MARKERS = ("ROOT", "REPO", "parents[1]", "parent.parent", "Path(__file__)")
 
@@ -1128,15 +1180,31 @@ def test_the_lifecycle_forensics_are_additive_and_keep_every_protection():
         assert forbidden not in sampler, f"the sampler must only read; found {forbidden!r}"
     assert '"drillmaster-installer-lifecycle/v1"' in evidence, ("additive fields are fine; a redefined "
                                                                 "schema name would make published records lie")
-    assert '"install_dir_emptied": not sorted(snapshot(install_dir))' in evidence, (
+    # M42.13 re-anchors this guard rather than relaxing it: emptiness is still a fresh listing of
+    # `{app}` taken after the settle, and it is still what the return value reports - the listing now
+    # also counts entries deleted mid-listing, which is evidence, not a way to reach a pass.
+    assert "emptied = not sorted(snapshot(install_dir, vanished=vanished))" in evidence, (
         "an exit code is still not evidence that the uninstall worked")
+    assert '"ok": completed.returncode == 0, "exit_code": completed.returncode,' in evidence
+    assert '"install_dir_emptied": emptied' in evidence
+    # and an error after the launch can never travel to the refused-launch handler again
+    assert "raise UninstallObservationError(completed.returncode, exc) from exc" in evidence
+    assert "class UninstallObservationError(RuntimeError):" in evidence, (
+        "an observation error must not be an OSError, or `except FileNotFoundError` would catch it")
     assert "MAX_FORENSIC_HASH_BYTES" in evidence, "hashing must stay bounded, never silently unbounded"
 
 
 def test_the_forensic_findings_reach_both_published_channels():
     """A detail that clips away its own labels is not evidence, so the summary and the block must agree."""
     evidence = (ROOT / "packaging" / "windows_release_evidence.py").read_text(encoding="utf-8")
-    assert 'evidence["uninstall_launch_notes"] = bound("; ".join(notes), 1200)' in evidence
+    # The notes are still the bounded join of the per-attempt labels, and M42.13 adds one requirement
+    # rather than removing one: the attribution that can name the process comes FIRST, because the
+    # bound keeps the head and the tail and the stage annotation prints this string from the artifact's
+    # end.  A label that can be clipped away is not evidence, which is what this test has always said.
+    assert '"; ".join(notes), 1200)' in evidence, "the per-attempt notes are still bounded as one string"
+    assert 'def forensic_attribution(' in evidence, "the attribution renderer is its own bounded function"
+    assert '(f"attribution: {attribution} ;; " if attribution else "") + "; ".join(notes)' in evidence, (
+        "the attribution must lead the notes; appending it would let the bound clip it first")
     assert ('evidence["diagnostics"]["uninstall_launch_notes"] = '
                'evidence["uninstall_launch_notes"]') in evidence
     assert "full notes in uninstall_launch_notes" in evidence
@@ -1240,6 +1308,31 @@ def test_log_tails_are_bounded_reads_and_never_whole_file_reads():
                                                         "asserted from a reason string")
 
 
+def test_every_lifecycle_log_read_names_the_root_identity_it_is_confined_to():
+    """`permitted_root=` names a *path*; the identity is what proves the path still denotes the same root.
+
+    The M42.9 record and the living summary both promise that the work root's identity is captured once and
+    re-validated by every anchored open, so a read that supplies only the path is confined to whatever that
+    path denotes when the read happens -- the substitution the anchor exists to refuse.  Two diagnostic reads
+    did exactly that (the installer-log tail on the absent-uninstaller path, and the uninstall log inside
+    `_uninstall`); they are threaded through by name, and this pins the shape so the next call site cannot
+    quietly reintroduce it.  A window of three lines is inspected because the calls are wrapped across lines
+    by formatting, not because the requirement is loose.
+    """
+    evidence = (ROOT / "packaging" / "windows_release_evidence.py").read_text(encoding="utf-8")
+    lines = evidence.splitlines()
+    indexes = [index for index, line in enumerate(lines)
+               if ("_tail(" in line or "_bounded_tail(" in line) and "def " not in line]
+    assert len(indexes) >= 5, "the reader call sites are the thing being guarded; finding none is a finding"
+    for index in indexes:
+        window = "\n".join(lines[index:index + 3])
+        assert "permitted_root=" in window, (
+            f"the read at line {index + 1} names no permitted root:\n{window}")
+        assert "root_identity=" in window, (
+            f"the read at line {index + 1} never compares the root's identity, so it is confined to "
+            f"whichever directory that path denotes at read time:\n{window}")
+
+
 def test_diagnostic_failures_cannot_replace_a_lifecycle_failure():
     """Sampling is subordinate: it reports its own trouble, it never becomes the finding.
 
@@ -1249,7 +1342,7 @@ def test_diagnostic_failures_cannot_replace_a_lifecycle_failure():
     defect into a published `sampler_failed` observation while the lifecycle result stands.
     """
     evidence = (ROOT / "packaging" / "windows_release_evidence.py").read_text(encoding="utf-8")
-    sampler = evidence[evidence.index("def forensics(label"):evidence.index('forensics("pre_launch")')]
+    sampler = evidence[evidence.index("def forensics(label"):evidence.index('forensics("pre_launch"')]
     assert "except Exception as exc" in sampler and "sampler_failed" in sampler
     assert "diagnostics unavailable" in sampler, "the detail must say the sample failed, not that it was empty"
     assert 'return _finish(evidence, "FAIL", started)' in evidence, "the refusal still fails the step"
@@ -1485,10 +1578,12 @@ def test_m42_8_followup_records_the_handoff_without_promoting_anything():
     """
     payload = json.loads(M425_CHECKPOINT.read_text(encoding="utf-8"))
     keys = list(payload)
-    assert keys[-1] == "m42_9_followup", (
-        "the record is still extended additively: M42.9 appended its own follow-up as the last key rather than "
-        "inserting one, which is what rewriting what earlier guards pinned would have looked like")
-    assert keys[-2] == "m42_8_followup", "the M42.8 record keeps its place in the order, directly before it"
+    assert keys[-2] == "m42_9_followup", (
+        "the record is still extended additively: each mission appends its own follow-up as the last key rather "
+        "than inserting one, which is what rewriting what earlier guards pinned would have looked like")
+    assert keys[-3] == "m42_8_followup", "the M42.8 record keeps its place in the order, directly before it"
+    assert keys[-1] == "m42_13_followup", (
+        "M42.13 appended its record last; the guard names it so a future insertion cannot hide behind the count")
     key = payload["m42_8_followup"]
     assert key["mission"] == "M42.8" and key["recorded_on"] == "2026-10-11"
     assert payload["m42_6_release_closure"]["independent_artifact_reverification"]["verdict"] == "BLOCKED"
@@ -1547,8 +1642,10 @@ def test_m42_9_followup_records_the_confinement_correction_without_promoting_any
     to a value this guard itself would change.
     """
     payload = json.loads(M425_CHECKPOINT.read_text(encoding="utf-8"))
-    assert list(payload)[-1] == "m42_9_followup", ("the record is extended additively; inserting a key would "
+    assert list(payload)[-2] == "m42_9_followup", ("the record is extended additively; inserting a key would "
                                                    "rewrite what earlier guards already pinned")
+    assert list(payload)[-1] == "m42_13_followup", (
+        "and the newest record is appended after it, not before: the M42.9 key keeps its position")
     key = payload["m42_9_followup"]
     assert key["mission"] == "M42.9" and key["recorded_on"] == "2026-10-12"
 
@@ -1684,3 +1781,111 @@ def test_windows_gate_arms_the_crash_breadcrumb_and_the_hook_stays_opt_in(workfl
     written = capfd.readouterr().err
     # capfd sees file-descriptor writes; a buffered print would not be here to be captured after a crash.
     assert written == "DRILLMASTER-TEST-START tests/test_x.py::test_named\n", written
+
+
+def test_m42_13_records_the_same_sha_resolution_and_closes_the_row_only_on_its_explanation():
+    """A green re-run of one SHA is a real result; it is not a root cause and not a closed register.
+
+    Four failure modes are worth pinning.  Claiming the failing run itself was restarted when it was not;
+    letting one discharged incidence close a row whose other six are unresolved; writing a cause where the
+    evidence only supports a shape; and letting the new diagnostic probes acquire any influence over the
+    lifecycle verdict.  The instrumentation is also checked for the properties that make it safe to run on a
+    shared runner: read-only, bounded, and unable to raise into the failure it is describing.
+    """
+    payload = json.loads(M425_CHECKPOINT.read_text(encoding="utf-8"))
+    key = payload["m42_13_followup"]
+    assert key["mission"] == "M42.13" and key["recorded_on"] == "2026-10-17"
+
+    incident = key["same_sha_rerun_of_the_failing_incident"]
+    assert incident["sha"] == "9f7f47f06c90f6bb9787a52dc5af241756428bdc"
+    assert incident["original_failing_run"]["state_after_this_mission"] == "untouched", (
+        "the original run was never rerun; it still reads failure/attempt 1")
+    assert incident["original_failing_run"]["run_attempt"] == 1
+    assert incident["rerun"]["conclusion"] == "success" and incident["rerun"]["run_attempt"] == 1
+    assert "attempt-2" in incident["how_it_was_obtained"] or "attempt 2" in incident["how_it_was_obtained"], (
+        "the record has to say which mechanism produced the green, because it is not the rerun button")
+    assert "UNKNOWN" in incident["proof_the_run_executed_the_old_tree"], (
+        "the only hard proof this run is the old tree is its pre-fix signing annotation")
+    assert "not reproducibly broken" in incident["what_it_establishes"]
+    assert "why the original run failed" in incident["what_it_does_not_establish"].lower()
+
+    open_after = key["incidences_still_open_at_the_end_of_this_mission"]
+    assert len(open_after["shas"]) == 6 and "279a52f" in open_after["shas"]
+    assert "not explained" in open_after["why_they_keep_the_row_open"]
+
+    assert key["causal_status"]["classification"] == "UNRESOLVED_INSUFFICIENT_TELEMETRY", (
+        "the record may not promote a shape into a cause")
+    assert "overstate" in key["causal_status"]["why_not_interference_supported"]
+
+    # the register still carries the row as open, and the reason is the row's own condition
+    register = (ROOT / "packaging" / "WINDOWS_RELEASE_ACCEPTANCE.md").read_text(encoding="utf-8")
+    row = [line for line in register.splitlines() if line.startswith("| REL-13 |")]
+    assert len(row) == 1
+    cells = [cell.strip() for cell in row[0].strip().strip("|").split(" | ")]
+    # On 2026-10-17 one discharged incidence could not close a row whose condition is an OR over incidences
+    # that were still unexplained, and this guard pinned `OPEN`.  The row may now read `CLOSED` - but only on
+    # the limb of its condition that the 2026-10-18 resolution actually satisfies, never on a pass.
+    resolution = key.get("resolution_after_the_instrumented_run")
+    if not cells[7].startswith("`OPEN`"):
+        assert resolution is not None, "the row may not leave OPEN without the recorded explanation"
+        assert cells[7].startswith("`CLOSED` for the stated condition *the instability is explained*"), (
+            "a closed row has to name the limb of its condition it was closed on")
+        assert "it stays open until the same SHA is re-run green or the instability is explained" in row[0], (
+            "the condition must remain verbatim in the row it governs")
+        assert "History: `OPEN` (on `6c4979f`" in cells[7], "the history that kept it open is preserved"
+        assert "the protections must not be relaxed to obtain green" in row[0]
+
+    # read-only instrumentation, and it cannot reach the conclusion
+    evidence = (ROOT / "packaging" / "windows_release_evidence.py").read_text(encoding="utf-8")
+    for fragment in ("def system_snapshot(", "def forensic_attribution(", "def _bounded_head(",
+                     "def checkpoint(name: str)", "Get-CimInstance Win32_Process",
+                     "Microsoft-Windows-Windows Defender/Operational"):
+        assert fragment in evidence, f"the M42.13 instrumentation lost {fragment!r}"
+    for unchanged in ('for attempt in (1, 2):', 'evidence["cleaned_up"] = not work_root.exists()',
+                      'return _finish(evidence, "FAIL", started)'):
+        assert unchanged in evidence, f"the lifecycle conclusion was changed while adding diagnostics: {unchanged}"
+    probe = evidence[evidence.index("def system_snapshot("):evidence.index("def _is_within(")]
+    for forbidden in ("unlink(", "rmtree(", "write_text(", "mkdir(", "Popen(", "run_lifecycle("):
+        assert forbidden not in probe, f"a diagnostic probe must not act on the tree: found {forbidden!r}"
+    assert evidence.count("def system_snapshot(") == 1
+
+
+def test_m42_13_resolution_is_an_explanation_with_its_evidence_not_a_pass():
+    """REL-13 closes on "the instability is explained", so the record has to carry the explanation.
+
+    Pinned: the raising frame and the interpreter it was read against; why no other statement fits; the
+    in-repository reproduction; the fix SHA with the protections it left alone; the exact-SHA runs and the
+    direct observation; the re-runs that failed again kept as failures; and the residual unknowns.  The
+    earlier causal_status stays exactly as recorded - the resolution is appended, not substituted.
+    """
+    payload = json.loads(M425_CHECKPOINT.read_text(encoding="utf-8"))
+    key = payload["m42_13_followup"]
+    assert list(key)[-1] == "resolution_after_the_instrumented_run"
+    assert key["causal_status"]["classification"] == "UNRESOLVED_INSUFFICIENT_TELEMETRY", (
+        "what the record could support on 2026-10-17 is kept, not rewritten")
+    res = key["resolution_after_the_instrumented_run"]
+    assert res["recorded_on"] == "2026-10-18" and res["classification"] == "EXPLAINED_GATE_LISTING_RACE"
+    assert res["observation"]["published_frame"] == "raised=pathlib.py:840 in stat"
+    assert "3.12.10" in res["observation"]["interpreter"]
+    assert "Path.stat" in res["observation"]["line_840_in_that_interpreter"]
+    assert "a64a2420d495209014b0b64ebdd393a5b1c07090" in res["observation"]["run"]
+    for fact in ("rglob", "is_file()", "_bounded_tail"):
+        assert fact in res["why_no_other_statement_fits"], fact
+    assert "unfixed module" in res["reproduction_in_repository"]
+    assert re.fullmatch(r"[0-9a-f]{40}", res["fix"]["sha"])
+    assert "only absence is absorbed" in res["fix"]["change"]
+    for protection in ("uninstall exit code must be 0", "{app} must list empty after the settle",
+                       "user_data_preserved", "no relaunch once the uninstaller is gone"):
+        assert protection in res["fix"]["protections_unchanged"], protection
+    assert "vanished_while_listing=1" in res["exact_sha_runs_of_the_fix"]["direct_observation"]
+    assert res["same_sha_reruns_of_the_2026_10_17_incidences"]["failed_again_with_the_identical_signature"] == [
+        "2891f0f", "890c96b", "279a52f"], "the re-runs that failed again stay recorded as failures"
+    assert "not by a pass" in res["same_sha_reruns_of_the_2026_10_17_incidences"]["reading"]
+    rel = res["rel_13"]
+    assert rel["status"] == "CLOSED" and rel["limb_satisfied"] == "the instability is explained"
+    assert rel["condition_verbatim"] == ("it stays open until the same SHA is re-run green or the instability "
+                                         "is explained")
+    assert rel["protections_relaxed"] == "none"
+    assert "recurs on the fixed code" in rel["reopens_if"], "a closure has to say what reopens it"
+    assert any("call_chain" in item for item in res["residual_unknowns"]), (
+        "what was inferred rather than read has to be said")

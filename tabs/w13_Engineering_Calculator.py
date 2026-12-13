@@ -7,12 +7,20 @@ Engineering Calculator - ادغام شده از نرم‌افزار قبلی
 import math
 import logging
 import os
+import warnings
+from typing import Optional
 
 import pandas as pd
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QAbstractTableModel, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout,
+    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QRadioButton,
+    QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableView, QTableWidget, QTableWidgetItem,
+    QTextEdit, QVBoxLayout, QWidget,
+)
 
 from core.base_tab import DrillTabBase
 from core.common_widgets import safe_replace_chart
@@ -152,7 +160,7 @@ class DrillingCalculationEngine:
             return f"NOT ASSESSED — {detail}"
         try:
             value = float(result.value)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError):  # silent-ok: shown to the user as NOT ASSESSED
             return "NOT ASSESSED — invalid result value"
         if not math.isfinite(value):
             return "NOT ASSESSED — non-finite result"
@@ -190,13 +198,14 @@ class DrillingCalculationEngine:
         only — the formula lives in the engine).
         """
         from core.engineering.engines.torque_drag import TorqueDragEngine
+        from core.engineering.result import EngineeringError
         if not mud_weight_pcf or mud_weight_pcf <= 0:
             return 0.0
         mw_ppg = mud_weight_pcf / 7.48
         steel_ppg = steel_density / 7.48
         try:
             return round(TorqueDragEngine.buoyancy_factor(mw_ppg, steel_ppg), 4)
-        except Exception:
+        except EngineeringError:  # silent-ok: legacy scalar, 0.0 = not assessed; the UI uses calc_buoyancy_factor_result
             return 0.0
 
     @staticmethod
@@ -454,12 +463,16 @@ class EngineeringCalculatorTab(DrillTabBase):
         for path in possible_paths:
             if os.path.exists(path):
                 try:
-                    self._drill_pipe_df = pd.read_excel(path, sheet_name="Aa", engine="openpyxl")
+                    with warnings.catch_warnings():   # M160: read-only; dropdown extensions are irrelevant
+                        warnings.filterwarnings("ignore", message="Data Validation extension is not supported")
+                        self._drill_pipe_df = pd.read_excel(path, sheet_name="Aa", engine="openpyxl")
                     logger.info(f"DrillPipe.xlsx loaded from {path}")
                     return
                 except Exception as e:
                     logger.warning(f"Could not load DrillPipe.xlsx: {e}")
-        logger.warning("Optional DrillPipe vendor reference unavailable. Set DRILLMASTER_DRILLPIPE_PATH or place DrillPipe.xlsx in the application data directory. Other calculations remain available. Searched: %s", possible_paths)
+        # M160: an optional resource that is simply absent is not a fault (INFO); a file that exists but cannot be
+        # read is logged as a WARNING above.
+        logger.info("Optional DrillPipe vendor reference unavailable. Set DRILLMASTER_DRILLPIPE_PATH or place DrillPipe.xlsx in the application data directory. Other calculations remain available. Searched: %s", possible_paths)
 
     def init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -516,8 +529,19 @@ class EngineeringCalculatorTab(DrillTabBase):
         self.tabs.addTab(self._create_fishing_tab(), "🎣 Fishing")
         self.tabs.addTab(self._create_dp_table_tab(), "📋 DP Database")
 
-
+        # M56: find / favourite / reopen calculators (index built from the live tabs above)
+        from tabs.calculator_finder import CalculatorFinder
+        self.calculator_finder = CalculatorFinder(self.tabs, parent=self)
+        main_layout.addWidget(self.calculator_finder)
+        # M63: named, immutable calculation cases for the open calculator
+        from tabs.calculation_cases_panel import CaseBar
+        self.case_bar = CaseBar(self.tabs, self.calculator_finder, db=self.db, owner=self, parent=self)
+        from tabs.calculation_cases_panel import stamp_contract_widgets
+        stamp_contract_widgets(self)        # M87: stable object names for contract field binding
+        main_layout.addWidget(self.case_bar)
         main_layout.addWidget(self.tabs)
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(self)              # U-1: pixel font sizes follow the application font
 
     # ==================== Tab Creators ====================
 
@@ -952,110 +976,54 @@ class EngineeringCalculatorTab(DrillTabBase):
     # ========== Volume - Calculate ==========
 
     def _vol_calculate(self):
-        """محاسبه حجم‌های چاه"""
-        from core.hydraulics_engine import AdvancedHydraulicsEngine as A
-        bit_depth = self.vol_depth.value()
-        loss_rate = self.vol_loss.value()
+        """Well volumes from the pump, drill-string and casing tables (M126 ``core.well_volumes``).
 
-        # Flow rate
-        total_gpm = sum(
-            p.get('output_bbl_stk', 0) * p.get('spm', 0) * 42
-            for p in self.vol_pumps
-        )
+        The string is placed from the surface down to the bit; a gap, an overlap, a string that does not reach
+        the bit or a missing dimension is NOT ASSESSED - nothing is assumed (D39)."""
+        from core import well_volumes
+        out = well_volumes.assess(self.vol_pumps, self.vol_pipes, self.vol_casings, self.vol_depth.value())
+        self.vol_assessment = out
+        res = out["results"]
 
-        # String volumes
-        total_string = 0
-        string_details = []
-        for p in self.vol_pipes:
-            id_ = p.get('id', 0)
-            L = p.get('length', 0)
-            vol = (A.calc_pipe_capacity_bbl_ft(id_) * (L * 3.28084)
-                   if id_ > 0 and L > 0 else 0)
-            total_string += vol
-            string_details.append((p.get('type', ''), vol))
+        def show(value, digits):
+            return "—" if value is None else f"{value:.{digits}f}"
 
-        # Annular volumes
-        total_annular = 0
-        annular_details = []
+        self._update_card(self.vol_card_string, show(res["string_volume_bbl"], 1), "bbl")
+        self._update_card(self.vol_card_annular, show(res["annular_volume_bbl"], 1), "bbl")
+        self._update_card(self.vol_card_total, show(res["circulating_volume_bbl"], 1), "bbl")
+        self._update_card(self.vol_card_lag, show(res["lag_time_min"], 1), "min")
+        if out["status"] != "ASSESSED":
+            self.vol_results.setText("NOT ASSESSED - " + well_volumes.METHOD_VERSION + "\n\n"
+                                     + "\n".join(f"  • {reason}" for reason in out["reasons"]))
+            return
+        lines = [f"WELL VOLUMES - {well_volumes.METHOD_VERSION} (calculation of the entered geometry)", "",
+                 "PUMPS:"]
+        for row in out["components"]:
+            if row["kind"] == "pump":
+                lines.append(f"  {row['name']}: {row['output_bbl_stk']:.5f} bbl/stk x {row['spm']:.0f} spm = "
+                             f"{row['rate_gpm']:.1f} gpm")
+        lines += [f"  TOTAL FLOW RATE: {show(res['flow_rate_gpm'], 1)} gpm", "", "STRING (inside pipe, surface down):"]
+        for row in out["components"]:
+            if row["kind"] == "string":
+                lines.append(f"  {row['name']:<28} {row['top_m']:>8.1f}-{row['bottom_m']:<8.1f} m "
+                             f"{row['volume_bbl']:>9.2f} bbl")
+        lines += [f"  {'TOTAL STRING:':<45} {res['string_volume_bbl']:>9.2f} bbl", "", "ANNULUS (placed intervals):"]
+        for row in out["components"]:
+            if row["kind"] == "annulus":
+                lines.append(f"  {row['name']:<40} {row['top_m']:>8.1f}-{row['bottom_m']:<8.1f} m "
+                             f"{row['volume_bbl']:>9.2f} bbl")
+        lines += [f"  {'TOTAL ANNULUS:':<58} {res['annular_volume_bbl']:>9.2f} bbl", "",
+                  f"  Circulating volume (string + annulus): {res['circulating_volume_bbl']:.2f} bbl",
+                  f"  Surface to bit: {show(res['surface_to_bit_min'], 1)} min",
+                  f"  Lag time (bottoms up): {show(res['lag_time_min'], 1)} min",
+                  f"  Full circulation: {show(res['circulation_time_min'], 1)} min",
+                  f"  Bottoms-up strokes per pump: {show(res['bottoms_up_strokes'], 0)} stk"]
+        lines += [f"  NOTE: {note}" for note in out["notes"]]
+        if self.vol_loss.value() > 0:
+            lines.append(f"  Loss rate (entered, not used in the volumes): {self.vol_loss.value():.1f} bbl/hr")
+        lines.append("  Excluded: surface lines, pits and the hole below the bit.")
+        self.vol_results.setText("\n".join(lines))
 
-        for p in self.vol_pipes:
-            pipe_od = p.get('od', 0)
-            pipe_len = p.get('length', 0)
-
-            for c in self.vol_casings:
-                csg_id = c.get('id', 0)
-                csg_from = c.get('from', 0)
-                csg_to = c.get('to', 0)
-
-                if csg_id <= pipe_od or pipe_len <= 0:
-                    continue
-
-                # Overlap calculation
-                overlap_len = min(pipe_len, csg_to - csg_from)
-                if overlap_len <= 0:
-                    continue
-
-                ann_vol = (A.calc_annular_capacity_bbl_ft(csg_id, pipe_od)
-                           * (overlap_len * 3.28084))
-                total_annular += ann_vol
-                annular_details.append((
-                    f"{p.get('type', '')} in {c.get('type', '')}",
-                    ann_vol
-                ))
-
-        total_vol = total_string + total_annular
-
-        # Lag time + bottoms-up strokes — canonical (AdvancedHydraulicsEngine)
-        lag_time = A.calc_lag_time(total_annular, total_gpm)
-
-        total_output = sum(p.get('output_bbl_stk', 0) for p in self.vol_pumps)
-        bu_strokes = A.calc_bottoms_up_strokes(total_annular, total_output)
-
-        # Cards
-        self._update_card(self.vol_card_string, f"{total_string:.1f}", "bbl")
-        self._update_card(self.vol_card_annular, f"{total_annular:.1f}", "bbl")
-        self._update_card(self.vol_card_total, f"{total_vol:.1f}", "bbl")
-        self._update_card(self.vol_card_lag, f"{lag_time:.1f}", "min")
-
-        # Detailed results
-        text = "╔═══════════════════════════════════════════╗\n"
-        text += "║         WELL VOLUME CALCULATIONS          ║\n"
-        text += "╠═══════════════════════════════════════════╣\n\n"
-
-        # Pump info
-        text += "💧 PUMP OUTPUT:\n"
-        for p in self.vol_pumps:
-            output = p.get('output_bbl_stk', 0)
-            spm = p.get('spm', 0)
-            gpm = output * spm * 42
-            text += f"  {p.get('name', 'Pump')}: {output:.5f} bbl/stk × {spm:.0f} spm = {gpm:.1f} gpm\n"
-        text += f"  TOTAL FLOW RATE: {total_gpm:.1f} gpm\n\n"
-
-        # String volumes
-        text += "🔩 STRING VOLUMES (Inside pipe):\n"
-        for name, vol in string_details:
-            text += f"  {name:<25} {vol:>8.2f} bbl\n"
-        text += f"  {'TOTAL STRING:':<25} {total_string:>8.2f} bbl\n\n"
-
-        # Annular volumes
-        text += "🌊 ANNULAR VOLUMES:\n"
-        for name, vol in annular_details:
-            text += f"  {name:<35} {vol:>8.2f} bbl\n"
-        text += f"  {'TOTAL ANNULAR:':<35} {total_annular:>8.2f} bbl\n\n"
-
-        # Totals
-        text += "═══════════════════════════════════════════\n"
-        text += f"  {'TOTAL WELL VOLUME:':<25} {total_vol:>8.2f} bbl\n"
-        text += f"  {'Lag Time:':<25} {lag_time:>8.1f} min\n"
-        text += f"  {'Bottoms Up Strokes:':<25} {bu_strokes:>8.0f} stk\n"
-
-        if loss_rate > 0:
-            text += f"\n  ⚠️ Loss Rate: {loss_rate:.1f} bbl/hr\n"
-
-        text += "\n╚═══════════════════════════════════════════╝"
-
-        self.vol_results.setText(text)
-        
     def _create_hydraulics_tab(self) -> QWidget:
         """تب هیدرولیک پیشرفته با دیالوگ‌ها"""
         from core.hydraulics_engine import (
@@ -1078,8 +1046,14 @@ class EngineeringCalculatorTab(DrillTabBase):
         self.hy_model = QComboBox()
         self.hy_model.addItems(["Bingham Plastic", "Power Law", "Herschel-Bulkley (unsupported)"])
         self.hy_model.setStyleSheet("background: #2c3e50; color: white; padding: 4px; border-radius: 3px;")
-        tb_lay.addWidget(QLabel("<span style='color:#bdc3c7'>Model:</span>"))
-        tb_lay.addWidget(self.hy_model)
+        # M126: one-row form layouts so the case capture records the labels of these contract inputs
+        model_box = QWidget()
+        model_form = QFormLayout(model_box)
+        model_form.setContentsMargins(0, 0, 0, 0)
+        model_label = QLabel("Model:")
+        model_label.setStyleSheet("color:#bdc3c7")
+        model_form.addRow(model_label, self.hy_model)
+        tb_lay.addWidget(model_box)
         self.hy_confirm_defaults = QCheckBox(
             "Confirm displayed mud, surface, model and well-profile values"
         )
@@ -1089,12 +1063,24 @@ class EngineeringCalculatorTab(DrillTabBase):
             "are UI seeds, not operator inputs, until this box is explicitly checked."
         )
         self.hy_confirm_defaults.setStyleSheet("color: #f8f9fa; padding: 2px 6px;")
-        tb_lay.addWidget(self.hy_confirm_defaults)
+        confirm_box = QWidget()
+        confirm_form = QFormLayout(confirm_box)
+        confirm_form.setContentsMargins(0, 0, 0, 0)
+        confirm_label = QLabel("Confirm:")
+        confirm_label.setStyleSheet("color:#bdc3c7")
+        confirm_form.addRow(confirm_label, self.hy_confirm_defaults)
+        tb_lay.addWidget(confirm_box)
         tb_lay.addStretch()
 
         for text, icon, slot, color in [
             ("🔄 Calculate", "", "_hy_run_calc", "#27ae60"),
             ("📉 Surge/Swab", "", "_hy_surge_dialog", "#9b59b6"),
+            ("📊 Budget & Sensitivity", "", "_hy_workflow_dialog", "#16a085"),
+            ("🧮 HB Annulus (R-HYD-2)", "", "_hy_hb_slot_dialog", "#2c3e50"),
+            ("🧮 HB Annulus exact (laminar)", "", "_hy_hb_exact_dialog", "#34495e"),
+            ("🧮 HB Annulus eccentric (laminar)", "", "_hy_hb_eccentric_dialog", "#3d566e"),
+            ("📉 Surge/Swab HB (closed-end)", "", "_hy_surge_hb_dialog", "#8e44ad"),
+            ("📉 Surge/Swab HB (open-end)", "", "_hy_surge_open_dialog", "#7d3c98"),
             ("📤 Export", "", "_hy_export", "#3498db"),
             ("🖨️ Print", "", "_hy_print", "#e67e22"),
         ]:
@@ -1240,8 +1226,12 @@ class EngineeringCalculatorTab(DrillTabBase):
         g_nzl = QGroupBox("🔵 Bit Nozzles")
         nzl_lay = QVBoxLayout(g_nzl)
         self.hy_bit_diameter = self._make_wc_spin(50, 2, " in")
-        nzl_lay.addWidget(QLabel("Bit diameter for HSI (optional; not inferred from drill-string OD):"))
-        nzl_lay.addWidget(self.hy_bit_diameter)
+        bit_box = QWidget()
+        bit_form = QFormLayout(bit_box)
+        bit_form.setContentsMargins(0, 0, 0, 0)
+        bit_form.addRow(QLabel("Bit diameter for HSI:"), self.hy_bit_diameter)
+        bit_form.addRow(QLabel("(optional; not inferred from drill-string OD)"))
+        nzl_lay.addWidget(bit_box)
         nzl_btns = QHBoxLayout()
         add_nzl = QPushButton("➕ Add Nozzle")
         add_nzl.setStyleSheet("background: #27ae60; color: white; padding: 4px 10px; border-radius: 3px; border: none;")
@@ -1455,6 +1445,13 @@ class EngineeringCalculatorTab(DrillTabBase):
             'length': float(self.hy_pipe_table.item(row, 3).text()) if self.hy_pipe_table.item(row, 3) else 0,
             'weight': float(self.hy_pipe_table.item(row, 4).text()) if self.hy_pipe_table.item(row, 4) else 0,
         }
+        binding = self._hy_row_binding(row)
+        if binding:                                      # M185: the library snapshot travels with the row
+            edit_data.update({k: self._hy_cell(self.hy_pipe_table, row, c) for c, k in ((1, 'od'), (2, 'id'),
+                                                                                    (3, 'length'), (4, 'weight'))})
+            from core.engineering import reference_binding as rb
+            edit_data.update({k: v for k, v in rb.bound_values(binding).items() if k in ('grade', 'connection', 'tj_od')})
+            edit_data['tubular_reference'] = binding
         from dialogs.engineering_dialogs import AddPipeDialog
         dlg = AddPipeDialog(self, edit_data=edit_data)
         if dlg.exec():
@@ -1467,11 +1464,15 @@ class EngineeringCalculatorTab(DrillTabBase):
         self._hy_invalidate_results()
         row = self.hy_pipe_table.rowCount() if position == -1 else position
         self.hy_pipe_table.insertRow(row)
-        self.hy_pipe_table.setItem(row, 0, QTableWidgetItem(data.get('type', '')))
-        self.hy_pipe_table.setItem(row, 1, QTableWidgetItem(f"{data.get('od', 0):.3f}"))
-        self.hy_pipe_table.setItem(row, 2, QTableWidgetItem(f"{data.get('id', 0):.3f}"))
-        self.hy_pipe_table.setItem(row, 3, QTableWidgetItem(f"{data.get('length', 0):.1f}"))
-        self.hy_pipe_table.setItem(row, 4, QTableWidgetItem(f"{data.get('weight', 0):.1f}"))
+        type_item = QTableWidgetItem(data.get('type', ''))
+        binding = data.get('tubular_reference')
+        if isinstance(binding, dict):                    # M185: kept with the row; checked when rows are read
+            type_item.setData(Qt.UserRole, binding)
+            type_item.setToolTip(f"Library: {binding.get('snapshot', {}).get('spec', {}).get('designation')}")
+        self.hy_pipe_table.setItem(row, 0, type_item)
+        # D41 (M126): the cell shows rounded text; the entered value is kept exactly in Qt.UserRole
+        for col, key, fmt in ((1, 'od', '.3f'), (2, 'id', '.3f'), (3, 'length', '.1f'), (4, 'weight', '.1f')):
+            self.hy_pipe_table.setItem(row, col, self._hy_value_item(data.get(key), fmt))
 
     def _hy_rem_pipe(self):
         row = self.hy_pipe_table.currentRow()
@@ -1513,10 +1514,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         row = self.hy_csg_table.rowCount() if position == -1 else position
         self.hy_csg_table.insertRow(row)
         self.hy_csg_table.setItem(row, 0, QTableWidgetItem(data.get('type', '')))
-        self.hy_csg_table.setItem(row, 1, QTableWidgetItem(f"{data.get('od', 0):.3f}"))
-        self.hy_csg_table.setItem(row, 2, QTableWidgetItem(f"{data.get('id', 0):.3f}"))
-        self.hy_csg_table.setItem(row, 3, QTableWidgetItem(f"{data.get('from', 0):.1f}"))
-        self.hy_csg_table.setItem(row, 4, QTableWidgetItem(f"{data.get('to', 0):.1f}"))
+        for col, key, fmt in ((1, 'od', '.3f'), (2, 'id', '.3f'), (3, 'from', '.1f'), (4, 'to', '.1f')):
+            self.hy_csg_table.setItem(row, col, self._hy_value_item(data.get(key), fmt))
 
     def _hy_rem_csg(self):
         row = self.hy_csg_table.currentRow()
@@ -1603,91 +1602,96 @@ class EngineeringCalculatorTab(DrillTabBase):
             total += output * spm * 42
         return total
 
+    def _hy_values(self):
+        """The page values by contract field id - the same reading as the case capture (M126)."""
+        return {
+            "pumps": self.hy_pumps, "pipes": self.hy_pipe_rows, "casings": self.hy_csg_rows,
+            "nozzles": self.hy_nzl_rows, "model": self.hy_model.currentText(),
+            "confirmed": self.hy_confirm_defaults.isChecked(), "mw": self.hy_mw.value(), "pv": self.hy_pv.value(),
+            "yp": self.hy_yp.value(), "t600": self.hy_t600.value(), "t300": self.hy_t300.value(),
+            "t6": self.hy_t6.value(), "t3": self.hy_t3.value(), "standpipe_length": self.hy_sp_l.value(),
+            "standpipe_id": self.hy_sp_id.value(), "hose_length": self.hy_hose_l.value(),
+            "hose_id": self.hy_hose_id.value(), "bit_diameter": self._wc_value(self.hy_bit_diameter),
+            "well_type": self.hy_wt.currentText(), "kop": self.hy_kop.value(), "eob": self.hy_eob.value(),
+            "max_inc": self.hy_inc.value(), "build_rate": self.hy_br.value(), "bit_depth": self.hy_bit_dep.value(),
+        }
+
+    @staticmethod
+    def _hy_value_item(value, fmt):
+        """A table cell showing ``value`` rounded but holding it exactly (D41); a missing value shows '—'."""
+        number = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+        item = QTableWidgetItem("—" if number is None else format(number, fmt))
+        if number is not None:
+            item.setData(Qt.UserRole, float(number))
+        return item
+
+    @staticmethod
+    def _hy_cell(table, row, col, kind=float):
+        """The exact entered value of a cell (D41), else its text; an unreadable cell is None."""
+        item = table.item(row, col)
+        if item is None:
+            return None
+        exact = item.data(Qt.UserRole)
+        if isinstance(exact, (int, float)) and not isinstance(exact, bool) and kind is float:
+            return float(exact)
+        try:
+            return kind(item.text().split("/")[0])
+        except ValueError:  # silent-ok: an unreadable cell is None (unknown, refused by the engine set-up), never 0
+            return None
+
+    def _hy_row_binding(self, row):
+        item = self.hy_pipe_table.item(row, 0)
+        value = item.data(Qt.UserRole) if item is not None else None
+        return value if isinstance(value, dict) else None
+
+    @property
+    def hy_pipe_rows(self):
+        """Drill-string rows as shown (surface down); an unreadable cell stays None (M126 case extra).
+
+        M185: a row picked from the tubular library carries its binding while the bound values are unchanged.
+        """
+        from core.engineering import reference_binding as rb
+
+        t = self.hy_pipe_table
+        return [rb.attach({"type": t.item(r, 0).text() if t.item(r, 0) else "", "od": self._hy_cell(t, r, 1),
+                           "id": self._hy_cell(t, r, 2), "length": self._hy_cell(t, r, 3),
+                           "weight": self._hy_cell(t, r, 4)}, self._hy_row_binding(r))
+                for r in range(t.rowCount())]
+
+    @hy_pipe_rows.setter
+    def hy_pipe_rows(self, rows):
+        self.hy_pipe_table.setRowCount(0)
+        for row in rows or []:
+            self._hy_insert_pipe_row(row)
+
+    @property
+    def hy_csg_rows(self):
+        t = self.hy_csg_table
+        return [{"type": t.item(r, 0).text() if t.item(r, 0) else "", "od": self._hy_cell(t, r, 1),
+                 "id": self._hy_cell(t, r, 2), "from": self._hy_cell(t, r, 3), "to": self._hy_cell(t, r, 4)}
+                for r in range(t.rowCount())]
+
+    @hy_csg_rows.setter
+    def hy_csg_rows(self, rows):
+        self.hy_csg_table.setRowCount(0)
+        for row in rows or []:
+            self._hy_insert_csg_row(row)
+
+    @property
+    def hy_nzl_rows(self):
+        t = self.hy_nzl_table
+        return [{"size": self._hy_cell(t, r, 1, int), "qty": self._hy_cell(t, r, 2, int)} for r in range(t.rowCount())]
+
+    @hy_nzl_rows.setter
+    def hy_nzl_rows(self, rows):
+        self.hy_nzl_table.setRowCount(0)
+        for row in rows or []:
+            self._hy_insert_nzl_row(row)
+
     def _hy_collect(self):
-        """جمع‌آوری داده از UI برای engine"""
-        from core.hydraulics_engine import (
-            PipeSegment, CasingSection, BitNozzle,
-            MudProperties, SurfaceEquipment, WellProfile
-        )
-        e = self.adv_engine
-
-        # Flow rate from pumps
-        total_gpm = self._hy_get_total_gpm()
-        # An empty pump table is missing operating flow, not a request for the
-        # historical 250-gpm fallback.
-        e.flow_rate_gpm = total_gpm
-        e.bit_depth_m = self.hy_bit_dep.value()
-        e.bit_diameter_in = self._wc_value(self.hy_bit_diameter)
-
-        e.model = {0: "bingham", 1: "power_law", 2: "herschel_bulkley"}.get(
-            self.hy_model.currentIndex(), "bingham"
-        )
-
-        e.mud = MudProperties(
-            mw_pcf=self.hy_mw.value(), pv=self.hy_pv.value(), yp=self.hy_yp.value(),
-            theta600=self.hy_t600.value(), theta300=self.hy_t300.value(),
-            theta6=self.hy_t6.value(), theta3=self.hy_t3.value(),
-        )
-
-        e.surface_equipment = SurfaceEquipment(
-            standpipe_length_m=self.hy_sp_l.value(), standpipe_id_inch=self.hy_sp_id.value(),
-            hose_length_m=self.hy_hose_l.value(), hose_id_inch=self.hy_hose_id.value(),
-        )
-
-        # Pipes from table. Keep malformed rows as invalid sentinels so the
-        # canonical engine rejects the submitted program rather than silently
-        # calculating with the remaining segments.
-        e.pipe_segments = []
-        for row in range(self.hy_pipe_table.rowCount()):
-            try:
-                ptype = self.hy_pipe_table.item(row, 0).text()
-                od = float(self.hy_pipe_table.item(row, 1).text())
-                id_ = float(self.hy_pipe_table.item(row, 2).text())
-                length = float(self.hy_pipe_table.item(row, 3).text())
-                wt = float(self.hy_pipe_table.item(row, 4).text())
-                e.pipe_segments.append(PipeSegment(
-                    name=f"{ptype} ({od:.3f}\\\")", pipe_type=ptype,
-                    od=od, id=id_, length=length, weight_ppf=wt
-                ))
-            except (AttributeError, TypeError, ValueError):
-                e.pipe_segments.append(PipeSegment(name=f"Unparsed pipe row {row + 1}"))
-
-        # Bore rows are also preserved when invalid; incomplete geometry must
-        # be rejected by the engine, not silently omitted from interval coverage.
-        e.casing_sections = []
-        for row in range(self.hy_csg_table.rowCount()):
-            try:
-                ctype = self.hy_csg_table.item(row, 0).text()
-                od = float(self.hy_csg_table.item(row, 1).text())
-                id_ = float(self.hy_csg_table.item(row, 2).text())
-                fr = float(self.hy_csg_table.item(row, 3).text())
-                to = float(self.hy_csg_table.item(row, 4).text())
-                section_type = "open_hole" if "Open" in ctype else "casing"
-                e.casing_sections.append(CasingSection(
-                    name=ctype, section_type=section_type, od=od, id=id_,
-                    top_md=fr, bottom_md=to
-                ))
-            except (AttributeError, TypeError, ValueError):
-                e.casing_sections.append(CasingSection(name=f"Unparsed bore row {row + 1}"))
-
-        # Nozzle rows are preserved as invalid sentinels rather than dropped.
-        e.nozzles = []
-        for row in range(self.hy_nzl_table.rowCount()):
-            try:
-                size_text = self.hy_nzl_table.item(row, 1).text()
-                size = int(size_text.split("/")[0])
-                qty = int(self.hy_nzl_table.item(row, 2).text())
-                e.nozzles.append(BitNozzle(size_32nds=size, quantity=qty))
-            except (AttributeError, TypeError, ValueError, IndexError):
-                e.nozzles.append(BitNozzle())
-
-        # Well Profile
-        wt = {0: "vertical", 1: "directional", 2: "horizontal", 3: "s_shape"}
-        e.well_profile = WellProfile(
-            well_type=wt.get(self.hy_wt.currentIndex(), "vertical"),
-            kop_md=self.hy_kop.value(), eob_md=self.hy_eob.value(),
-            eob_inc=self.hy_inc.value(), build_rate=self.hy_br.value(),
-        )
+        """Load the page into the engine through the same function the case contract uses (M126)."""
+        from core import w13_hydraulics
+        w13_hydraulics.configure(self.adv_engine, self._hy_values())
 
     def _hy_invalidate_results(self, *_args):
         self._hy_clear_results("Not assessed: inputs changed; recalculate hydraulics.")
@@ -1749,8 +1753,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         self.hy_press_t.setRowCount(0)
         t = r.total_loss_psi if r.total_loss_psi > 0 else 1
         entries = [("Surface Equipment", r.surface_loss_psi)]
-        entries += [(n, l) for n, l in r.pipe_losses]
-        entries += [(n, l) for n, l in r.annulus_losses]
+        entries += [(n, segment_loss) for n, segment_loss in r.pipe_losses]
+        entries += [(n, segment_loss) for n, segment_loss in r.annulus_losses]
         entries.append(("Bit Nozzles", r.bit_loss_psi))
         entries.append(("═══ TOTAL ═══", r.total_loss_psi))
 
@@ -1768,7 +1772,9 @@ class EngineeringCalculatorTab(DrillTabBase):
                 for c in range(3):
                     it = self.hy_press_t.item(row, c)
                     if it:
-                        f = it.font(); f.setBold(True); it.setFont(f)
+                        f = it.font()
+                        f.setBold(True)
+                        it.setFont(f)
                         it.setBackground(QColor("#d5f5e3"))
 
         # AV Table
@@ -1880,6 +1886,76 @@ class EngineeringCalculatorTab(DrillTabBase):
             logger.error(f"ECD chart: {e}")
             show_status("ECD chart unavailable")
 
+    # ========== M366 Budget & Sensitivity ==========
+    def hy_workflow_dialog(self):
+        """Open the M366 workflow on a frozen copy of the page values (None when inputs are not confirmed)."""
+        from dialogs.hydraulics_workflow_dialog import HydraulicsWorkflowDialog
+
+        if not self.hy_confirm_defaults.isChecked():
+            self.hy_warn.setText("Not assessed: confirm the displayed hydraulics inputs before the budget and "
+                                 "sensitivity workflow.")
+            return None
+        return HydraulicsWorkflowDialog(self._hy_values(), db=getattr(self, "db", None),
+                                        well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _hy_workflow_dialog(self, _checked=False):
+        dialog = self.hy_workflow_dialog()
+        if dialog is not None:
+            dialog.exec()
+
+    # ========== M418 / M421 declared-input services ==========
+    def hy_hb_slot_dialog(self):
+        """M418: R-HYD-2 Herschel-Bulkley slot annulus. Every input is declared in the dialog (the page holds Bingham /
+        power-law readings in pcf, not HB parameters; nothing is converted or guessed here)."""
+        from dialogs.engineering_service_dialog import hb_slot_dialog
+
+        return hb_slot_dialog(db=getattr(self, "db", None), well_id=getattr(self, "current_well_id", None),
+                              parent=self)
+
+    def _hy_hb_slot_dialog(self, _checked=False):
+        self.hy_hb_slot_dialog().exec()
+
+    def hy_hb_exact_dialog(self):
+        """M538: exact laminar HB concentric annulus for any 0.01 <= kappa <= 0.99 (declared inputs only; M416 is
+        unchanged and remains the method for transitional / turbulent flow)."""
+        from dialogs.engineering_service_dialog import hb_exact_annulus_dialog
+
+        return hb_exact_annulus_dialog(db=getattr(self, "db", None), well_id=getattr(self, "current_well_id", None),
+                                       parent=self)
+
+    def _hy_hb_exact_dialog(self, _checked=False):
+        self.hy_hb_exact_dialog().exec()
+
+    def hy_hb_eccentric_dialog(self):
+        """M627: laminar HB eccentric annulus, numerical (declared inputs only; M416 and M538 are unchanged)."""
+        from dialogs.engineering_service_dialog import hb_eccentric_annulus_dialog
+
+        return hb_eccentric_annulus_dialog(db=getattr(self, "db", None),
+                                           well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _hy_hb_eccentric_dialog(self, _checked=False):
+        self.hy_hb_eccentric_dialog().exec()
+
+    def hy_surge_hb_dialog(self):
+        """M421: quasi-steady closed-end surge/swab on the R-HYD-2 HB slot model (declared inputs only)."""
+        from dialogs.engineering_service_dialog import surge_swab_dialog
+
+        return surge_swab_dialog(db=getattr(self, "db", None), well_id=getattr(self, "current_well_id", None),
+                                 parent=self)
+
+    def _hy_surge_hb_dialog(self, _checked=False):
+        self.hy_surge_hb_dialog().exec()
+
+    def hy_surge_open_dialog(self):
+        """M617: steady laminar surge/swab for an open-ended string (declared inputs only; M420 is unchanged)."""
+        from dialogs.engineering_service_dialog import surge_open_end_dialog
+
+        return surge_open_end_dialog(db=getattr(self, "db", None), well_id=getattr(self, "current_well_id", None),
+                                     parent=self)
+
+    def _hy_surge_open_dialog(self, _checked=False):
+        self.hy_surge_open_dialog().exec()
+
     # ========== Surge/Swab Dialog ==========
 
     def _hy_surge_dialog(self):
@@ -1936,6 +2012,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         b.setStyleSheet("background: #27ae60; color: white; font-weight: bold; padding: 8px; border-radius: 4px; border: none;")
         b.clicked.connect(calc)
         lay.addWidget(b)
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(dlg)               # U-1
         dlg.exec()
 
     # ========== Export & Print ==========
@@ -1988,10 +2066,10 @@ class EngineeringCalculatorTab(DrillTabBase):
             w.writerow([])
             w.writerow(["Component", "ΔP (psi)", "% Total"])
             w.writerow(["Surface", f"{r.surface_loss_psi:.1f}", f"{r.surface_loss_psi/t*100:.1f}%"])
-            for n, l in r.pipe_losses:
-                w.writerow([f"Pipe: {n}", f"{l:.1f}", f"{l/t*100:.1f}%"])
-            for n, l in r.annulus_losses:
-                w.writerow([f"Ann: {n}", f"{l:.1f}", f"{l/t*100:.1f}%"])
+            for n, segment_loss in r.pipe_losses:
+                w.writerow([f"Pipe: {n}", f"{segment_loss:.1f}", f"{segment_loss/t*100:.1f}%"])
+            for n, segment_loss in r.annulus_losses:
+                w.writerow([f"Ann: {n}", f"{segment_loss:.1f}", f"{segment_loss/t*100:.1f}%"])
             w.writerow(["Bit", f"{r.bit_loss_psi:.1f}", f"{r.bit_loss_psi/t*100:.1f}%"])
             w.writerow(["TOTAL", f"{r.total_loss_psi:.1f}", "100%"])
             w.writerow([])
@@ -2021,10 +2099,10 @@ class EngineeringCalculatorTab(DrillTabBase):
         <table border="1" cellpadding="4"><tr><th>Component</th><th>ΔP (psi)</th></tr>
         <tr><td>Surface</td><td>{r.surface_loss_psi:.1f}</td></tr>
         """
-        for n, l in r.pipe_losses:
-            html += f"<tr><td>Pipe: {n}</td><td>{l:.1f}</td></tr>"
-        for n, l in r.annulus_losses:
-            html += f"<tr><td>Ann: {n}</td><td>{l:.1f}</td></tr>"
+        for n, segment_loss in r.pipe_losses:
+            html += f"<tr><td>Pipe: {n}</td><td>{segment_loss:.1f}</td></tr>"
+        for n, segment_loss in r.annulus_losses:
+            html += f"<tr><td>Ann: {n}</td><td>{segment_loss:.1f}</td></tr>"
         html += f"""
         <tr><td>Bit</td><td>{r.bit_loss_psi:.1f}</td></tr>
         <tr><td><b>TOTAL</b></td><td><b>{r.total_loss_psi:.1f}</b></td></tr>
@@ -2193,6 +2271,50 @@ class EngineeringCalculatorTab(DrillTabBase):
             "Browse, inspect and verify previously saved MSE (Teale) runs.")
         mse_history.clicked.connect(self._mse_open_history)
         res_layout.addWidget(mse_history, 4, 2)
+        self.mse_drilloff_btn = QPushButton("📈 Drill-off test (founder)…")
+        self.mse_drilloff_btn.setObjectName("mse_drilloff_btn")
+        self.mse_drilloff_btn.setToolTip("M372: WOB step test at constant RPM - founder point, per-step MSE and "
+                                         "drilling efficiency (CCS / MSE when CCS is declared). SCREENING.")
+        self.mse_drilloff_btn.clicked.connect(self._mse_drilloff_dialog)
+        res_layout.addWidget(self.mse_drilloff_btn, 4, 3)
+        self.drilloff_fitted_btn = QPushButton("📐 Drill-off fitted line…")
+        self.drilloff_fitted_btn.setObjectName("drilloff_fitted_btn")
+        self.drilloff_fitted_btn.setToolTip("M423: continuous two-segment least-squares fit of ROP on WOB (separate "
+                                            "method version; the M372 founder test is unchanged). SCREENING.")
+        self.drilloff_fitted_btn.clicked.connect(self._drilloff_fitted_dialog)
+        res_layout.addWidget(self.drilloff_fitted_btn, 6, 0, 1, 2)
+        self.drilloff_robust_btn = QPushButton("🛡 Drill-off robust (L1) line…")
+        self.drilloff_robust_btn.setObjectName("drilloff_robust_btn")
+        self.drilloff_robust_btn.setToolTip("M475: least-absolute-deviations two-segment fit of ROP on WOB with a "
+                                            "declared WOB basis (surface or downhole, never converted). M372 and M423 "
+                                            "are unchanged. SCREENING.")
+        self.drilloff_robust_btn.clicked.connect(self._drilloff_robust_dialog)
+        res_layout.addWidget(self.drilloff_robust_btn, 7, 0, 1, 2)
+        self.dull_grade_btn = QPushButton("🦷 Bit dull grade (IADC)…")
+        self.dull_grade_btn.setObjectName("dull_grade_btn")
+        self.dull_grade_btn.setToolTip("M427: record and validate an IADC dull grade for the selected well; trend "
+                                       "of saved grades. No wear prediction.")
+        self.dull_grade_btn.clicked.connect(self._dull_grade_dialog)
+        res_layout.addWidget(self.dull_grade_btn, 6, 2, 1, 2)
+
+        # M123 (D6): the measured depth of the run is recorded ONLY when the user enters it here (with the
+        # wellbore it was measured in); nothing derives it from a report, a survey or the selection.
+        self.mse_md_check = QCheckBox("Record the measured depth of this run")
+        self.mse_md_check.setToolTip(
+            "Optional. Enter the MD at which these parameters were measured. Without it the saved run has no "
+            "depth (shown as 'MD not recorded') and is not depth-reproducible.")
+        self.mse_md_value = QDoubleSpinBox()
+        self.mse_md_value.setRange(0.0, 20000.0)
+        self.mse_md_value.setDecimals(2)
+        self.mse_md_value.setEnabled(False)
+        self.mse_md_unit = QComboBox()
+        self.mse_md_unit.addItems(["m", "ft"])
+        self.mse_md_unit.setEnabled(False)
+        self.mse_md_check.toggled.connect(self.mse_md_value.setEnabled)
+        self.mse_md_check.toggled.connect(self.mse_md_unit.setEnabled)
+        res_layout.addWidget(self.mse_md_check, 5, 0, 1, 2)
+        res_layout.addWidget(self.mse_md_value, 5, 2)
+        res_layout.addWidget(self.mse_md_unit, 5, 3)
 
         bh_layout.addWidget(g_results)
 
@@ -2388,6 +2510,14 @@ class EngineeringCalculatorTab(DrillTabBase):
                 self, "Save Calculation",
                 "No database is available, so calculations cannot be saved.")
             return
+        lineage = self._mse_lineage()
+        md = self._mse_entered_md()
+        if md and lineage.get("wellbore_id") is None:
+            QMessageBox.information(
+                self, "Save Calculation",
+                "A measured depth can only be recorded with the wellbore it was measured in. Select the "
+                "wellbore, or clear 'Record the measured depth of this run'.")
+            return
         try:
             calc_id = repo.save_run(
                 inputs=run["inputs"],
@@ -2395,6 +2525,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                 method=run["method"],
                 label="MSE (Teale)",
                 well_id=getattr(self, "current_well_id", None),
+                **lineage,
+                **md,
             )
         except Exception as exc:
             logger.exception("Failed to save MSE calculation")
@@ -2409,6 +2541,22 @@ class EngineeringCalculatorTab(DrillTabBase):
             f"(axial {v.get('axial_term_psi')} + rotary {v.get('rotary_term_psi')}).\n"
             f"{self._save_attribution_line()}"
             "Inputs and full result were stored for reproducibility.")
+
+    def _mse_entered_md(self) -> dict:
+        """M123: the MD the user entered for this run ({} when not entered); never derived."""
+        check = getattr(self, "mse_md_check", None)
+        if check is None or not check.isChecked():
+            return {}
+        return {"md_value": self.mse_md_value.value(), "md_unit": self.mse_md_unit.currentText()}
+
+    def _mse_lineage(self) -> dict:
+        """M104: the wellbore and report selected now (the selection already withholds foreign ones)."""
+        if getattr(self, "current_well_id", None) is None:
+            return {}
+        context = getattr(self, "current_context", None)
+        same_well = context is not None and getattr(context, "well_id", None) == self.current_well_id
+        return {"wellbore_id": getattr(self, "current_wellbore_id", None),
+                "report_id": getattr(context, "report_id", None) if same_well else None}
 
     def _mse_open_history(self):
         """Open the read-only MSE calculation-history browser."""
@@ -2625,8 +2773,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                    else "source unavailable")
         text += f"║ Friction exponent:  n={result.get('friction_exponent', 1.0):.3f} — {n_label}\n"
         text += f"║ Target TFA:         {result['optimal_tfa_in2']:.4f} in²\n"
-        text += f"╠═══════════════════════════════════════════╣\n"
-        text += f"║ SELECTED NOZZLES:\n"
+        text += "╠═══════════════════════════════════════════╣\n"
+        text += "║ SELECTED NOZZLES:\n"
         text += f"║   {combo_str}\n"
         text += f"║ Actual TFA:         {result['actual_tfa_in2']:.4f} in²\n"
         text += f"║ TFA Error:          {result['tfa_error']:.4f} in²\n"
@@ -2698,9 +2846,29 @@ class EngineeringCalculatorTab(DrillTabBase):
         pf.addRow("Inclination:", self.wt_inc)
         pf.addRow("Friction Factor:", self.wt_friction)
         self.wt_hole = self._make_dspin(8.5, 0, 30, 3, " in")
+        self.wt_hole.setSpecialValueText("Not recorded")     # M127: 0 = hole ID not recorded (no buckling)
         self.wt_wob = self._make_dspin(0, 0, 200, 1, " klbf")
         pf.addRow("Hole ID (T&D buckling):", self.wt_hole)
         pf.addRow("WOB (T&D):", self.wt_wob)
+        # M127: T&D runs on an explicitly pinned survey revision of the selected well
+        survey_row = QHBoxLayout()
+        self.wt_survey_combo = QComboBox()
+        self.wt_survey_combo.setObjectName("wt_survey_combo")
+        self.wt_survey_combo.setProperty("w13_selector", True)   # the pin (case extra) records the choice
+        self.wt_survey_combo.setToolTip("Survey revision used for torque and drag; its stations are pinned "
+                                        "with the revision identity and SHA-256.")
+        self.wt_survey_combo.activated.connect(self._wt_select_survey)
+        survey_reload = QPushButton("↻")
+        survey_reload.setToolTip("Reload the survey revisions of the selected well")
+        survey_reload.clicked.connect(self._wt_reload_survey_revisions)
+        survey_row.addWidget(self.wt_survey_combo, 1)
+        survey_row.addWidget(survey_reload)
+        pf.addRow("Survey revision:", survey_row)
+        self.wt_survey_label = QLabel()
+        self.wt_survey_label.setWordWrap(True)
+        pf.addRow(self.wt_survey_label)
+        self.wt_survey_combo.addItem("— none: torque and drag NOT ASSESSED —", None)
+        self._wt_show_survey_pin()
 
         calc_btn = QPushButton("🔄 Calculate Hook Load")
         calc_btn.setStyleSheet("background: #3498db; color: white; font-weight: bold; padding: 8px; border-radius: 4px; border: none;")
@@ -2751,8 +2919,107 @@ class EngineeringCalculatorTab(DrillTabBase):
         res_grid.addWidget(self.wt_td, 3, 1, 1, 3)
 
         layout.addWidget(g_res)
+        layout.addWidget(self._wt_build_sensitivity_group())
         layout.addStretch()
         return tab
+
+    def _wt_build_sensitivity_group(self):
+        """M318: friction-factor sensitivity on the last successful T&D run (declared factors, observations)."""
+        from core import torque_drag_sensitivity as tds
+
+        group = QGroupBox("Friction-factor sensitivity (SCREENING)")
+        grid = QGridLayout(group)
+        self.wt_ff_list = QLineEdit()
+        self.wt_ff_list.setObjectName("wt_ff_list")
+        self.wt_ff_list.setPlaceholderText("declare factors, e.g. 0.15 0.25 0.35 (no default)")
+        self.wt_ff_observed = {}
+        grid.addWidget(QLabel("Friction factors:"), 0, 0)
+        grid.addWidget(self.wt_ff_list, 0, 1, 1, 3)
+        for col, (curve, (_key, unit)) in enumerate(tds.CURVES.items()):
+            edit = QLineEdit()
+            edit.setObjectName(f"wt_ff_observed_{curve}")
+            edit.setPlaceholderText(f"observed {curve} ({unit}), optional")
+            self.wt_ff_observed[curve] = edit
+            grid.addWidget(edit, 1, col)
+        self.wt_ff_run_btn = QPushButton("Run sensitivity")
+        self.wt_ff_run_btn.setObjectName("wt_ff_run_btn")
+        self.wt_ff_run_btn.clicked.connect(self._wt_ff_run_clicked)
+        self.wt_ff_save_btn = QPushButton("Save sensitivity case")
+        self.wt_ff_save_btn.setObjectName("wt_ff_save_btn")
+        self.wt_ff_save_btn.setEnabled(False)
+        self.wt_ff_save_btn.clicked.connect(self._wt_ff_save_clicked)
+        grid.addWidget(self.wt_ff_run_btn, 2, 0)
+        grid.addWidget(self.wt_ff_save_btn, 2, 1)
+        self.wt_ff_result = QLabel("Run torque and drag on a pinned survey, declare friction factors, then run.")
+        self.wt_ff_result.setObjectName("wt_ff_result")
+        self.wt_ff_result.setWordWrap(True)
+        self.wt_ff_result.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        grid.addWidget(self.wt_ff_result, 3, 0, 1, 4)
+        self._wt_ff_last = None
+        return group
+
+    def _wt_ff_observations(self):
+        from core import ddr_value_states as vs
+
+        observed, problems = {}, []
+        for curve, edit in self.wt_ff_observed.items():
+            text = edit.text().strip()
+            if not text:
+                observed[curve] = None
+                continue
+            try:
+                value, state = vs.parse_authored(text)       # D86 rules: commas refused, never another number
+            except vs.ValueStateError as exc:
+                problems.append(f"{curve}: {exc}")
+                value, state = None, None
+            if state is not None and value is None:
+                problems.append(f"{curve}: {state} is not an observation")
+            observed[curve] = value
+        return observed, problems
+
+    def run_ff_sensitivity(self):
+        from core import torque_drag_sensitivity as tds
+
+        self._wt_ff_last = None
+        self.wt_ff_save_btn.setEnabled(False)
+        try:
+            result = tds.sweep(getattr(self, "_wt_last_td_run", None), tds.parse_factors(self.wt_ff_list.text()))
+        except tds.SensitivityError as exc:
+            self.wt_ff_result.setText(f"NOT RUN: {exc}")
+            return None
+        observed, problems = self._wt_ff_observations()
+        lines = tds.table_lines(result)
+        for curve, value in observed.items():
+            if value is not None:
+                where = tds.locate(result, curve, value)
+                lines.append(f"Observed {curve}: {where['status']} – {where['reason']}")
+        lines += [f"Observation refused – {p}" for p in problems]
+        self.wt_ff_result.setText("\n".join(lines))
+        self._wt_ff_last = (result, observed)
+        self.wt_ff_save_btn.setEnabled(any(r["status"] == "OK" for r in result["rows"]))
+        return result
+
+    def _wt_ff_run_clicked(self, _checked=False):
+        self.run_ff_sensitivity()
+
+    def save_ff_sensitivity(self):
+        from core import torque_drag_sensitivity as tds
+        from core.authorization import AuthorizationError
+
+        if self._wt_ff_last is None or getattr(self, "db", None) is None:
+            return None
+        result, observed = self._wt_ff_last
+        try:
+            case = tds.save_case(self.db, result, observed, well_id=getattr(self, "current_well_id", None))
+        except (ValueError, AuthorizationError) as exc:
+            self.wt_ff_result.setText(self.wt_ff_result.text() + f"\nNot saved: {exc}")
+            return None
+        self.wt_ff_save_btn.setEnabled(False)
+        self.wt_ff_result.setText(self.wt_ff_result.text() + f"\nSaved as calculation case #{case['id']}.")
+        return case
+
+    def _wt_ff_save_clicked(self, _checked=False):
+        self.save_ff_sensitivity()
 
     # ========== Weight Methods ==========
 
@@ -2771,7 +3038,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                     DrillPipeReferenceRepository,
                 )
                 repo = DrillPipeReferenceRepository(self.db)
-            except Exception:
+            except Exception as exc:
+                logger.warning("Drill-pipe reference repository unavailable: %s", type(exc).__name__)
                 repo = None
             self._dp_ref_repo = repo
         return repo
@@ -2826,7 +3094,6 @@ class EngineeringCalculatorTab(DrillTabBase):
             names = wb.sheetnames
             wb.close()
             if len(names) > 1:
-                from PyQt5.QtWidgets import QInputDialog
                 preferred = "Aa" if "Aa" in names else names[0]
                 sheet, ok = QInputDialog.getItem(
                     self, "Select sheet", "Worksheet:", names,
@@ -2834,7 +3101,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                 )
                 if not ok:
                     return
-        except Exception:
+        except Exception as exc:
+            logger.warning("Worksheet list unavailable, using the active sheet: %s", type(exc).__name__)
             sheet = None  # fall back to the active sheet
 
         try:
@@ -2883,8 +3151,8 @@ class EngineeringCalculatorTab(DrillTabBase):
             reload_fn = getattr(ref_tab, "_dp_catalog_reload", None)
             if callable(reload_fn):
                 reload_fn()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Drill-pipe catalogue reload in the Reference tab failed: %s", type(exc).__name__)
 
     def _wt_edit_pipe(self):
         row = self.wt_pipe_table.currentRow()
@@ -2932,15 +3200,9 @@ class EngineeringCalculatorTab(DrillTabBase):
             self.wt_pipe_table.setItem(row, 5, ti)
 
     def _wt_calculate(self):
-        from core.engineering.engines.torque_drag import TorqueDragEngine
+        from core import w13_weight
 
-        result = TorqueDragEngine.calculate_weight_card(
-            components=self.wt_pipes,
-            mud_density_pcf=self.wt_mw.value(),
-            inclination_deg=self.wt_inc.value(),
-            top_drive_weight_klbf=self.wt_tds.value(),
-            friction_factor=self.wt_friction.value(),
-        )
+        result = w13_weight.weight_card(self._wt_values())     # M127: the same call as the case contract
         if not result.success:
             message = f"❌ {result.error}"
             for label in (
@@ -2972,59 +3234,140 @@ class EngineeringCalculatorTab(DrillTabBase):
 
         self._wt_run_td(values["mud_density_ppg"])
 
+    def _wt_values(self) -> dict:
+        """M127: the Weight page inputs exactly as the contract reads them (shared by page and case)."""
+        return {"pipes": self.wt_pipes, "mw": self.wt_mw.value(), "inclination": self.wt_inc.value(),
+                "tds": self.wt_tds.value(), "friction": self.wt_friction.value(),
+                "hole_id": self.wt_hole.value(), "wob": self.wt_wob.value(), "survey": self.wt_survey_pin}
+
+    @property
+    def wt_survey_pin(self):
+        """M127: the survey revision pinned for torque and drag (identity + stations + hash) or None."""
+        import copy
+
+        return copy.deepcopy(getattr(self, "_wt_survey_pin", None))
+
+    @wt_survey_pin.setter
+    def wt_survey_pin(self, value):
+        import copy
+
+        self._wt_survey_pin = copy.deepcopy(value) if isinstance(value, dict) else None
+        self._wt_last_td_run = None
+
+    def _wt_show_survey_pin(self, note: str = "") -> None:
+        from core import w13_weight
+
+        if hasattr(self, "wt_survey_label"):
+            self.wt_survey_label.setText((note + " " if note else "") + w13_weight.pin_label(self.wt_survey_pin))
+
+    def _wt_reload_survey_revisions(self) -> None:
+        """M127: list the survey revisions of the selected well (the pin stays unless it is another well's)."""
+        from core import survey_revisions as sr
+
+        if not hasattr(self, "wt_survey_combo"):
+            return
+        well = getattr(self, "current_well_id", None)
+        pin = self.wt_survey_pin
+        if pin is not None and pin.get("well_id") != well:
+            self.wt_survey_pin = None
+            pin = None
+        revisions = []
+        if getattr(self, "db", None) is not None and well:
+            try:
+                revisions = sr.list_revisions(self.db, well)
+            except Exception:   # silent-ok: an unreadable survey store lists no revision; T&D stays NOT ASSESSED
+                logger.exception("Could not list survey revisions for torque and drag")
+                revisions = []
+        combo = self.wt_survey_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("— none: torque and drag NOT ASSESSED —", None)
+        for rev in revisions:
+            scope = f"wellbore #{rev['wellbore_id']}" if rev.get("wellbore_id") is not None else "well-level"
+            combo.addItem(f"Rev {rev['revision']} — {rev['source_type']} — {rev['station_count']} stations — "
+                          f"{scope} — datum {rev['depth_datum'] or 'unknown'} — azimuth "
+                          f"{rev['azimuth_reference'] or 'unknown'} — {rev['integrity']}", rev["id"])
+        index = combo.findData(pin.get("revision_id")) if pin is not None else 0
+        combo.setCurrentIndex(max(index, 0))
+        combo.blockSignals(False)
+        self._wt_show_survey_pin()
+
+    def _wt_select_survey(self, index: int) -> None:
+        """M127: pin the chosen revision after its integrity, well and wellbore checks (else nothing)."""
+        from core import survey_revisions as sr
+        from core import w13_weight
+
+        revision_id = self.wt_survey_combo.itemData(index)
+        if revision_id is None:
+            self.wt_survey_pin = None
+            self._wt_show_survey_pin()
+            return
+        try:
+            pin = w13_weight.pin_from_revision(sr.get_revision(self.db, revision_id),
+                                               well_id=getattr(self, "current_well_id", None),
+                                               wellbore_id=getattr(self, "current_wellbore_id", None))
+        except w13_weight.SurveyPinError as exc:
+            self.wt_survey_pin = None
+            self.wt_survey_combo.blockSignals(True)
+            self.wt_survey_combo.setCurrentIndex(0)
+            self.wt_survey_combo.blockSignals(False)
+            self._wt_show_survey_pin(f"Not pinned: {exc}")
+            return
+        self.wt_survey_pin = pin
+        self._wt_show_survey_pin()
+
+    def _wt_survey_pin_restored(self) -> None:
+        """M127: a reopened case brought its own pin; show it (the combo only follows when listed)."""
+        pin = self.wt_survey_pin
+        if hasattr(self, "wt_survey_combo"):
+            index = self.wt_survey_combo.findData(pin.get("revision_id")) if pin is not None else 0
+            self.wt_survey_combo.blockSignals(True)
+            self.wt_survey_combo.setCurrentIndex(max(index, 0))
+            self.wt_survey_combo.blockSignals(False)
+        self._wt_show_survey_pin("Restored from the case:" if pin is not None else "")
+
     def _wt_run_td(self, mud_density_ppg):
+        """M127: soft-string T&D on the pinned survey revision only (never the Multi-Survey table)."""
+        from core import w13_weight
         from core.engineering.engines.torque_drag import TorqueDragEngine
+
+        self._wt_last_td_run = None
         if not self.wt_pipes:
             self.wt_td.setText("--")
             return
-        string = []
-        for p in self.wt_pipes:
-            comp = {
-                "name": p.get("type") or "pipe",
-                "type": p.get("type"),
-                "od": p.get("od"),
-                "id": p.get("id"),
-                "length": p.get("length"),
-                "weight": p.get("weight"),
-                "grade": p.get("grade"),
-                "connection": p.get("connection"),
-            }
-            # Carry durable catalog reference traceability when the component was
-            # seeded from a persisted reference (stamped by AddPipeDialog).
-            if p.get("reference_fingerprint"):
-                comp["reference_fingerprint"] = p["reference_fingerprint"]
-            string.append(comp)
-        surveys = []
-        if getattr(self, "dd_surveys", None):
-            surveys = [
-                {"md": s.get("md"), "inc": s.get("inc"), "azi": s.get("azi")}
-                for s in self.dd_surveys
-            ]
-        else:
-            self.wt_td.setText("❌ MISSING_INPUT: directional survey required for torque/drag")
+        pin = self.wt_survey_pin
+        if pin is None:
+            self.wt_td.setText("NOT ASSESSED: select a survey revision of this well under 'Survey revision' "
+                               "(the Multi-Survey table is not used)")
             return
-        r = TorqueDragEngine.calculate(
-            surveys,
-            string,
-            mud_density_ppg=mud_density_ppg,
-            friction_factor=self.wt_friction.value(),
-            wob_klbf=self.wt_wob.value(),
-            wellbore_id_in=self.wt_hole.value() or None,
-        )
+        well, wellbore = getattr(self, "current_well_id", None), getattr(self, "current_wellbore_id", None)
+        if pin.get("well_id") != well:
+            self.wt_td.setText("NOT ASSESSED: the pinned survey revision belongs to another well")
+            return
+        if pin.get("wellbore_id") is not None and wellbore is not None and pin["wellbore_id"] != wellbore:
+            self.wt_td.setText(f"NOT ASSESSED: the pinned survey revision belongs to wellbore #{pin['wellbore_id']}, "
+                               f"not the selected wellbore #{wellbore}")
+            return
+        values = self._wt_values()
+        try:
+            r = w13_weight.torque_drag(values, mud_density_ppg)
+        except w13_weight.SurveyPinError as exc:
+            self.wt_td.setText(f"NOT ASSESSED: {exc}")
+            return
         if not r.success:
             self.wt_td.setText(f"❌ {r.error}")
-            self._wt_last_td_run = None
             return
         # Cache the exact inputs + result of this successful T&D run so it can be
         # persisted verbatim (the snapshot is built from these, not re-read from
         # widgets, so a later widget edit cannot alter a saved run).
         self._wt_last_td_run = {
-            "survey": surveys,
-            "components": string,
+            "survey": w13_weight.pin_stations(pin),
+            "survey_source": {key: pin.get(key) for key in w13_weight.PIN_KEYS},
+            "components": w13_weight.engine_components(self.wt_pipes),
             "mud_density_ppg": mud_density_ppg,
-            "friction_factor": self.wt_friction.value(),
-            "wob_klbf": self.wt_wob.value(),
-            "wellbore_id_in": self.wt_hole.value() or None,
+            "friction_factor": values["friction"],
+            "wob_klbf": values["wob"],
+            "wellbore_id_in": values["hole_id"] or None,
             "result_values": r.values,
             "method": TorqueDragEngine.METHOD,
         }
@@ -3037,9 +3380,10 @@ class EngineeringCalculatorTab(DrillTabBase):
             f"ROT {v['hookload_rotating']:.1f} klbf | "
             f"TQ {v['surface_torque_rotating_ft_lbf']:.0f} ft-lbf | "
             f"stretch {v.get('stretch_rotating_in')} in | "
-            f"twist {v.get('twist_rotating_deg')}° | NP {np_s} | {buck}  [SCREENING]"
+            f"twist {v.get('twist_rotating_deg')}° | NP {np_s} | {buck}  [SCREENING] "
+            f"survey rev {pin.get('revision')}"
         )
-        
+
     def _torque_drag_repo(self):
         """Lazily build the T&D calculation-history repository (or None)."""
         if getattr(self, "db", None) is None:
@@ -3089,6 +3433,7 @@ class EngineeringCalculatorTab(DrillTabBase):
                 result_values=run["result_values"],
                 method=run["method"],
                 label="Torque & Drag",
+                survey_source=run.get("survey_source"),
                 well_id=getattr(self, "current_well_id", None),
             )
         except Exception as exc:
@@ -3194,7 +3539,8 @@ class EngineeringCalculatorTab(DrillTabBase):
         self.mud_wu_tar = self._make_dspin(90, 0, 200, 1, " pcf")
         self.mud_wu_vol = self._make_dspin(500, 0, 10000, 0, " bbl")
         self.mud_wu_additive = QComboBox()
-        self.mud_wu_additive.addItems(["Barite (1470 pcf)", "Calcium Carbonate (170 pcf)", "Hematite (320 pcf)"])
+        from core.calculator_contracts import WEIGHT_UP_ADDITIVES   # M107 (D26): one list for screen and contract
+        self.mud_wu_additive.addItems([name for name, _density in WEIGHT_UP_ADDITIVES])
         f1.addRow("Current MW:", self.mud_wu_cur)
         f1.addRow("Target MW:", self.mud_wu_tar)
         f1.addRow("System Volume:", self.mud_wu_vol)
@@ -3435,13 +3781,8 @@ class EngineeringCalculatorTab(DrillTabBase):
     # ========== Mud Methods ==========
 
     def _mud_wu(self):
-        additive_densities = {"Barite": 1470, "Calcium Carbonate": 170, "Hematite": 320}
-        selected = self.mud_wu_additive.currentText()
-        density = 1470
-        for name, d in additive_densities.items():
-            if name in selected:
-                density = d
-                break
+        from core.calculator_contracts import additive_density_pcf
+        density = additive_density_pcf(self.mud_wu_additive.currentText())   # unknown entry: None, never a default
 
         r = self.engine.calc_mud_weight_increase(
             self.mud_wu_cur.value(), self.mud_wu_tar.value(),
@@ -3451,7 +3792,7 @@ class EngineeringCalculatorTab(DrillTabBase):
             self.mud_wu_res.setText(f"❌ {r['error']}")
         else:
             self.mud_wu_res.setText(
-                f"Additive: {r['sacks_barite']:.0f} sacks\n"
+                f"Additive: {r['sacks_barite']:.0f} sacks (100 lb)\n"
                 f"Volume Increase: {r['volume_increase_bbl']:.1f} bbl\n"
                 f"Final Volume: {r['final_volume_bbl']:.1f} bbl"
             )
@@ -3746,7 +4087,34 @@ class EngineeringCalculatorTab(DrillTabBase):
         select_btn.clicked.connect(self._csg_select_from_db)
         g1_lay.addWidget(select_btn)
 
-        csg_form = QFormLayout()
+        # M89: inputs from the selected well's latest architecture revision, with the origin of each value
+        arch_row = QHBoxLayout()
+        self.csg_arch_string = QComboBox()
+        self.csg_arch_string.setProperty("w13_selector", True)   # M127: the provenance origin records the string
+        self.csg_arch_string.setToolTip("Casing, liner and tubing strings of the latest architecture revision "
+                                        "of the selected well.")
+        self.csg_arch_btn = QPushButton("🏗 Load from architecture")
+        self.csg_arch_btn.setToolTip("Fill OD / ID / weight from the well architecture revision and derive the "
+                                     "wall; the yield strength is never inferred from the grade.")
+        self.csg_arch_btn.clicked.connect(self._csg_arch_clicked)
+        arch_row.addWidget(QLabel("Architecture string:"))
+        arch_row.addWidget(self.csg_arch_string, 1)
+        arch_row.addWidget(self.csg_arch_btn)
+        self.csg_lib_btn = QPushButton("📚 Library…")          # M188: tubular reference library item
+        self.csg_lib_btn.setToolTip("Fill OD / ID / wall / weight from a PUBLISHED tubular library item (stored as "
+                                    "an immutable snapshot); the yield strength is never taken from the library or "
+                                    "inferred from the grade.")
+        self.csg_lib_btn.clicked.connect(self._csg_lib_clicked)
+        arch_row.addWidget(self.csg_lib_btn)
+        g1_lay.addLayout(arch_row)
+        self.csg_source_label = QLabel(self._CSG_MANUAL_SOURCE)
+        self.csg_source_label.setWordWrap(True)
+        g1_lay.addWidget(self.csg_source_label)
+        self._csg_origin = None
+
+        csg_box = QWidget()                     # M127: own container so the case capture reads the labels
+        csg_form = QFormLayout(csg_box)
+        csg_form.setContentsMargins(0, 0, 0, 0)
         self.csg_od = self._make_dspin(9.625, 0, 50, 3, " in")
         self.csg_wt_ppf = self._make_dspin(47, 0, 500, 1, " ppf")
         self.csg_id_calc = self._make_dspin(8.681, 0, 50, 3, " in")
@@ -3776,6 +4144,13 @@ class EngineeringCalculatorTab(DrillTabBase):
         calc_csg.clicked.connect(self._csg_calc_strength)
         csg_form.addRow(calc_csg)
 
+        self.csg_axial_loads_btn = QPushButton("📐 Axial loads & wear…")
+        self.csg_axial_loads_btn.setObjectName("csg_axial_loads_btn")
+        self.csg_axial_loads_btn.setToolTip("M371: bending, temperature and ballooning load components and "
+                                            "wear-reduced pipe-body ratings (SCREENING; declared inputs only)")
+        self.csg_axial_loads_btn.clicked.connect(self._csg_axial_loads_dialog)
+        csg_form.addRow(self.csg_axial_loads_btn)
+
         save_csg = QPushButton("💾 Save Calculation")
         save_csg.setToolTip(
             "Persist this casing-strength run as a reproducible historical "
@@ -3791,7 +4166,7 @@ class EngineeringCalculatorTab(DrillTabBase):
         history_csg.clicked.connect(self._csg_open_history)
         csg_form.addRow(history_csg)
 
-        g1_lay.addLayout(csg_form)
+        g1_lay.addWidget(csg_box)
 
         self.csg_burst_res = self._result_label("#e74c3c")
         self.csg_collapse_res = self._result_label("#f39c12")
@@ -3884,6 +4259,7 @@ class EngineeringCalculatorTab(DrillTabBase):
         cv_layout.addWidget(g2)
         cv_layout.addStretch()
         inner_tabs.addTab(cv_tab, "🧱 Cement Volume")
+        inner_tabs.addTab(self._create_balanced_plug_tab(), "🧯 Balanced Plug")
 
         # ===== Buoyancy =====
         bf_tab = QWidget()
@@ -3916,6 +4292,169 @@ class EngineeringCalculatorTab(DrillTabBase):
 
     # ========== Casing/Cement Methods ==========
 
+    _CSG_FIELDS = (("od_in", "csg_od", "OD"), ("id_in", "csg_id_calc", "ID"), ("wall_in", "csg_wall", "wall"),
+                   ("weight_ppf", "csg_wt_ppf", "weight"), ("yield_psi", "csg_yield", "yield strength"))
+    _CSG_REQUIRED = ("od_in", "id_in", "wall_in", "yield_psi")
+    _CSG_MANUAL_SOURCE = "Source: values entered in this calculator (user)."
+
+    def _csg_values(self) -> dict:
+        return {key: getattr(self, attr).value() for key, attr, _label in self._CSG_FIELDS}
+
+    def _csg_reset_origin(self) -> None:
+        """M89: another well (or none) - an architecture origin no longer applies."""
+        if getattr(self, "_csg_origin", None) is not None:
+            self._csg_origin = None
+            self._csg_last_run = None
+        if hasattr(self, "csg_arch_string"):
+            self.csg_arch_string.clear()
+            self.csg_source_label.setText(self._CSG_MANUAL_SOURCE)
+
+    def load_casing_from_architecture(self, string_name: Optional[str] = None) -> Optional[dict]:
+        """M89: fill the casing inputs from the well's latest architecture revision (hash-checked)."""
+        from core import well_architecture as wa
+
+        well = getattr(self, "current_well_id", None)
+        if getattr(self, "db", None) is None or not well:
+            self.csg_source_label.setText("Select a well with a frozen architecture revision first.")
+            return None
+        try:
+            revisions = wa.list_revisions(self.db, well)
+            rev = wa.get_revision(self.db, revisions[0]["id"]) if revisions else None
+        except (LookupError, wa.ArchitectureError) as exc:
+            self.csg_source_label.setText(f"Architecture not loaded: {exc}")
+            return None
+        if rev is None:
+            self.csg_source_label.setText("The selected well has no architecture revision "
+                                          "(freeze one on W3b › Architecture).")
+            return None
+        names = [c["name"] for c in rev["components"] if c.get("kind") in wa.STRINGS and c.get("name")]
+        wanted = string_name or self.csg_arch_string.currentText()
+        self.csg_arch_string.blockSignals(True)
+        self.csg_arch_string.clear()
+        self.csg_arch_string.addItems(names)
+        if wanted in names:
+            self.csg_arch_string.setCurrentIndex(names.index(wanted))
+        self.csg_arch_string.blockSignals(False)
+        name = self.csg_arch_string.currentText()
+        if not name:
+            self.csg_source_label.setText(f"Architecture rev {rev['revision']} has no casing, liner or tubing string.")
+            return None
+        data = wa.casing_inputs(rev["components"], name)
+        for key, attr, _label in self._CSG_FIELDS:
+            value = data["values"][key]
+            getattr(self, attr).setValue(value if value is not None else 0.0)   # 0 shown, recorded as unknown
+        self._csg_origin = {
+            "kind": "architecture", "well_id": well, "wellbore_id": rev.get("wellbore_id"),
+            "architecture_revision_id": rev["id"], "architecture_revision": rev["revision"],
+            "components_sha256": rev["components_sha256"], "string": name, "grade": data["values"]["grade"],
+            "version": data["version"], "loaded": self._csg_values(), "provenance": dict(data["provenance"])}
+        if data.get("tubular_reference"):          # M188: the library snapshot pinned by the architecture revision
+            self._csg_origin["tubular_reference"] = data["tubular_reference"]
+        self._csg_last_run = None
+        unknown = [label for key, _attr, label in self._CSG_FIELDS if data["provenance"][key] == "unknown"]
+        self.csg_source_label.setText(
+            f"Source: architecture rev {rev['revision']}, {name}"
+            + (f" (grade {data['values']['grade']})" if data["values"]["grade"] else "")
+            + ". OD / ID / weight from the revision, wall derived as (OD - ID) / 2."
+            + (f" Unknown: {', '.join(unknown)} - enter the value(s); they are recorded as user-entered."
+               if unknown else ""))
+        return self._csg_origin
+
+    def load_casing_from_library(self, snapshot) -> Optional[dict]:
+        """M188: fill the casing inputs from a tubular library snapshot; unavailable values stay unknown."""
+        from core.engineering import reference_binding as rb
+
+        try:
+            binding = rb.make_binding(snapshot, rb.CASING_STRENGTH_FIELDS)
+        except rb.BindingError as exc:
+            self.csg_source_label.setText(f"Library item NOT USED — {exc}")
+            return None
+        values = rb.bound_values(binding)
+        provenance = {}
+        for key, attr, _label in self._CSG_FIELDS:
+            if key in values:
+                getattr(self, attr).setValue(float(values[key]))
+                provenance[key] = "reference"
+            elif key == "wall_in" and values.get("od_in") is not None and values.get("id_in") is not None \
+                    and values["od_in"] > values["id_in"]:
+                getattr(self, attr).setValue((values["od_in"] - values["id_in"]) / 2.0)
+                provenance[key] = "derived"
+            else:                                       # yield is never in the library; others may be unavailable
+                getattr(self, attr).setValue(0.0)       # 0 shown, recorded as unknown
+                provenance[key] = "unknown"
+        snap = binding["snapshot"]
+        self._csg_origin = {"kind": "reference", "well_id": None, "tubular_reference": binding,
+                            "grade": snap["spec"].get("grade"), "loaded": self._csg_values(),
+                            "provenance": provenance}
+        self._csg_last_run = None
+        unknown = [label for key, _attr, label in self._CSG_FIELDS if provenance[key] == "unknown"]
+        self.csg_source_label.setText(
+            f"Source: tubular library {snap['set_name']} v{snap['set_version']}, {snap['spec'].get('designation')}"
+            + (f" (grade {snap['spec']['grade']})" if snap["spec"].get("grade") else "")
+            + (". Wall derived as (OD - ID) / 2." if provenance["wall_in"] == "derived" else ".")
+            + f" Unknown: {', '.join(unknown)} - enter the value(s); they are recorded as user-entered.")
+        return self._csg_origin
+
+    def _csg_lib_clicked(self, _checked=False):
+        from dialogs.tubular_reference_dialog import TubularReferenceDialog
+
+        if getattr(self, "db", None) is None:
+            self.csg_source_label.setText("No database is open; the tubular library is unavailable.")
+            return
+        dialog = TubularReferenceDialog(self.db, self, component_type="CASING")
+        try:
+            if dialog.exec() and dialog.selected_snapshot:
+                self.load_casing_from_library(dialog.selected_snapshot)
+        finally:
+            dialog.deleteLater()
+
+    def csg_provenance(self) -> dict:
+        """Origin of each casing input now: architecture / derived / preset / reference / user / unknown."""
+        origin = getattr(self, "_csg_origin", None)
+        if origin is not None and origin.get("well_id") not in (None, getattr(self, "current_well_id", None)):
+            self._csg_reset_origin()
+            origin = None
+        current = self._csg_values()
+        if origin is None:
+            return {key: "user" for key in current}
+        return {key: origin["provenance"][key] if abs(value - origin["loaded"][key]) <= 1e-12 else "user"
+                for key, value in current.items()}
+
+    @property
+    def csg_case_provenance(self) -> dict:
+        """M127: what a Casing Strength case records - the origin (architecture pin) and each field's origin."""
+        origin = {k: v for k, v in (getattr(self, "_csg_origin", None) or {"kind": "user"}).items() if k != "loaded"}
+        return {"origin": origin, "fields": self.csg_provenance()}
+
+    @csg_case_provenance.setter
+    def csg_case_provenance(self, value) -> None:
+        self._csg_case_restored = value if isinstance(value, dict) else None
+
+    def _csg_case_provenance_restored(self) -> None:
+        """M127: a reopened case restores its origin; values typed later become \"user\" as on a fresh load."""
+        restored = getattr(self, "_csg_case_restored", None) or {}
+        origin, fields = dict(restored.get("origin") or {}), dict(restored.get("fields") or {})
+        self._csg_last_run = None
+        if origin.get("kind") not in ("architecture", "preset", "reference") or not fields or \
+                origin.get("well_id") not in (None, getattr(self, "current_well_id", None)):
+            self._csg_origin = None
+            self.csg_source_label.setText(self._CSG_MANUAL_SOURCE)
+            return
+        self._csg_origin = {**origin, "loaded": self._csg_values(), "provenance": fields}
+        if origin.get("kind") == "architecture":
+            where = f"architecture rev {origin.get('architecture_revision')}, {origin.get('string')}"
+        elif origin.get("kind") == "reference":
+            snap = (origin.get("tubular_reference") or {}).get("snapshot") or {}
+            where = (f"tubular library {snap.get('set_name')} v{snap.get('set_version')}, "
+                     f"{(snap.get('spec') or {}).get('designation')}")
+        else:
+            from core.engineering import value_provenance as vp
+            where = f"built-in preset table — {vp.PRESET_LABEL}"
+        self.csg_source_label.setText(f"Source (restored case): {where}.")
+
+    def _csg_arch_clicked(self, _checked=False):
+        self.load_casing_from_architecture()
+
     def _csg_select_from_db(self):
         from dialogs.engineering_dialogs import AddCasingDialog
         dlg = AddCasingDialog(self)
@@ -3933,9 +4472,106 @@ class EngineeringCalculatorTab(DrillTabBase):
                     self.csg_burst_res.setText(f"{data['burst']:.0f} psi (preset ref)")
                 if data.get('collapse'):
                     self.csg_collapse_res.setText(f"{data['collapse']:.0f} psi (preset ref)")
+                provenance = {key: "preset" for key in ("od_in", "id_in", "wall_in", "weight_ppf")}
+                provenance["yield_psi"] = "user"
+                # M206: the case records which unverified table and entry the values came from (registry version).
+                from core.engineering import value_provenance as vp
+                self._csg_origin = {"kind": "preset", "well_id": None, "loaded": self._csg_values(),
+                                    "provenance": provenance, "label": vp.PRESET_LABEL,
+                                    "legacy_preset": data.get("legacy_preset")}
+                self.csg_source_label.setText(f"Source: built-in preset table — {vp.PRESET_LABEL} (not manufacturer "
+                                              "data, not a catalog); yield strength entered by the user.")
+
+    # ========== M371 axial loads & wear ==========
+    def mse_drilloff_dialog(self):
+        """The M372 dialog: bit size from this page (0 = not entered); the page WOB/RPM/torque/ROP become the first
+        step only when all four are entered."""
+        from dialogs.mse_drilloff_dialog import MseDrillOffDialog
+
+        first = {"wob_klbf": self.bit_wob.value() or None, "rpm": self.bit_rpm.value() or None,
+                 "torque_ft_lbf": self.bit_tq.value() or None, "rop_ft_hr": self.bit_rop.value() or None}
+        page = {"bit_diameter_in": self.bit_od.value() or None,
+                "first_step": first if all(value is not None for value in first.values()) else None}
+        return MseDrillOffDialog(page, db=getattr(self, "db", None),
+                                 well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _mse_drilloff_dialog(self, _checked=False):
+        self.mse_drilloff_dialog().exec()
+
+    def drilloff_fitted_dialog(self):
+        """M423: the page WOB/RPM/ROP become the first step only when all three are entered (0 = not entered)."""
+        from dialogs.engineering_service_dialog import drilloff_fitted_dialog
+
+        first = {"wob_klbf": self.bit_wob.value() or None, "rpm": self.bit_rpm.value() or None,
+                 "rop_ft_hr": self.bit_rop.value() or None}
+        page = {"rows": [first]} if all(value is not None for value in first.values()) else {}
+        return drilloff_fitted_dialog(page, db=getattr(self, "db", None),
+                                      well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _drilloff_fitted_dialog(self, _checked=False):
+        self.drilloff_fitted_dialog().exec()
+
+    def drilloff_robust_dialog(self):
+        """M475: the page WOB/RPM/ROP become the first step only when all three are entered (0 = not entered); the
+        WOB basis is never preset - the page WOB is a surface value only if the user says so."""
+        from dialogs.engineering_service_dialog import drilloff_robust_dialog
+
+        first = {"wob_klbf": self.bit_wob.value() or None, "rpm": self.bit_rpm.value() or None,
+                 "rop_ft_hr": self.bit_rop.value() or None}
+        page = {"rows": [first]} if all(value is not None for value in first.values()) else {}
+        return drilloff_robust_dialog(page, db=getattr(self, "db", None),
+                                      well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _drilloff_robust_dialog(self, _checked=False):
+        self.drilloff_robust_dialog().exec()
+
+    def dull_grade_dialog(self):
+        """M427: bit size from this page (0 = not entered); every grade field is typed or chosen by the user."""
+        from dialogs.engineering_service_dialog import dull_grade_dialog
+
+        page = {"bit_size_in": self.bit_od.value() or None}
+        return dull_grade_dialog(page, db=getattr(self, "db", None),
+                                 well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _dull_grade_dialog(self, _checked=False):
+        self.dull_grade_dialog().exec()
+
+    def wc_volumetric_dialog(self):
+        """The M373 TRAINING AID dialog: SICP and mud density (pcf) from the kill-sheet page (0 = not entered)."""
+        from dialogs.well_control_volumetric_dialog import VolumetricMethodDialog
+
+        page = {"sicp_psi": self.wc_sicp.value() or None, "mud_density_pcf": self.wc_mw.value() or None}
+        return VolumetricMethodDialog(page, db=getattr(self, "db", None),
+                                      well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _wc_volumetric_dialog(self, _checked=False):
+        self.wc_volumetric_dialog().exec()
+
+    def csg_axial_loads_dialog(self):
+        """The M371 dialog on a frozen copy of OD / ID / yield / axial tension from this page (0 = not entered)."""
+        from dialogs.casing_axial_loads_dialog import CasingAxialLoadsDialog
+
+        page = {"od_in": self.csg_od.value() or None, "id_in": self.csg_id_calc.value() or None,
+                "yield_psi": self.csg_yield.value() or None, "base_axial_load_lbf": self.csg_axial.value() or None}
+        return CasingAxialLoadsDialog(page, db=getattr(self, "db", None),
+                                      well_id=getattr(self, "current_well_id", None), parent=self)
+
+    def _csg_axial_loads_dialog(self, _checked=False):
+        self.csg_axial_loads_dialog().exec()
 
     def _csg_calc_strength(self):
         from core.engineering.engines.casing import CasingEngine
+        provenance = self.csg_provenance()
+        unknown = [label for key, _attr, label in self._CSG_FIELDS
+                   if key in self._CSG_REQUIRED and provenance[key] == "unknown"]
+        if unknown:
+            origin = self._csg_origin or {}
+            self.csg_burst_res.setText(f"Not calculated: {', '.join(unknown)} unknown in architecture rev "
+                                       f"{origin.get('architecture_revision')} - enter the value(s).")
+            for label in (self.csg_collapse_res, self.csg_tensile_res, self.csg_combined_res, self.csg_vme_res):
+                label.setText("")
+            self._csg_last_run = None
+            return
         axial = self.csg_axial.value() or None
         pi = self.csg_pi.value() or None
         pe = self.csg_pe.value() or None
@@ -3963,10 +4599,12 @@ class EngineeringCalculatorTab(DrillTabBase):
         # Cache the exact inputs + result of this successful run so it can be
         # persisted verbatim (the snapshot is built from these, not re-read from
         # widgets, so a later widget edit cannot alter a saved run).
+        origin = {k: v for k, v in (self._csg_origin or {"kind": "user"}).items() if k != "loaded"}
         self._csg_last_run = {
             "inputs": inputs,
             "result_values": r.values,
             "method": CasingEngine.METHOD,
+            "source": {**origin, "provenance": provenance},     # M89: origin of every input value
         }
         v = r.values
         self.csg_burst_res.setText(
@@ -4032,13 +4670,23 @@ class EngineeringCalculatorTab(DrillTabBase):
                 self, "Save Calculation",
                 "No database is available, so calculations cannot be saved.")
             return
+        source = run.get("source") or {}
+        if source.get("kind") == "architecture" and source.get("well_id") != getattr(self, "current_well_id", None):
+            QMessageBox.warning(
+                self, "Save Calculation",
+                "This run used the architecture of another well; recalculate for the selected well.")
+            return
+        label = "Casing Strength"
+        if source.get("kind") == "architecture":
+            label = f"Casing Strength - {source['string']} (arch rev {source['architecture_revision']})"
         try:
             calc_id = repo.save_run(
                 inputs=run["inputs"],
                 result_values=run["result_values"],
                 method=run["method"],
-                label="Casing Strength",
+                label=label,
                 well_id=getattr(self, "current_well_id", None),
+                source=source or None,
             )
         except Exception as exc:
             logger.exception("Failed to save casing calculation")
@@ -4139,13 +4787,18 @@ class EngineeringCalculatorTab(DrillTabBase):
             f"Shoe track: {v['shoe_track_volume_bbl']:.2f} bbl\n"
             f"Spacer: {v['spacer_volume_bbl']:.2f} bbl\n"
             f"Slurry: {v['slurry_volume_bbl']:.2f} bbl  sacks: {sacks_s}\n"
-            f"Displacement: {v.get('displacement_volume_bbl') or 0:.2f} bbl\n"
+            f"Displacement: {self._fmt_optional(v.get('displacement_volume_bbl'), '.2f', ' bbl')}\n"
             f"Total pump: {v['total_pump_bbl']:.2f} bbl  time: {pt_s}\n"
             f"Hydrostatic: {h_s}\n"
             f"Lead: {lead.get('slurry_bbl', '--')} bbl  Tail: {tail.get('slurry_bbl', '--')} bbl\n"
             "NOT laboratory cement design (no UCA / thickening time / gas migration)."
         )
         self.cmt_result.setText(text)
+
+    @staticmethod
+    def _fmt_optional(value, spec: str, suffix: str = "") -> str:
+        """A value or "n/a" - a missing quantity is never shown as zero."""
+        return f"{value:{spec}}{suffix}" if isinstance(value, (int, float)) else "n/a"
 
     def _cement_repo(self):
         """Lazily build the cement calculation-history repository (or None)."""
@@ -4163,6 +4816,103 @@ class EngineeringCalculatorTab(DrillTabBase):
                 repo = None
             self._cmt_calc_repo = repo
         return repo
+
+    # ========== Balanced plug (canonical: CementEngine.balanced_plug, M52) ==========
+    def _create_balanced_plug_tab(self) -> QWidget:
+        """Balanced cement plug volumetrics; oilfield units are explicit on every field."""
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        box = QGroupBox("🧯 Balanced cement plug (open-ended pipe at the plug bottom)")
+        form = QFormLayout(box)
+        self.plug_hole = self._make_dspin(8.75, 0, 50, 3, " in")
+        self.plug_pipe_od = self._make_dspin(3.5, 0, 30, 3, " in")
+        self.plug_pipe_id = self._make_dspin(2.764, 0, 30, 3, " in")
+        self.plug_length = self._make_dspin(500, 0, 20000, 1, " ft")
+        self.plug_bottom = self._make_dspin(9000, 0, 50000, 1, " ft MD")
+        self.plug_excess = self._make_dspin(20, 0, 200, 1, " %")
+        self.plug_spacer = self._make_dspin(10, 0, 1000, 2, " bbl")
+        self.plug_under = self._make_dspin(0, 0, 100, 2, " bbl")
+        self.plug_yield = self._make_dspin(0, 0, 10, 3, " ft³/sk")
+        for label, widget in (("Hole size / casing ID:", self.plug_hole), ("Pipe OD:", self.plug_pipe_od),
+                              ("Pipe ID:", self.plug_pipe_id), ("Plug length:", self.plug_length),
+                              ("Plug bottom (pipe end):", self.plug_bottom), ("Excess:", self.plug_excess),
+                              ("Spacer ahead:", self.plug_spacer), ("Under-displacement:", self.plug_under),
+                              ("Slurry yield (0 = no sacks):", self.plug_yield)):
+            form.addRow(label, widget)
+        calc = QPushButton("🔄 Calculate Balanced Plug")
+        calc.clicked.connect(self._plug_calculate)
+        form.addRow(calc)
+        save = QPushButton("💾 Save Calculation")
+        save.setToolTip("Store inputs and full result in the cement calculation history (a new record).")
+        save.clicked.connect(self._plug_save_calculation)
+        form.addRow(save)
+        self.plug_result = QTextEdit()
+        self.plug_result.setReadOnly(True)
+        self.plug_result.setMinimumHeight(220)
+        self.plug_result.setLayoutDirection(Qt.LeftToRight)
+        form.addRow(self.plug_result)
+        lay.addWidget(box)
+        lay.addStretch()
+        self._plug_last_run = None
+        return tab
+
+    def _plug_inputs(self) -> dict:
+        yield_value = self.plug_yield.value()
+        return {"hole_size_in": self.plug_hole.value(), "pipe_od_in": self.plug_pipe_od.value(),
+                "pipe_id_in": self.plug_pipe_id.value(), "plug_length_ft": self.plug_length.value(),
+                "plug_bottom_md_ft": self.plug_bottom.value(), "excess_pct": self.plug_excess.value(),
+                "spacer_ahead_bbl": self.plug_spacer.value(), "underdisplacement_bbl": self.plug_under.value(),
+                "slurry_yield_ft3_sk": yield_value if yield_value > 0 else None}
+
+    def _plug_calculate(self):
+        from core.engineering.engines.cement import CementEngine
+        inputs = self._plug_inputs()
+        result = CementEngine.balanced_plug(**inputs)
+        if not result.success:
+            self._plug_last_run = None
+            self.plug_result.setPlainText(f"NOT CALCULATED: {result.error or result.validation_status}")
+            return result
+        self._plug_last_run = {"inputs": inputs, "result_values": dict(result.values), "method": result.method}
+        v = result.values
+        lines = [f"Method: {result.method}   Scope: {result.scope} (static volumetrics, not a placement simulation)",
+                 "",
+                 f"Slurry volume            {v['slurry_volume_bbl']:.3f} bbl ({v['slurry_volume_ft3']:.2f} ft³)",
+                 f"Sacks                    {v['sacks'] if 'sacks' in v else 'n/a (no yield entered)'}",
+                 f"Column height, pipe in   {v['column_height_pipe_in_ft']:.2f} ft",
+                 f"Top of cement, pipe in   {v['top_pipe_in_md_ft']:.2f} ft MD",
+                 f"Top after pull (gauge)   {v['top_after_pull_gauge_md_ft']:.2f} ft MD",
+                 f"Spacer behind            {v['spacer_behind_bbl']:.3f} bbl (spacer height {v['spacer_height_ft']:.2f} ft)",
+                 f"Displacement             {v['displacement_bbl']:.3f} bbl",
+                 "",
+                 f"Capacities (bbl/ft): hole {v['hole_capacity_bbl_ft']}, pipe {v['pipe_capacity_bbl_ft']}, "
+                 f"annulus {v['annular_capacity_bbl_ft']}",
+                 "Formula: " + result.formula,
+                 "Assumptions: " + "; ".join(result.assumptions)]
+        lines += ["WARNING: " + w for w in result.warnings]
+        lines.append("Source: " + result.metadata.get("source", ""))
+        self.plug_result.setPlainText("\n".join(lines))
+        return result
+
+    def _plug_save_calculation(self):
+        run = getattr(self, "_plug_last_run", None)
+        if not run:
+            QMessageBox.information(self, "Save Calculation", "Calculate the balanced plug first.")
+            return None
+        repo = self._cement_repo()
+        if repo is None:
+            QMessageBox.warning(self, "Save Calculation", "No database is available, so calculations cannot be saved.")
+            return None
+        try:
+            calc_id = repo.save_run(inputs=run["inputs"], result_values=run["result_values"], method=run["method"],
+                                    label="Balanced Plug", well_id=getattr(self, "current_well_id", None))
+        except Exception as exc:
+            logger.exception("Failed to save balanced plug calculation")
+            QMessageBox.critical(self, "Save Calculation", f"Could not save calculation:\n{exc}")
+            return None
+        QMessageBox.information(self, "Calculation saved",
+                                f"Saved Balanced Plug run #{calc_id}.\n{self._save_attribution_line()}"
+                                "Inputs and full result were stored for reproducibility.")
+        return calc_id
 
     def _cmt_save_calculation(self):
         """Persist the last successful cement run as a reproducible record."""
@@ -4273,6 +5023,13 @@ class EngineeringCalculatorTab(DrillTabBase):
         ks_scroll.setWidgetResizable(True)
         ks_container = QWidget()
         ks_layout = QVBoxLayout(ks_container)
+        # M76: the kill sheet is a TRAINING AID; the label travels with the page, not only with history
+        self.wc_training_notice = QLabel(
+            "TRAINING AID - not an operational kill sheet. Verify every value against the rig's "
+            "approved well-control procedure and a certified well-control calculation.")
+        self.wc_training_notice.setWordWrap(True)
+        self.wc_training_notice.setStyleSheet("color: #e67e22; font-weight: bold;")
+        ks_layout.addWidget(self.wc_training_notice)
 
         # Well Info
         g_well = QGroupBox("🛢️ Well Information")
@@ -4389,6 +5146,12 @@ class EngineeringCalculatorTab(DrillTabBase):
         wc_history = QPushButton("📜 Calculation History")
         wc_history.clicked.connect(self._wc_open_history)
         wc_persist_row.addWidget(wc_history)
+        self.wc_volumetric_btn = QPushButton("🫧 Volumetric method (TRAINING AID)…")
+        self.wc_volumetric_btn.setObjectName("wc_volumetric_btn")
+        self.wc_volumetric_btn.setToolTip("M373: volumetric-method bleed schedule and gas-migration rate. TRAINING AID "
+                                          "- NOT FOR OPERATIONAL WELL CONTROL (P11).")
+        self.wc_volumetric_btn.clicked.connect(self._wc_volumetric_dialog)
+        wc_persist_row.addWidget(self.wc_volumetric_btn)
         ks_layout.addLayout(wc_persist_row)
 
         # Results
@@ -4422,11 +5185,20 @@ class EngineeringCalculatorTab(DrillTabBase):
         cs_tab = QWidget()
         cs_layout = QVBoxLayout(cs_tab)
 
-        g_cs = QGroupBox("📋 Choke Pressure Schedule")
+        # M128 (D43): these are drill-pipe pressures the choke is adjusted to hold - not choke pressures
+        g_cs = QGroupBox("📋 Drill-pipe pressure schedule (kill mud to the bit)")
         cs_form = QFormLayout(g_cs)
-        self.cs_icp = self._make_dspin(1200, 0, 10000, 0, " psi")
-        self.cs_fcp = self._make_dspin(800, 0, 10000, 0, " psi")
-        self.cs_strokes = self._make_dspin(1500, 0, 10000, 0, " strokes")
+        cs_note = QLabel("WORKSHEET of the entered values: drill-pipe (standpipe) circulating pressure to hold "
+                         "with the choke while kill mud is pumped to the bit, linear from ICP to FCP (Wait and "
+                         "Weight); from the bit to surface FCP is held. Not a kill procedure.")
+        cs_note.setWordWrap(True)
+        cs_form.addRow(cs_note)
+        self.cs_icp = self._make_dspin(0, 0, 10000, 0, " psi")          # M128: never seeded
+        self.cs_fcp = self._make_dspin(0, 0, 10000, 0, " psi")
+        self.cs_strokes = self._make_dspin(0, 0, 100000, 0, " strokes")
+        self.cs_pump_output = self._make_dspin(0, 0, 1, 4, " bbl/stk")
+        for spin in (self.cs_icp, self.cs_fcp, self.cs_strokes, self.cs_pump_output):
+            spin.setSpecialValueText("Not entered")
         self.cs_intervals = QSpinBox()
         self.cs_intervals.setRange(5, 20)
         self.cs_intervals.setValue(10)
@@ -4434,15 +5206,23 @@ class EngineeringCalculatorTab(DrillTabBase):
         cs_form.addRow("FCP:", self.cs_fcp)
         cs_form.addRow("Strokes to Bit:", self.cs_strokes)
         cs_form.addRow("Intervals:", self.cs_intervals)
+        cs_form.addRow("Pump output (volume column):", self.cs_pump_output)
 
         cs_calc = QPushButton("🔄 Generate Schedule")
         cs_calc.setStyleSheet("background: #3498db; color: white; font-weight: bold; padding: 8px; border-radius: 4px; border: none;")
         cs_calc.clicked.connect(self._wc_calc_choke)
         cs_form.addRow(cs_calc)
+        self.cs_result = self._result_label("#2c3e50")
+        cs_form.addRow("Schedule:", self.cs_result)
+        self.cs_status = QLabel("")            # M128: NOT ASSESSED reasons stay out of the captured result
+        self.cs_status.setWordWrap(True)
+        self.cs_status.setStyleSheet("color: #c0392b;")
+        cs_form.addRow(self.cs_status)
         cs_layout.addWidget(g_cs)
 
         self.cs_table = QTableWidget(0, 4)
-        self.cs_table.setHorizontalHeaderLabels(["Strokes", "Pressure (psi)", "% Complete", "Cum. Volume (bbl)"])
+        self.cs_table.setHorizontalHeaderLabels(["Strokes", "Drill-pipe pressure (psi)", "% to bit",
+                                                 "Cum. volume (bbl)"])
         self.cs_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.cs_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.cs_table.setAlternatingRowColors(True)
@@ -4700,9 +5480,6 @@ class EngineeringCalculatorTab(DrillTabBase):
                 f"Total: {total_string + total_ann:.2f} bbl"
             )
         else:
-            annular_note = (
-                "annular geometry not assessable from the recorded pipe/casing values"
-            )
             self.wc_string_summary.setText(
                 f"{string_text} | Annular: NOT ASSESSED "
                 "(requires complete pipe program, casing ID, hole size, and shoe MD)"
@@ -4776,7 +5553,6 @@ class EngineeringCalculatorTab(DrillTabBase):
         scr2_spm = inp.scr2_spm
         pump_output = inp.pump_output_bbl_stk
         hole = inp.hole_size_in
-        csg_id = inp.casing_id_in
         total_string_vol = res.total_string_vol_bbl
         total_ann_vol = res.total_ann_vol_bbl
         string_detail = res.string_detail
@@ -4914,7 +5690,7 @@ class EngineeringCalculatorTab(DrillTabBase):
     ║   • Hold FCP at {fcp:.0f} psi for remaining {strokes_annular_text} strokes
     ║ • Kill in ONE circulation"""
 
-        text += f"""
+        text += """
     ╠═════════════════════════════════════════════════════════╣
     ║ CHOKE PRESSURE SCHEDULE (Surface → Bit):
     ║ ─────────────────────────────────────────
@@ -5040,43 +5816,41 @@ class EngineeringCalculatorTab(DrillTabBase):
                                  f"Could not open history:\n{exc}")
 
     def _wc_calc_choke(self):
-        icp = self.cs_icp.value()
-        fcp = self.cs_fcp.value()
-        stk = int(self.cs_strokes.value())
-        intervals = self.cs_intervals.value()
+        """M128: the drill-pipe pressure schedule of core.dp_schedule (the case contract runs the same call)."""
+        from core import dp_schedule
 
         self.cs_table.setRowCount(0)
-        if stk <= 0 or intervals <= 0:
+        self.cs_rows = []
+        self.cs_result.setText("")
+        self.cs_status.setText("")
+        try:
+            out = dp_schedule.schedule(self.cs_icp.value(), self.cs_fcp.value(), self.cs_strokes.value(),
+                                       self.cs_intervals.value(), self.cs_pump_output.value() or None)
+        except ValueError as exc:
+            self.cs_status.setText(f"NOT ASSESSED: {exc}")
             return
-
-        step = stk / intervals
-        dp = (icp - fcp) / intervals
-
-        for i in range(intervals + 1):
-            row = self.cs_table.rowCount()
-            self.cs_table.insertRow(row)
-            strokes = round(i * step)
-            pressure = round(icp - i * dp, 1)
-            pct = round(i / intervals * 100)
-
-            self.cs_table.setItem(row, 0, QTableWidgetItem(str(strokes)))
-            pi = QTableWidgetItem(f"{pressure:.0f}")
-            pi.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self.cs_table.setItem(row, 1, pi)
-            self.cs_table.setItem(row, 2, QTableWidgetItem(f"{pct}%"))
-            self.cs_table.setItem(row, 3, QTableWidgetItem(""))
-
-            # Color coding
-            if i == 0:
-                for c in range(4):
-                    it = self.cs_table.item(row, c)
-                    if it:
-                        it.setBackground(QColor("#fadbd8"))
-            elif i == intervals:
-                for c in range(4):
-                    it = self.cs_table.item(row, c)
-                    if it:
-                        it.setBackground(QColor("#d5f5e3"))
+        self.cs_rows = out["rows"]
+        last = len(out["rows"]) - 1
+        for row in out["rows"]:
+            r = self.cs_table.rowCount()
+            self.cs_table.insertRow(r)
+            volume = row["cum_volume_bbl"]
+            cells = (f"{row['strokes']:.0f}", f"{row['dp_psi']:.0f}", f"{row['percent_to_bit']:.0f}%",
+                     "—" if volume is None else f"{volume:.1f}")
+            for c, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if c in (1, 3):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if row["step"] in (0, last):
+                    item.setBackground(QColor("#fadbd8" if row["step"] == 0 else "#d5f5e3"))
+                self.cs_table.setItem(r, c, item)
+        res = out["results"]
+        self.cs_result.setText(
+            f"ICP {res['initial_dp_psi']:.0f} → FCP {res['final_dp_psi']:.0f} psi over "
+            f"{self.cs_strokes.value():.0f} strokes; {res['pressure_step_psi']:.1f} psi per "
+            f"{res['strokes_per_step']:.0f}-stroke step ({res['psi_per_100_strokes']:.2f} psi / 100 strokes)"
+            + ("" if res["kill_mud_to_bit_bbl"] is None else f"; {res['kill_mud_to_bit_bbl']:.1f} bbl to the bit")
+            + "  [WORKSHEET]")
 
     def _wc_calc_eaton(self):
         from core.engineering.engines.well_control import WellControlEngine
@@ -5225,8 +5999,38 @@ class EngineeringCalculatorTab(DrillTabBase):
         g1_lay.addWidget(self.dd_summary)
 
         sv_layout.addWidget(g1)
+
+        # M129: the table is a draft; other pages use a survey only as an immutable, verified survey revision
+        self.dd_draft_well = None
+        self.dd_loaded_revision = None
+        self.dd_dirty = False
+        g_rev = QGroupBox("🗂️ Survey revision (immutable, verified)")
+        rev_form = QFormLayout(g_rev)
+        self.dd_source_label = QLabel("")
+        self.dd_source_label.setWordWrap(True)
+        rev_form.addRow(self.dd_source_label)
+        self.dd_azimuth_ref = QComboBox()
+        self.dd_azimuth_ref.addItem("Not declared", "")
+        for reference in ("true", "grid", "magnetic"):
+            self.dd_azimuth_ref.addItem(f"{reference} north", reference)
+        self.dd_depth_datum = QLineEdit()
+        self.dd_depth_datum.setPlaceholderText("Not declared (for example RKB or MSL)")
+        rev_form.addRow("Azimuth reference:", self.dd_azimuth_ref)
+        rev_form.addRow("Depth datum:", self.dd_depth_datum)
+        save_rev = QPushButton("💾 Save as survey revision")
+        save_rev.clicked.connect(self._dd_save_revision)
+        rev_form.addRow(save_rev)
+        load_row = QHBoxLayout()
+        self.dd_rev_combo = QComboBox()
+        load_rev = QPushButton("📂 Load into the table")
+        load_rev.clicked.connect(self._dd_load_revision)
+        load_row.addWidget(self.dd_rev_combo, 1)
+        load_row.addWidget(load_rev)
+        rev_form.addRow("Revision:", load_row)
+        sv_layout.addWidget(g_rev)
         sv_layout.addStretch()
         inner_tabs.addTab(sv_tab, "📐 Multi-Survey")
+        self._dd_show_source()
 
         # ===== Build/Turn Rate =====
         br_tab = QWidget()
@@ -5262,259 +6066,27 @@ class EngineeringCalculatorTab(DrillTabBase):
 
         return tab
 
-    # ========== Anti-Collision (canonical: AntiCollisionEngine) ==========
+    # ========== Anti-Collision (M129: core.trajectory_compare on survey revisions) ==========
 
     def _create_anti_collision_tab(self) -> QWidget:
-        """Well-to-well separation screening.
+        """Well-to-well centre-to-centre SCREENING between survey revisions of two wells (M129, D45).
 
-        The reference well is the trajectory entered on the "Multi-Survey"
-        tab above (self.dd_surveys). The offset well is entered here. Both
-        use minimum-curvature positions in metres and are screened by the
-        canonical AntiCollisionEngine via CalculatorBridge — no engineering
-        logic lives in the UI. This is a SCREENING tool (no ISCWSA error
-        model); results are transient by design and not persisted.
+        The page is the trajectory comparison panel (``core.trajectory_compare``, also in the Trajectory
+        viewer) locked to offset-well mode: the reference is a survey revision of the selected well, the offset
+        a survey revision of another well. The wellhead CRS confirmation, both azimuth references and both
+        depth datums are checked; anything undeclared or mismatched is NOT ASSESSED. No separation factor (no
+        uncertainty model). Runs are saved as trajectory comparison records (re-run in History), not W13 cases.
         """
-        self.ac_offset_surveys = []
+        from tabs.trajectory_compare_panel import TrajectoryComparePanel
 
         tab, container, layout = self._make_scroll_tab()
-
-        banner = QLabel(
-            "🚧 SCREENING ONLY — linear-interpolated 3D centreline separation. "
-            "No ISCWSA error model, covariance or tool-error model is applied. "
-            "Reference well = the Multi-Survey trajectory above (metres)."
-        )
-        banner.setWordWrap(True)
-        banner.setStyleSheet(
-            "color: #7f4f00; background: #fff3cd; border: 1px solid #e0a800; "
-            "border-radius: 3px; padding: 6px; font-size: 11px;"
-        )
-        layout.addWidget(banner)
-
-        # ----- Offset well survey -----
-        g1 = QGroupBox("🛢️ Offset Well Survey (Minimum Curvature, metres)")
-        g1_lay = QVBoxLayout(g1)
-        ac_btns = QHBoxLayout()
-        add_off = QPushButton("➕ Add Offset Point")
-        add_off.setStyleSheet(
-            "background: #27ae60; color: white; padding: 4px 10px; "
-            "border-radius: 3px; border: none;"
-        )
-        add_off.clicked.connect(self._ac_add_survey)
-        edit_off = QPushButton("✏️ Edit")
-        edit_off.clicked.connect(self._ac_edit_survey)
-        rem_off = QPushButton("🗑️")
-        rem_off.setFixedWidth(30)
-        rem_off.clicked.connect(self._ac_rem_survey)
-        clear_off = QPushButton("🧹 Clear")
-        clear_off.clicked.connect(self._ac_clear_surveys)
-        for b in (add_off, edit_off, rem_off, clear_off):
-            ac_btns.addWidget(b)
-        ac_btns.addStretch()
-        g1_lay.addLayout(ac_btns)
-
-        self.ac_table = QTableWidget(0, 5)
-        self.ac_table.setHorizontalHeaderLabels(
-            ["#", "MD (m)", "TVD (m)", "North (m)", "East (m)"]
-        )
-        self.ac_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.ac_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.ac_table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.ac_table.doubleClicked.connect(self._ac_edit_survey)
-        g1_lay.addWidget(self.ac_table)
-        layout.addWidget(g1)
-
-        # ----- Screening parameters -----
-        g2 = QGroupBox("⚙️ Screening Parameters")
-        f2 = QFormLayout(g2)
-        self.ac_ref_radius = self._make_dspin(0.0, 0, 100, 3, " m")
-        self.ac_off_radius = self._make_dspin(0.0, 0, 100, 3, " m")
-        self.ac_threshold = self._make_dspin(0.0, 0, 100000, 3, " m")
-        f2.addRow("Reference wellbore radius (0 = omit):", self.ac_ref_radius)
-        f2.addRow("Offset wellbore radius (0 = omit):", self.ac_off_radius)
-        f2.addRow("Collision threshold (0 = no scan):", self.ac_threshold)
-        run_btn = QPushButton("🚦 Screen Clearance")
-        run_btn.setStyleSheet(
-            "background: #c0392b; color: white; padding: 6px 14px; "
-            "border-radius: 3px; border: none; font-weight: bold;"
-        )
-        run_btn.clicked.connect(self._ac_screen)
-        f2.addRow(run_btn)
-        layout.addWidget(g2)
-
-        # ----- Results -----
-        g3 = QGroupBox("📋 Screening Result")
-        g3_lay = QVBoxLayout(g3)
-        self.ac_summary = self._result_label("#c0392b")
-        self.ac_summary.setWordWrap(True)
-        g3_lay.addWidget(self.ac_summary)
-        self.ac_result_table = QTableWidget(0, 5)
-        self.ac_result_table.setHorizontalHeaderLabels(
-            ["MD (m)", "Distance (m)", "Clearance (m)", "Sep. Factor", "Trend"]
-        )
-        self.ac_result_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.ac_result_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        g3_lay.addWidget(self.ac_result_table)
-        layout.addWidget(g3)
-        layout.addStretch()
-
+        self.ac_panel = TrajectoryComparePanel(self.db)
+        self.ac_panel.mode_combo.setCurrentIndex(self.ac_panel.mode_combo.findData("offset"))
+        self.ac_panel.mode_combo.setEnabled(False)
+        self.ac_panel.mode_combo.setToolTip("Anti-Collision compares two wells; plan vs actual is in the "
+                                            "Trajectory viewer.")
+        layout.addWidget(self.ac_panel)
         return tab
-
-    def _ac_add_survey(self):
-        from dialogs.engineering_dialogs import AddSurveyDialog
-        prev = self.ac_offset_surveys[-1] if self.ac_offset_surveys else None
-        dlg = AddSurveyDialog(self, prev_survey=prev)
-        if dlg.exec():
-            data = dlg.get_result()
-            if data:
-                self.ac_offset_surveys.append(data)
-                self._ac_recalculate()
-                self._ac_refresh_table()
-
-    def _ac_edit_survey(self):
-        row = self.ac_table.currentRow()
-        if 0 <= row < len(self.ac_offset_surveys):
-            from dialogs.engineering_dialogs import AddSurveyDialog
-            prev = self.ac_offset_surveys[row - 1] if row > 0 else None
-            dlg = AddSurveyDialog(
-                self, edit_data=self.ac_offset_surveys[row], prev_survey=prev
-            )
-            if dlg.exec():
-                data = dlg.get_result()
-                if data:
-                    self.ac_offset_surveys[row] = data
-                    self._ac_recalculate()
-                    self._ac_refresh_table()
-
-    def _ac_rem_survey(self):
-        row = self.ac_table.currentRow()
-        if 0 <= row < len(self.ac_offset_surveys):
-            self.ac_offset_surveys.pop(row)
-            self._ac_recalculate()
-            self._ac_refresh_table()
-
-    def _ac_clear_surveys(self):
-        self.ac_offset_surveys.clear()
-        self._ac_refresh_table()
-
-    def _ac_recalculate(self):
-        """Recompute offset-well positions with canonical Minimum Curvature."""
-        from core.engineering.core import TrajectoryEngine
-        surveys = [
-            {"md": s.get("md"), "inc": s.get("inc"), "azi": s.get("azi")}
-            for s in self.ac_offset_surveys
-        ]
-        if not surveys:
-            return
-        try:
-            pts = TrajectoryEngine.calculate(surveys)
-        except Exception:
-            return
-        for i, p in enumerate(pts):
-            if i < len(self.ac_offset_surveys):
-                self.ac_offset_surveys[i]["tvd"] = p.tvd
-                self.ac_offset_surveys[i]["north"] = p.north
-                self.ac_offset_surveys[i]["east"] = p.east
-
-    def _ac_refresh_table(self):
-        self.ac_table.setRowCount(0)
-        for i, s in enumerate(self.ac_offset_surveys):
-            row = self.ac_table.rowCount()
-            self.ac_table.insertRow(row)
-            self.ac_table.setItem(row, 0, QTableWidgetItem(str(i + 1)))
-            for col, key in [(1, "md"), (2, "tvd"), (3, "north"), (4, "east")]:
-                self.ac_table.setItem(
-                    row, col, QTableWidgetItem(f"{s.get(key, 0):.2f}")
-                )
-
-    def _ac_screen(self):
-        """Screen reference (Multi-Survey) vs offset well via canonical engine."""
-        ref_pts = [
-            {"md": s.get("md"), "tvd": s.get("tvd"),
-             "north": s.get("north"), "east": s.get("east")}
-            for s in getattr(self, "dd_surveys", [])
-            if s.get("tvd") is not None
-        ]
-        off_pts = [
-            {"md": s.get("md"), "tvd": s.get("tvd"),
-             "north": s.get("north"), "east": s.get("east")}
-            for s in self.ac_offset_surveys
-            if s.get("tvd") is not None
-        ]
-        if len(ref_pts) < 2:
-            self.ac_summary.setText(
-                "❌ MISSING_INPUT: reference well needs ≥2 survey points "
-                "(enter them on the Multi-Survey tab)."
-            )
-            self.ac_result_table.setRowCount(0)
-            return
-        if len(off_pts) < 2:
-            self.ac_summary.setText(
-                "❌ MISSING_INPUT: offset well needs ≥2 survey points."
-            )
-            self.ac_result_table.setRowCount(0)
-            return
-
-        ref_r = self.ac_ref_radius.value()
-        off_r = self.ac_off_radius.value()
-        if ref_r > 0 and off_r > 0:
-            for p in ref_pts:
-                p["wellbore_radius"] = ref_r
-            for p in off_pts:
-                p["wellbore_radius"] = off_r
-
-        threshold = self.ac_threshold.value() or None
-
-        from core.engineering.bridge import CalculatorBridge
-        res = CalculatorBridge.anti_collision(
-            ref_pts, off_pts,
-            collision_threshold=threshold,
-            coordinates_unit="m",
-        )
-        if not res.success:
-            self.ac_summary.setText(f"❌ ENGINE_FAILED: {res.error}")
-            self.ac_result_table.setRowCount(0)
-            return
-
-        v = res.values
-        closest = v.get("closest_approach", {})
-        lines = [
-            f"✅ Closest approach: {closest.get('distance', 0):.2f} m "
-            f"@ MD ref {closest.get('ref_md', 0):.1f} m / "
-            f"offset {closest.get('offset_md', 0):.1f} m"
-        ]
-        if closest.get("clearance") is not None:
-            lines.append(f"   Clearance (centre − radii): {closest['clearance']:.2f} m")
-        if closest.get("separation_factor") is not None:
-            lines.append(f"   Separation factor (supplied σ RSS): {closest['separation_factor']:.2f}")
-        scan = v.get("collision_scan", {})
-        if scan.get("performed"):
-            status = scan.get("status", "?")
-            icon = "🔴" if status == "alert" else "🟢"
-            lines.append(
-                f"{icon} Collision scan @ {scan.get('threshold')} m: {status.upper()} "
-                f"({len(scan.get('events', []))} point(s) below threshold, "
-                f"min margin {scan.get('minimum_margin')})"
-            )
-        for w in res.warnings:
-            lines.append(f"⚠️ {w}")
-        self.ac_summary.setText("\n".join(lines))
-
-        rows = v.get("separation_vs_md", [])
-        self.ac_result_table.setRowCount(0)
-        for r in rows:
-            i = self.ac_result_table.rowCount()
-            self.ac_result_table.insertRow(i)
-            clr = r.get("clearance")
-            sf = r.get("separation_factor")
-            cells = [
-                f"{r.get('md', 0):.1f}",
-                f"{r.get('distance', 0):.2f}",
-                "--" if clr is None else f"{clr:.2f}",
-                "--" if sf is None else f"{sf:.2f}",
-                r.get("convergence", ""),
-            ]
-            for col, text in enumerate(cells):
-                self.ac_result_table.setItem(i, col, QTableWidgetItem(text))
 
     # ========== Directional Methods ==========
 
@@ -5533,6 +6105,7 @@ class EngineeringCalculatorTab(DrillTabBase):
             if data:
                 self.dd_surveys.append(data)
                 self._dd_refresh_table()
+                self._dd_touch()
 
     def _dd_edit_survey(self):
         row = self.dd_table.currentRow()
@@ -5547,6 +6120,7 @@ class EngineeringCalculatorTab(DrillTabBase):
                     # Recalculate all subsequent points
                     self._dd_recalculate_from(row)
                     self._dd_refresh_table()
+                    self._dd_touch()
 
     def _dd_rem_survey(self):
         row = self.dd_table.currentRow()
@@ -5555,10 +6129,142 @@ class EngineeringCalculatorTab(DrillTabBase):
             if row > 0:
                 self._dd_recalculate_from(row)
             self._dd_refresh_table()
+            self._dd_touch()
 
     def _dd_clear_surveys(self):
         self.dd_surveys.clear()
         self._dd_refresh_table()
+        self._dd_touch()
+
+    # ========== M129: Multi-Survey draft <-> survey revisions ==========
+
+    def _dd_touch(self):
+        """An edit makes the table an unsaved draft of the well it was started for (never of another well)."""
+        if not self.dd_surveys:
+            self.dd_draft_well, self.dd_loaded_revision = None, None
+        elif self.dd_draft_well is None:
+            self.dd_draft_well = getattr(self, "current_well_id", None)
+        self.dd_dirty = bool(self.dd_surveys)
+        self._dd_show_source()
+
+    def _dd_show_source(self):
+        label = getattr(self, "dd_source_label", None)
+        if label is None:
+            return
+        well = getattr(self, "current_well_id", None)
+        revision = self.dd_loaded_revision
+        if not self.dd_surveys:
+            text = "Empty. Stations typed here are used by no other page until they are saved as a survey revision."
+        elif self.dd_draft_well is not None and self.dd_draft_well != well:
+            text = (f"UNSAVED DRAFT entered for well #{self.dd_draft_well}, not the selected well: it cannot be "
+                    f"saved here. Clear it to start a survey for this well.")
+        elif revision is not None and not self.dd_dirty:
+            text = (f"Survey revision {revision['revision']} loaded, unchanged ({revision['azimuth_reference']} "
+                    f"north, {revision['depth_datum']}).")
+        elif revision is not None:
+            text = (f"UNSAVED DRAFT edited from survey revision {revision['revision']}: saving creates a new "
+                    f"revision (replace); the original is never changed.")
+        else:
+            text = "UNSAVED DRAFT: used by no other page until it is saved as a survey revision."
+        label.setText(text)
+
+    def _dd_reload_revisions(self):
+        combo = getattr(self, "dd_rev_combo", None)
+        if combo is None:
+            return
+        from core import survey_revisions as sr
+
+        combo.clear()
+        well = getattr(self, "current_well_id", None)
+        if well and self.db is not None:
+            try:
+                for rev in sr.list_revisions(self.db, well):
+                    combo.addItem(f"Revision {rev['revision']}: {rev['station_count']} stations, "
+                                  f"{rev['azimuth_reference']} north, {rev['depth_datum']}, stations "
+                                  f"{rev['integrity']}", rev["id"])
+            except Exception as exc:  # a read error is shown as a state; logged, never an empty list
+                logger.warning("Survey revisions could not be read: %s", type(exc).__name__)
+                combo.clear()
+                combo.addItem("(survey revisions could not be read)", None)
+        if combo.count() == 0:
+            combo.addItem("No survey revision for the selected well", None)
+        self._dd_show_source()
+
+    def _dd_load_revision(self):
+        """Copy a verified survey revision of the selected well into the table (the revision is unchanged)."""
+        from core import survey_revisions as sr
+
+        revision_id = self.dd_rev_combo.currentData()
+        well = getattr(self, "current_well_id", None)
+        if revision_id is None or not well:
+            return False
+        revision = sr.get_revision(self.db, revision_id)
+        if revision is None or revision["well_id"] != well:
+            self.dd_source_label.setText("Not loaded: that survey revision is not available for the selected well.")
+            return False
+        try:
+            sr.verify_for_use(revision, "loading into the Multi-Survey table")
+        except sr.SurveyRevisionError as exc:
+            self.dd_source_label.setText(f"Not loaded: {exc}")
+            return False
+        self.dd_surveys = [{"md": s["md"], "inc": s["inc"], "azi": s["azi"]} for s in revision["stations"]]
+        self._dd_recalculate_from(0)
+        self._dd_refresh_table()
+        self.dd_loaded_revision = {k: revision[k] for k in ("id", "revision", "azimuth_reference", "depth_datum",
+                                                             "stations_sha256")}
+        self.dd_draft_well, self.dd_dirty = well, False
+        self.dd_azimuth_ref.setCurrentIndex(max(self.dd_azimuth_ref.findData(revision["azimuth_reference"]), 0))
+        self.dd_depth_datum.setText(revision["depth_datum"])
+        self._dd_show_source()
+        return True
+
+    def _dd_save_revision(self):
+        """Save the table as a NEW survey revision of the selected well (declared references, never assumed)."""
+        from core import survey_revisions as sr
+        from core.permissions import permissions
+        from core.selection_manager import SelectionManager
+
+        well = getattr(self, "current_well_id", None)
+
+        def refuse(reason):
+            self.dd_source_label.setText(f"Not saved: {reason}")
+            return None
+
+        if not well or self.db is None:
+            return refuse("select a well first.")
+        if self.dd_draft_well not in (None, well):
+            return refuse(f"this draft was entered for well #{self.dd_draft_well}; clear it first.")
+        if len(self.dd_surveys) < 2:
+            return refuse("enter at least two stations.")
+        loaded = self.dd_loaded_revision
+        if loaded is not None and not self.dd_dirty:
+            return refuse(f"the table is survey revision {loaded['revision']} unchanged; nothing to save.")
+        mode, parent = ("replace", loaded["id"]) if loaded is not None else ("initial", None)
+        rows = [{"md": s.get("md"), "inc": s.get("inc"), "azi": s.get("azi")} for s in self.dd_surveys]
+        try:
+            saved = sr.save_revision(
+                self.db, well, rows, mode=mode, parent_id=parent,
+                wellbore_id=SelectionManager().wellbore_for(well, db=self.db), source_unit="m",
+                azimuth_reference=self.dd_azimuth_ref.currentData() or "",
+                depth_datum=self.dd_depth_datum.text().strip(), source_type="manual",
+                source_ref="W13 Multi-Survey", user_id=getattr(permissions, "user_id", None))
+        except sr.SurveyRevisionError as exc:
+            return refuse(str(exc))
+        except PermissionError:
+            return refuse("your role may not write survey revisions.")
+        self.dd_loaded_revision = {k: saved[k] for k in ("id", "revision", "azimuth_reference", "depth_datum",
+                                                          "stations_sha256")}
+        self.dd_draft_well, self.dd_dirty = well, False
+        self._dd_reload_revisions()
+        self._wt_reload_survey_revisions()
+        panel = getattr(self, "ac_panel", None)
+        if panel is not None:
+            panel.refresh_actual_sources()
+            panel._refresh_offset_revisions()
+        self.dd_source_label.setText(f"Saved as survey revision {saved['revision']} ({mode}; "
+                                     f"{saved['azimuth_reference']} north, {saved['depth_datum']}); it is "
+                                     f"immutable and can now be used by Weight / T&D and Anti-Collision.")
+        return saved
 
     def _dd_recalculate_from(self, start_row):
         """Recompute the whole survey with canonical Minimum Curvature."""
@@ -5571,7 +6277,8 @@ class EngineeringCalculatorTab(DrillTabBase):
             return
         try:
             pts = TrajectoryEngine.calculate(surveys)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Directional-design trajectory not computed: %s", type(exc).__name__)
             return
         for i, p in enumerate(pts):
             if i < len(self.dd_surveys):
@@ -5613,16 +6320,23 @@ class EngineeringCalculatorTab(DrillTabBase):
             self.dd_summary.setText("")
 
     def _dd_calc_rates(self):
-        br = self.engine.calc_build_rate(
-            self.dd_init_inc.value(), self.dd_final_inc.value(), self.dd_interval.value()
-        )
-        tr = self.engine.calc_turn_rate(
-            self.dd_init_azi.value(), self.dd_final_azi.value(), self.dd_interval.value()
-        )
+        from core.well_plan_designer import dogleg_deg
+
+        interval = self.dd_interval.value()
+        if interval <= 0:      # M87: never a fake 0 deg/30 m
+            self.dd_rates.setText("Not assessed: the MD interval must be greater than zero.")
+            return
+        inc1, inc2 = self.dd_init_inc.value(), self.dd_final_inc.value()
+        azi1, azi2 = self.dd_init_azi.value(), self.dd_final_azi.value()
+        br = self.engine.calc_build_rate(inc1, inc2, interval)
+        tr = self.engine.calc_turn_rate(azi1, azi2, interval)
+        # M87: dogleg severity from the minimum-curvature dogleg angle; the former
+        # sqrt(BR^2 + TR^2) ignored the sin(inclination) weighting of the turn.
+        dls = dogleg_deg(inc1, azi1, inc2, azi2) * 30.0 / interval
         self.dd_rates.setText(
             f"Build Rate: {br:.2f} °/30m\n"
             f"Turn Rate: {tr:.2f} °/30m\n"
-            f"Overall DLS: {math.sqrt(br**2 + tr**2):.2f} °/30m"
+            f"Dogleg severity: {dls:.2f} °/30m"
         )
         
     # ==================== Fishing Tab ====================
@@ -5768,6 +6482,28 @@ class EngineeringCalculatorTab(DrillTabBase):
         self.current_well_id = well_id
         self.current_well_data = well_data or {}
         self._update_well_context_label()
+        origin = getattr(self, "_csg_origin", None)
+        if origin is not None and origin.get("well_id") not in (None, well_id):
+            self._csg_reset_origin()
+        self._wt_reload_survey_revisions()       # M127: a pin of another well is dropped
+        self._dd_reload_revisions()              # M129: a draft of another well cannot be saved here
+        panel = getattr(self, "ac_panel", None)
+        if panel is not None:
+            panel.set_well(well_id)
+
+    def cleanup(self):
+        """M129: wait for a running anti-collision comparison (never terminated)."""
+        panel = getattr(self, "ac_panel", None)
+        if panel is not None:
+            panel.cleanup()
+        super().cleanup()
+
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.current_well_data = {}
+        self._update_well_context_label()
+        if (getattr(self, "_csg_origin", None) or {}).get("kind") == "architecture":
+            self._csg_reset_origin()
 
     def _current_well_label_text(self) -> str:
         """Human-readable name for the well saved calculations attribute to."""
@@ -5813,6 +6549,8 @@ class EngineeringCalculatorTab(DrillTabBase):
                 "QLabel { font-size: 12px; font-weight: bold; padding: 4px 8px;"
                 " border-radius: 4px; color: #4a3b00; background: #f0d264; }"
             )
+        from core.ui_scale import apply_font_scale
+        apply_font_scale(label)             # U-1: the banner is restyled on every well change
 
     def save_data(self) -> bool:
         return True
@@ -5821,14 +6559,14 @@ class EngineeringCalculatorTab(DrillTabBase):
         try:
             if hasattr(self, 'v_od') and hasattr(self, 'v_id'):
                 self._vol_update_quick()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Quick volume refresh failed: %s", type(exc).__name__)
         
         try:
             if hasattr(self, 'v_hole') and hasattr(self, 'v_pipe_od'):
                 self._vol_update_annular()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Annular volume refresh failed: %s", type(exc).__name__)
         
 
     def _make_scroll_tab(self):

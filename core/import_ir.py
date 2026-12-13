@@ -376,6 +376,7 @@ def raw_document_from_workbook(
     workbook: Any,
     *,
     cached_workbook: Any = None,
+    source_file: Optional[str] = None,
     max_cells: int = 250_000,
 ) -> RawDocument:
     """Adapt populated Excel cells, formulas, hidden state, and table layout.
@@ -383,7 +384,7 @@ def raw_document_from_workbook(
     The adapter is the only workbook walk used by ``ExcelIntelligence``.  The
     mapper therefore consumes this IR rather than rereading openpyxl cells.
     """
-    source_file = str(getattr(workbook, "filename", ""))
+    source_file = str(source_file or getattr(workbook, "filename", ""))
     raw = RawDocument(
         source_file=source_file,
         metadata={"ir_version": IR_VERSION, "engine": "Excel"},

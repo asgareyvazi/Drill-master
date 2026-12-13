@@ -40,6 +40,13 @@ from ..result import (
 
 STEEL_PPG = 65.5
 E_STEEL_PSI = 30.0e6
+# D92 (M349): the soft-string equations are integrated over segments no longer than this. Before D92 every drill-string
+# component was ONE element, its inclination the average of its ends: a single 3,048 m pipe entry through a build read
+# slack-off 18.5 % high and rotating torque 19.6 % low against a converged integration. 5 m keeps the M349 benchmark
+# error at or below 0.1 % (see docs/mission-reports/m321-m360-evidence/m349_benchmarks.md).
+MAX_SEGMENT_M = 5.0
+BUCKLING_V1 = "v1"   # Dawson-Paslay / Chen only (degenerates as sin I -> 0; D93)
+BUCKLING_V2 = "v2"   # larger of Dawson-Paslay / Chen and the vertical Lubinski / Wu-Juvkam-Wold loads (M367)
 
 
 def _shortest_rad(a_deg: float, b_deg: float) -> float:
@@ -48,7 +55,11 @@ def _shortest_rad(a_deg: float, b_deg: float) -> float:
 
 
 class TorqueDragEngine:
-    METHOD = "Johancsik soft-string (SPE 11380) — SCREENING"
+    METHOD = "Johancsik soft-string (SPE 11380), segments <= 5 m, vertical-aware buckling (D93) — SCREENING"
+    # D92 segmentation with the D93-defective buckling thresholds; runs saved under it replay with buckling v1.
+    SEGMENTED_V1_METHOD = "Johancsik soft-string (SPE 11380), segments <= 5 m — SCREENING"
+    # Saved runs that name the legacy method are recalculated whole-component, exactly as they were produced.
+    LEGACY_METHOD = "Johancsik soft-string (SPE 11380) — SCREENING"
     SCOPE = "PARTIAL"
     REQUIRED_INPUTS = {
         "survey": "List of {md, inc, azi} — md in m, angles in deg",
@@ -355,8 +366,29 @@ class TorqueDragEngine:
         friction_factor,
         wob_klbf: float = 0.0,
         wellbore_id_in=None,
+        *,
+        max_segment_m: Optional[float] = MAX_SEGMENT_M,
+        buckling_version: Optional[str] = None,
     ) -> EngineeringResult:
+        """``max_segment_m=None`` is the legacy whole-component integration (replay of runs saved before D92 only).
+
+        ``buckling_version`` defaults to v2 (v1 for the legacy method); ``BUCKLING_V1`` reproduces the pre-D93 thresholds (replay of runs saved before M367)."""
         try:
+            if max_segment_m is not None and not max_segment_m > 0:
+                raise EngineeringError("max_segment_m must be > 0 (or None for the legacy whole-component method)")
+            if buckling_version is None:              # default: v2, except the legacy method which only exists as v1
+                buckling_version = BUCKLING_V1 if max_segment_m is None else BUCKLING_V2
+            if buckling_version not in (BUCKLING_V1, BUCKLING_V2):
+                raise EngineeringError(f"unknown buckling_version {buckling_version!r}")
+            if max_segment_m is None and buckling_version != BUCKLING_V1:
+                raise EngineeringError("the legacy whole-component method exists only with buckling v1")
+            if max_segment_m is None:
+                method = cls.LEGACY_METHOD
+            elif max_segment_m == MAX_SEGMENT_M:
+                method = cls.METHOD if buckling_version == BUCKLING_V2 else cls.SEGMENTED_V1_METHOD
+            else:
+                method = (f"Johancsik soft-string (SPE 11380), segments <= {max_segment_m:g} m"
+                          f"{', vertical-aware buckling (D93)' if buckling_version == BUCKLING_V2 else ''} — SCREENING")
             ff, mud = cls._validate(survey, bha, mud_density_ppg, friction_factor)
             from ..core import TrajectoryEngine
 
@@ -372,12 +404,16 @@ class TorqueDragEngine:
                 raise EngineeringError("wob_klbf cannot be negative")
             wob = (wob_klbf_value or 0.0) * 1000.0  # lbf
 
-            pickup = cls._integrate(string, traj, ff, bf, mode="pickup", wob_lbf=wob)
-            slack = cls._integrate(string, traj, ff, bf, mode="slackoff", wob_lbf=wob)
-            rot = cls._integrate(string, traj, ff, bf, mode="rotating", wob_lbf=wob)
-            slide = cls._integrate(string, traj, ff, bf, mode="sliding", wob_lbf=wob)
+            pickup = cls._integrate(string, traj, ff, bf, mode="pickup", wob_lbf=wob,
+                                    max_segment_m=max_segment_m)
+            slack = cls._integrate(string, traj, ff, bf, mode="slackoff", wob_lbf=wob,
+                                   max_segment_m=max_segment_m)
+            rot = cls._integrate(string, traj, ff, bf, mode="rotating", wob_lbf=wob,
+                                 max_segment_m=max_segment_m)
+            slide = cls._integrate(string, traj, ff, bf, mode="sliding", wob_lbf=wob,
+                                   max_segment_m=max_segment_m)
 
-            buckling = cls._buckling_flags(string, slack["elements"], hole_id, bf, traj)
+            buckling = cls._buckling_flags(string, slack["elements"], hole_id, bf, traj, version=buckling_version)
             stretch = cls._axial_stretch(rot["elements"])
             twist = cls._twist(rot["elements"])
             np_md = cls._neutral_point_md(slack["elements"])
@@ -390,7 +426,9 @@ class TorqueDragEngine:
                 "Static analysis only — not stiff-string, contact, or dynamics",
             ]
             if buckling["any"]:
-                warnings.append("Dawson-Paslay screening: compression exceeds sinusoidal buckling load in one or more elements")
+                warnings.append("Buckling screening: compression exceeds the sinusoidal buckling load in one or more "
+                                "elements" + (" (Dawson-Paslay or, if larger, the vertical Lubinski / Wu-Juvkam-Wold "
+                                              "load)" if buckling_version == BUCKLING_V2 else " (Dawson-Paslay)"))
 
             values = {
                 "hookload_pickup": round(pickup["surface_klbf"], 2),
@@ -415,7 +453,7 @@ class TorqueDragEngine:
                 "mud_density": mud,
                 "buoyancy_factor": round(bf, 4),
                 "buckling": buckling,
-                "method": cls.METHOD,
+                "method": method,
                 "scope": cls.SCOPE,
                 "warnings": warnings,
                 "assumptions": [
@@ -424,14 +462,15 @@ class TorqueDragEngine:
                     "Weight of each component is required (ppf) — not defaulted",
                     "Survey computed with Minimum Curvature",
                     "Dawson-Paslay / Chen helical are screening flags only",
-                ],
+                ] + (["Buckling v2 (M367): the larger of Dawson-Paslay / Chen and the vertical Lubinski 1.94 / "
+                      "Wu-Juvkam-Wold 5.55 (E I w²)^(1/3) loads"] if buckling_version == BUCKLING_V2 else []),
             }
             return ok(
                 values["hookload_pickup"],
                 values=values,
                 unit="klbf",
                 formula="Fn=[(F Δφ sin I)²+(F ΔI + wb ΔL sin I)²]^0.5; F_top=F_bot+wb ΔL cos I ± μ Fn",
-                method=cls.METHOD,
+                method=method,
                 assumptions=values["assumptions"],
                 warnings=warnings,
                 scope=cls.SCOPE,
@@ -476,6 +515,7 @@ class TorqueDragEngine:
                     "weight_ppf": wt,
                     "od_in": od,
                     "id_in": id_,
+                    "component_index": i,
                 }
             )
             cursor = md_top
@@ -497,8 +537,20 @@ class TorqueDragEngine:
         return traj[-1].inc, traj[-1].azi
 
     @classmethod
-    def _integrate(cls, string, traj, ff, bf, mode: str, wob_lbf: float):
-        """Integrate from bit to surface. Force > 0 is tension."""
+    def _segments(cls, el, max_segment_m):
+        """One component split into equal segments of at most ``max_segment_m`` (bit side first)."""
+        n = 1 if max_segment_m is None else max(1, math.ceil(el["length_m"] / max_segment_m - 1e-9))
+        step = el["length_m"] / n
+        for k in range(n):
+            bottom = el["md_bottom"] - k * step
+            yield {**el, "md_bottom": bottom, "md_top": el["md_top"] if k == n - 1 else bottom - step, "length_m": step}
+
+    @classmethod
+    def _integrate(cls, string, traj, ff, bf, mode: str, wob_lbf: float, max_segment_m=MAX_SEGMENT_M):
+        """Integrate from bit to surface. Force > 0 is tension.
+
+        ``elements`` holds every integration segment; the profiles keep one row per component (its top).
+        """
         force = -wob_lbf  # compression at bit when WOB applied
         torque = 0.0
         buoyed = 0.0
@@ -507,64 +559,50 @@ class TorqueDragEngine:
         profile_sideforce = []
         elements = []
 
-        for el in string:
-            inc1, azi1 = cls._inc_azi_at(traj, el["md_bottom"])
-            inc2, azi2 = cls._inc_azi_at(traj, el["md_top"])
-            d_l_ft = el["length_m"] * 3.28084
-            w_air = el["weight_ppf"] * d_l_ft  # lbf
-            w_b = w_air * bf
-            buoyed += w_b
-            i_avg = math.radians((inc1 + inc2) / 2.0)
-            d_inc = math.radians(inc2 - inc1)
-            d_azi = _shortest_rad(azi1, azi2)
-            fn = math.sqrt((force * math.sin(i_avg) * d_azi) ** 2 + (force * d_inc + w_b * math.sin(i_avg)) ** 2)
-            axial_w = w_b * math.cos(i_avg)
-            f_bot = force
-            t_bot = torque
-            if mode == "pickup":
-                force = force + axial_w + ff * fn
-            elif mode == "slackoff":
-                force = force + axial_w - ff * fn
-            elif mode == "rotating":
-                force = force + axial_w
-                r_ft = (el["od_in"] / 2.0) / 12.0
-                torque = torque + ff * fn * r_ft
-            elif mode == "sliding":
-                force = force + axial_w + ff * fn  # sliding in, treat as pickup-like drag
-            else:
-                raise EngineeringError(f"Unknown T&D mode {mode}")
-
-            rec = {
-                **el,
-                "inc_avg_deg": (inc1 + inc2) / 2.0,
-                "force_bottom_lbf": f_bot,
-                "force_top_lbf": force,
-                "fn_lbf": fn,
-                "torque_bottom_ft_lbf": t_bot,
-                "torque_top_ft_lbf": torque,
-            }
-            elements.append(rec)
-            profile_force.append(
-                {
-                    "md": round(el["md_top"], 2),
-                    "tension_klbf": round(force / 1000.0, 3),
-                    "component": el["name"],
-                }
-            )
-            profile_torque.append(
-                {
-                    "md": round(el["md_top"], 2),
-                    "torque": round(torque, 2),
-                    "component": el["name"],
-                }
-            )
-            profile_sideforce.append(
-                {
-                    "md": round(el["md_top"], 2),
-                    "side_force_lbf": round(fn, 1),
-                    "component": el["name"],
-                }
-            )
+        for component in string:
+            side_total = 0.0
+            for el in cls._segments(component, max_segment_m):
+                inc1, azi1 = cls._inc_azi_at(traj, el["md_bottom"])
+                inc2, azi2 = cls._inc_azi_at(traj, el["md_top"])
+                d_l_ft = el["length_m"] * 3.28084
+                w_air = el["weight_ppf"] * d_l_ft  # lbf
+                w_b = w_air * bf
+                buoyed += w_b
+                i_avg = math.radians((inc1 + inc2) / 2.0)
+                d_inc = math.radians(inc2 - inc1)
+                d_azi = _shortest_rad(azi1, azi2)
+                fn = math.sqrt((force * math.sin(i_avg) * d_azi) ** 2 + (force * d_inc + w_b * math.sin(i_avg)) ** 2)
+                axial_w = w_b * math.cos(i_avg)
+                f_bot = force
+                t_bot = torque
+                if mode == "pickup":
+                    force = force + axial_w + ff * fn
+                elif mode == "slackoff":
+                    force = force + axial_w - ff * fn
+                elif mode == "rotating":
+                    force = force + axial_w
+                    r_ft = (el["od_in"] / 2.0) / 12.0
+                    torque = torque + ff * fn * r_ft
+                elif mode == "sliding":
+                    force = force + axial_w + ff * fn  # sliding in, treat as pickup-like drag
+                else:
+                    raise EngineeringError(f"Unknown T&D mode {mode}")
+                side_total += fn
+                elements.append({
+                    **el,
+                    "inc_avg_deg": (inc1 + inc2) / 2.0,
+                    "force_bottom_lbf": f_bot,
+                    "force_top_lbf": force,
+                    "fn_lbf": fn,
+                    "torque_bottom_ft_lbf": t_bot,
+                    "torque_top_ft_lbf": torque,
+                })
+            top = round(component["md_top"], 2)
+            profile_force.append({"md": top, "tension_klbf": round(force / 1000.0, 3), "component": component["name"]})
+            profile_torque.append({"md": top, "torque": round(torque, 2), "component": component["name"]})
+            # the side force of a component is the sum over its segments (one segment = the legacy value)
+            profile_sideforce.append({"md": top, "side_force_lbf": round(side_total, 1),
+                                      "component": component["name"]})
 
         return {
             "surface_klbf": force / 1000.0,
@@ -578,16 +616,24 @@ class TorqueDragEngine:
         }
 
     @classmethod
-    def _buckling_flags(cls, string, slack_elements, hole_id, bf, traj) -> Dict:
+    def _buckling_flags(cls, string, slack_elements, hole_id, bf, traj, version: str = BUCKLING_V2) -> Dict:
         """Dawson-Paslay sinusoidal + Chen helical screening (does not change hookload).
 
         F_sin = 2 √(EI w sinI / rc)
         F_hel = 2√2 √(EI w sinI / rc)
+
+        v2 (M367 / D93): both thresholds tend to 0 as sin I → 0, so v1 flagged almost any compression in a vertical
+        hole as helical buckling. v2 takes the LARGER of the inclined-hole load and the vertical self-weight load —
+        Lubinski (1950) F_sin,v = 1.94 (E I w²)^(1/3) and Wu & Juvkam-Wold (1993) F_hel,v = 5.55 (E I w²)^(1/3) — and
+        reports which criterion governs. Screening only; no tool-joint, torque or end-condition effects.
         """
         details = []
         any_flag = False
         if hole_id is None:
-            return {"any": False, "details": [], "note": "wellbore_id_in not provided — buckling not checked"}
+            out = {"any": False, "details": [], "note": "wellbore_id_in not provided — buckling not checked"}
+            if version == BUCKLING_V2:
+                out["version"] = version
+            return out
         for el in slack_elements:
             od = el["od_in"]
             id_ = el["id_in"]
@@ -595,7 +641,8 @@ class TorqueDragEngine:
             inc = math.radians(el.get("inc_avg_deg") or 0.0)
             f_comp = -min(el["force_bottom_lbf"], el["force_top_lbf"])  # compression > 0
             if rc <= 0:
-                details.append({"component": el["name"], "flag": "no_clearance"})
+                details.append({"component": el["name"], "flag": "no_clearance",
+                                "_component_index": el.get("component_index", 0)})
                 any_flag = True
                 continue
             ixx = math.pi / 64.0 * (od**4 - id_**4)
@@ -604,6 +651,13 @@ class TorqueDragEngine:
             root = math.sqrt(E_STEEL_PSI * ixx * max(w_per_in, 1e-12) * sin_i / rc)
             f_sin = 2.0 * root
             f_hel = 2.0 * math.sqrt(2.0) * root
+            criterion = "dawson_paslay"
+            if version == BUCKLING_V2:
+                cube = (E_STEEL_PSI * ixx * max(w_per_in, 1e-12) ** 2) ** (1.0 / 3.0)
+                f_sin_v, f_hel_v = 1.94 * cube, 5.55 * cube
+                if f_sin_v > f_sin:
+                    criterion = "vertical_lubinski"
+                f_sin, f_hel = max(f_sin, f_sin_v), max(f_hel, f_hel_v)
             flag = "ok"
             if f_comp > f_hel:
                 flag = "helical"
@@ -619,9 +673,27 @@ class TorqueDragEngine:
                     "f_sin_lbf": round(f_sin, 0),
                     "f_hel_lbf": round(f_hel, 0),
                     "flag": flag,
+                    **({"criterion": criterion} if version == BUCKLING_V2 else {}),
+                    "_component_index": el.get("component_index", 0),
                 }
             )
-        return {"any": any_flag, "details": details}
+        out = {"any": any_flag, "details": cls._worst_per_component(details)}
+        if version == BUCKLING_V2:
+            out["version"] = version              # v1 results keep their exact pre-M367 shape for replay
+        return out
+
+    @staticmethod
+    def _worst_per_component(details) -> List[Dict]:
+        """One row per drill-string component: its most severe segment (D92; one segment = the legacy row)."""
+        rank = {"ok": 0, "sinusoidal": 1, "helical": 2, "no_clearance": 3}
+        worst: Dict[int, Dict] = {}
+        for row in details:
+            key = row.pop("_component_index")
+            held = worst.get(key)
+            if held is None or (rank[row["flag"]], row.get("compression_lbf", 0)) > \
+                    (rank[held["flag"]], held.get("compression_lbf", 0)):
+                worst[key] = row
+        return [worst[k] for k in sorted(worst)]
 
     @classmethod
     def _axial_stretch(cls, elements) -> float:

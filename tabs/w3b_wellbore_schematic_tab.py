@@ -6,17 +6,23 @@ import json
 import logging
 from typing import Optional
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QRect, QSize, QTimer, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+    QFormLayout, QGraphicsScene, QGraphicsView, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
 from PySide6.QtSvg import QSvgGenerator
 
+from core import schematic_document
 from core.editor_state import editor_loaded
 from core.base_tab import DrillTabBase
 from core.wellbore_schematic_engine import (
     WellboreSchematic, WellboreSchematicRenderer, SchematicConfig,
     SchematicAutoBuilder, CasingData, FormationLayer, CompletionItem,
-    ElementType, SchematicColors, completion_od_status,
+    ElementType, SchematicColors,
 )
 
 logger = logging.getLogger(__name__)
@@ -42,8 +48,8 @@ class WellboreSchematicTab(DrillTabBase):
         # A wellbore selection must re-scope the schematic. The base tab only
         # tracks well/section/report, so the bore signal is wired here.
         try:
-            self.sel_manager.wellbore_changed.connect(self.on_wellbore_changed)
-        except Exception:
+            self.selection_routes().connect(self.sel_manager.wellbore_changed, self.on_wellbore_changed)
+        except Exception:  # silent-ok: selection managers without a wellbore signal (tests, legacy hosts)
             pass
 
     def init_ui(self):
@@ -92,6 +98,10 @@ class WellboreSchematicTab(DrillTabBase):
         tabs.addTab(self._create_completion_tab(), "✅ Completion")
         # تب Settings
         tabs.addTab(self._create_settings_tab(), "⚙️ Settings")
+        # M74: validated, immutable architecture revisions of what is drawn here
+        from tabs.well_architecture_panel import WellArchitecturePanel
+        self.architecture_panel = WellArchitecturePanel(self)
+        tabs.addTab(self.architecture_panel, "🏗️ Architecture")
 
         layout.addWidget(tabs, 1)
 
@@ -114,8 +124,18 @@ class WellboreSchematicTab(DrillTabBase):
         )
         export_btn.clicked.connect(self.export_schematic)
 
+        # M207: reopen the saved (versioned) schematic of this well / import an exported one (ownership-checked).
+        load_btn = QPushButton("📂 Load Saved")
+        load_btn.setToolTip("Reopen the latest schematic saved for the selected well")
+        load_btn.clicked.connect(self._load_saved_clicked)
+        import_btn = QPushButton("📥 Import JSON…")
+        import_btn.setToolTip("Import an exported schematic JSON; another well's file needs confirmation")
+        import_btn.clicked.connect(self._import_json_clicked)
+
         btn_layout.addWidget(refresh_btn)
         btn_layout.addWidget(export_btn)
+        btn_layout.addWidget(load_btn)
+        btn_layout.addWidget(import_btn)
         layout.addLayout(btn_layout)
 
         return panel
@@ -191,9 +211,10 @@ class WellboreSchematicTab(DrillTabBase):
         layout = QVBoxLayout(tab)
 
         # جدول کیسینگ‌ها
-        self.casing_table = QTableWidget(0, 5)
+        # M205/M206: weight ("—" = not recorded, never 0) and where the values came from.
+        self.casing_table = QTableWidget(0, 7)
         self.casing_table.setHorizontalHeaderLabels([
-            "Type", "OD\"", "ID\"", "Top", "Bottom"
+            "Type", "OD\"", "ID\"", "Top", "Bottom", "Wt (ppf)", "Source"
         ])
         self.casing_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.Stretch
@@ -214,9 +235,13 @@ class WellboreSchematicTab(DrillTabBase):
             ("🟣 Liner", ElementType.LINER, 5.0, 4.276),
         ]
 
+        # M206: these OD / ID pairs are built-in templates of unverified origin - the operator sees it.
+        from core.engineering import value_provenance as vp
         combo = QComboBox()
         for name, _, _, _ in add_types:
-            combo.addItem(name)
+            combo.addItem(vp.display_name(name))
+        combo.setToolTip(f"Template OD / ID values: {vp.PRESET_LABEL}. Not manufacturer data - "
+                         "replace them from 📚 Library… or type measured values.")
         self._casing_add_combo = combo
         self._casing_add_types = add_types
         btn_layout.addWidget(combo)
@@ -231,7 +256,17 @@ class WellboreSchematicTab(DrillTabBase):
         rem_btn.clicked.connect(self._remove_casing)
         btn_layout.addWidget(rem_btn)
 
+        # M184: fill the selected string from the tubular reference library (immutable snapshot).
+        self.casing_lib_btn = QPushButton("📚 Library…")
+        self.casing_lib_btn.setToolTip("Fill OD / ID / weight / grade of the selected string from a PUBLISHED "
+                                       "tubular library item; frozen with the architecture revision")
+        self.casing_lib_btn.clicked.connect(self._casing_library_clicked)
+        btn_layout.addWidget(self.casing_lib_btn)
+        self.casing_lib_label = QLabel("")
+        self.casing_lib_label.setWordWrap(True)
+
         layout.addLayout(btn_layout)
+        layout.addWidget(self.casing_lib_label)
 
         # Cement controls
         g_cement = QGroupBox("Cement Settings")
@@ -303,13 +338,12 @@ class WellboreSchematicTab(DrillTabBase):
         tab = QWidget()
         layout = QVBoxLayout(tab)
 
-        self.completion_table = QTableWidget(0, 3)
+        self.completion_table = QTableWidget(0, 6)
         self.completion_table.setHorizontalHeaderLabels([
-            "Type", "Depth(m)", "Length(m)"
+            "Type", "Label", "Depth (m)", "Length (m)", "OD (in)", "OD source"
         ])
-        self.completion_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.Stretch
-        )
+        self.completion_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.completion_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.completion_table.setMaximumHeight(200)
         layout.addWidget(self.completion_table)
 
@@ -321,11 +355,16 @@ class WellboreSchematicTab(DrillTabBase):
             ("🟢 Safety Valve", ElementType.SAFETY_VALVE),
             ("🔵 Sand Screen", ElementType.SAND_SCREEN),
             ("🟠 Gas Lift Valve", ElementType.GAS_LIFT_VALVE),
+            ("🔷 Float Collar", ElementType.FLOAT_COLLAR),
+            ("🟣 Float Shoe", ElementType.FLOAT_SHOE),
+            ("🏷 Depth Label", ElementType.DEPTH_LABEL),
+            ("📝 Annotation", ElementType.ANNOTATION),
         ]
 
         btn_grid = QGridLayout()
         for i, (label, etype) in enumerate(completion_items):
             btn = QPushButton(label)
+            btn.setObjectName(f"completion_add_{etype.value}")
             btn.setStyleSheet(
                 "font-size: 10px; padding: 4px; "
                 "border: 1px solid #ddd; border-radius: 3px;"
@@ -338,6 +377,7 @@ class WellboreSchematicTab(DrillTabBase):
         layout.addLayout(btn_grid)
 
         rem_btn = QPushButton("🗑️ Remove Selected")
+        rem_btn.setObjectName("completion_remove_selected")
         rem_btn.clicked.connect(self._remove_completion_item)
         layout.addWidget(rem_btn)
 
@@ -477,10 +517,24 @@ class WellboreSchematicTab(DrillTabBase):
         self.current_wellbore_id = wellbore_id
         if self.current_well_id:
             self.auto_generate()
+        if getattr(self, "architecture_panel", None) is not None:
+            self.architecture_panel.refresh()
+
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.current_well_id = self.current_wellbore_id = None
+        self.scene.clear()
+        self.canvas_status.setText(self.NO_SELECTION_TEXT)
+        self.td_spin.setValue(0.0)
+        if getattr(self, "architecture_panel", None) is not None:
+            self.architecture_panel.refresh()
+        self.reset_context_view(edits=(self.well_name_edit,))
 
     def on_well_changed(self, well_id, well_data):
         """وقتی چاه تغییر می‌کند، شماتیک را به‌روزرسانی می‌کنیم."""
         self.current_well_id = well_id
+        if getattr(self, "architecture_panel", None) is not None:
+            self.architecture_panel.refresh()
         # A new well clears any prior bore scope (bore belongs to the old well).
         self.current_wellbore_id = getattr(
             self.sel_manager, "current_wellbore_id", None)
@@ -603,13 +657,15 @@ class WellboreSchematicTab(DrillTabBase):
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export Wellbore Schematic",
             f"wellbore_{self.schematic.well_name or 'schematic'}.png",
-            "PNG Image (*.png);;SVG Vector (*.svg);;PDF Document (*.pdf)"
+            "PNG Image (*.png);;SVG Vector (*.svg);;PDF Document (*.pdf);;Schematic JSON (*.json)"
         )
         if not filename:
             return
 
         try:
-            if filename.endswith('.svg'):
+            if filename.endswith('.json'):
+                self.export_schematic_json(filename)
+            elif filename.endswith('.svg'):
                 self._export_svg(filename)
             elif filename.endswith('.pdf'):
                 self._export_pdf(filename)
@@ -714,6 +770,13 @@ class WellboreSchematicTab(DrillTabBase):
             self.casing_table.setItem(
                 row, 4, QTableWidgetItem(f"{c.bottom_depth_m:.0f}")
             )
+            self.casing_table.setItem(
+                row, 5, QTableWidgetItem(f"{c.weight_ppf:g}" if c.weight_ppf is not None else "—")
+            )
+            source = QTableWidgetItem(self.casing_source_text(c))
+            source.setFlags(source.flags() & ~Qt.ItemIsEditable)
+            source.setToolTip(self.casing_source_text(c, detail=True))
+            self.casing_table.setItem(row, 6, source)
 
         # Formation table
         self.formation_table.setRowCount(0)
@@ -730,6 +793,23 @@ class WellboreSchematicTab(DrillTabBase):
             self.formation_table.setItem(
                 row, 3, QTableWidgetItem(f.lithology)
             )
+
+        from core.wellbore_schematic_engine import completion_od_status
+
+        self.completion_table.setRowCount(0)
+        for item in self.schematic.completion:
+            row = self.completion_table.rowCount()
+            self.completion_table.insertRow(row)
+            values = (item.element_type.value, item.label or "—", f"{item.depth_m:g}",
+                      f"{item.length_m:g}" if item.length_m is not None else "—",
+                      f"{item.od_inch:g}" if item.od_inch is not None else "—",
+                      completion_od_status(item.od_inch, item.od_source_status))
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 5:
+                    cell.setToolTip("Source OD is recorded only when the source status says RECORDED; "
+                                    "missing OD/length is not filled from a display default.")
+                self.completion_table.setItem(row, column, cell)
 
         self._is_loading = False
 
@@ -781,9 +861,41 @@ class WellboreSchematicTab(DrillTabBase):
                 if bot_item:
                     casing.bottom_depth_m = float(bot_item.text())
                     casing.cement_bottom_m = float(bot_item.text())
+                wt_item = self.casing_table.item(i, 5)
+                if wt_item:
+                    # M205: "—"/empty = weight not recorded (None); a number is a fact.
+                    wt_text = wt_item.text().strip()
+                    casing.weight_ppf = None if wt_text in ("", "—", "-") else float(wt_text)
 
-            except (ValueError, IndexError):
+            except (ValueError, IndexError):  # silent-ok: non-numeric depth cell keeps the stored casing depth
                 pass
+            self._refresh_casing_source(i, casing)
+
+    def _refresh_casing_source(self, row: int, casing) -> None:
+        item = self.casing_table.item(row, 6)
+        if item is not None:
+            item.setText(self.casing_source_text(casing))
+            item.setToolTip(self.casing_source_text(casing, detail=True))
+
+    @staticmethod
+    def casing_source_text(casing, detail: bool = False) -> str:
+        """M206/M221: where this row's values come from - a preset is never shown as manufacturer data."""
+        from core import schematic_document as sd
+        from core.engineering import reference_binding as rb
+        from core.engineering import value_provenance as vp
+
+        values = sd.casing_values(casing)
+        if rb.binding_holds(casing.tubular_reference, values):
+            snap = casing.tubular_reference["snapshot"]
+            text = f"Library {snap.get('set_name')} v{snap.get('set_version')}"
+        elif vp.preset_holds(casing.legacy_preset, {"od": casing.od_inch, "id": casing.id_inch}):
+            text = vp.PRESET_LABEL
+        else:
+            text = casing.value_source or "user-entered"
+        if not detail:
+            return text
+        origins = sd.casing_origins(casing)
+        return text + " — " + "; ".join(f"{k}: {vp.describe(v)}" for k, v in origins.items())
 
     def _on_formation_table_changed(self, item):
         """وقتی جدول سازند تغییر می‌کند."""
@@ -812,7 +924,7 @@ class WellboreSchematicTab(DrillTabBase):
                             litho.text().strip() if litho else "", "#808080"
                         ),
                     ))
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError):  # silent-ok: incomplete formation row is not drawn
                 pass
 
         self.schematic.formations = new_formations
@@ -833,6 +945,7 @@ class WellboreSchematicTab(DrillTabBase):
             min(last_bottom + 500, td) if td is not None else last_bottom + 500
         )
 
+        from core.engineering import value_provenance as vp
         new_casing = CasingData(
             name=name.split()[-1],
             element_type=etype,
@@ -841,10 +954,64 @@ class WellboreSchematicTab(DrillTabBase):
             cement_top_m=max(0, new_bottom - 300),
             cement_bottom_m=new_bottom,
             show_cement=True,
+            # M206: the template values carry their (unverified) origin until edited or replaced from the library.
+            legacy_preset=vp.preset_record("w3b_casing_templates", name, {"od": od, "id": id_}),
+            value_source="typed (template edited)",
         )
         self.schematic.casings.append(new_casing)
         self._sync_tables_to_schematic()
         self.refresh_drawing()
+
+    def apply_library_to_casing(self, row: int, snapshot) -> bool:
+        """M184: set the string's OD / ID / weight / grade from a library snapshot; unavailable stays unknown."""
+        from core.engineering import reference_binding as rb
+
+        if not 0 <= row < len(self.schematic.casings):
+            self.casing_lib_label.setText("Select a casing row first.")
+            return False
+        try:
+            binding = rb.make_binding(snapshot, rb.ARCHITECTURE_FIELDS)
+        except rb.BindingError as exc:
+            self.casing_lib_label.setText(f"Library item NOT USED — {exc}")
+            return False
+        values = rb.bound_values(binding)
+        if "od_in" not in values:
+            self.casing_lib_label.setText("Library item NOT USED — it has no nominal OD; the string needs one.")
+            return False
+        casing = self.schematic.casings[row]
+        casing.od_inch = float(values["od_in"])
+        casing.id_inch = float(values["id_in"]) if "id_in" in values else None       # unknown, never derived
+        # M205: a weight the library does not give stays None (not recorded) - never 0.0.
+        casing.weight_ppf = float(values["weight_ppf"]) if values.get("weight_ppf") is not None else None
+        casing.grade = str(values.get("grade") or "")
+        casing.tubular_reference = binding
+        casing.legacy_preset = None               # M206: the library replaces the template; the snapshot keeps it
+        casing.value_source = "tubular library"
+        self._sync_tables_to_schematic()
+        self.refresh_drawing()
+        snap = binding["snapshot"]
+        missing = ", ".join(binding["unavailable"])
+        self.casing_lib_label.setText(
+            f"{casing.name}: {snap['spec'].get('designation')} from {snap['set_name']} v{snap['set_version']}"
+            + (f"; unavailable: {missing}" if missing else "") + ". Freeze a revision to keep it.")
+        return True
+
+    def _casing_library_clicked(self, _checked=False):
+        from core.engineering import reference_binding as rb
+        from core.wellbore_schematic_engine import ElementType
+        from dialogs.tubular_reference_dialog import TubularReferenceDialog
+
+        row = self.casing_table.currentRow()
+        if not 0 <= row < len(self.schematic.casings) or not self.db:
+            self.casing_lib_label.setText("Select a casing row (and open a database) first.")
+            return
+        kind = "liner" if self.schematic.casings[row].element_type == ElementType.LINER else "casing"
+        dialog = TubularReferenceDialog(self.db, self, component_type=rb.STRING_KIND_TO_COMPONENT[kind])
+        try:
+            if dialog.exec() and dialog.selected_snapshot:
+                self.apply_library_to_casing(row, dialog.selected_snapshot)
+        finally:
+            dialog.deleteLater()
 
     def _remove_casing(self):
         """حذف کیسینگ انتخاب‌شده."""
@@ -905,17 +1072,7 @@ class WellboreSchematicTab(DrillTabBase):
             item = dlg.get_item()
             if item:
                 self.schematic.completion.append(item)
-                row = self.completion_table.rowCount()
-                self.completion_table.insertRow(row)
-                self.completion_table.setItem(
-                    row, 0, QTableWidgetItem(etype.value)
-                )
-                self.completion_table.setItem(
-                    row, 1, QTableWidgetItem(f"{item.depth_m:.0f}")
-                )
-                self.completion_table.setItem(
-                    row, 2, QTableWidgetItem(f"{item.length_m:.0f}")
-                )
+                self._sync_tables_to_schematic()
                 self.refresh_drawing()
 
     def _remove_completion_item(self):
@@ -923,7 +1080,7 @@ class WellboreSchematicTab(DrillTabBase):
         row = self.completion_table.currentRow()
         if 0 <= row < len(self.schematic.completion):
             self.schematic.completion.pop(row)
-            self.completion_table.removeRow(row)
+            self._sync_tables_to_schematic()
             self.refresh_drawing()
 
     # ==================== Zoom ====================
@@ -950,54 +1107,10 @@ class WellboreSchematicTab(DrillTabBase):
                 "well_id": self.current_well_id,
                 "report_date": __import__('datetime').date.today(),
                 "schematic_name": f"Schematic_{self.schematic.well_name}",
-                "elements_json": json.dumps({
-                    "casings": [
-                        {
-                            "name": c.name,
-                            "type": c.element_type.value,
-                            "od": c.od_inch,
-                            "id": c.id_inch,
-                            "top": c.top_depth_m,
-                            "bottom": c.bottom_depth_m,
-                            "cement_top": c.cement_top_m,
-                            "cement_bottom": c.cement_bottom_m,
-                        }
-                        for c in self.schematic.casings
-                    ],
-                    "formations": [
-                        {
-                            "name": f.name,
-                            "top": f.top_depth_m,
-                            "bottom": f.bottom_depth_m,
-                            "lithology": f.lithology,
-                            "color": f.color,
-                        }
-                        for f in self.schematic.formations
-                    ],
-                    "completion": [
-                        {
-                            "type": i.element_type.value,
-                            "depth": i.depth_m,
-                            "od_inch": (
-                                i.od_inch
-                                if completion_od_status(
-                                    i.od_inch, i.od_source_status
-                                ) == "RECORDED" else None
-                            ),
-                            "od_status": completion_od_status(
-                                i.od_inch, i.od_source_status
-                            ),
-                            "length": i.length_m,
-                        }
-                        for i in self.schematic.completion
-                    ],
-                    "config": {
-                        "total_depth": self.schematic.total_depth_m,
-                        "well_name": self.schematic.well_name,
-                        "show_tubing": self.schematic.show_tubing,
-                        "show_xmas_tree": self.schematic.show_xmas_tree,
-                    }
-                }, default=str),
+                # M207: versioned document - missing values stay null, bindings / presets / origins kept.
+                "elements_json": schematic_document.dumps(
+                    self.schematic, well_id=self.current_well_id,
+                    wellbore_id=getattr(self, "current_wellbore_id", None)),
             }
             result = self.db.save_wellbore_schematic(schematic_data)
             if result:
@@ -1007,6 +1120,91 @@ class WellboreSchematicTab(DrillTabBase):
             logger.error(f"Save schematic error: {e}")
             self.show_error(f"Save failed: {str(e)}")
         return False
+
+    # ---------------------------------------------------------------- M207 versioned schematic documents
+    def _apply_document(self, text_or_data, *, stored_well_id=None, accept_foreign=False, origin="") -> bool:
+        try:
+            schematic, report = schematic_document.loads(
+                text_or_data, expected_well_id=self.current_well_id, stored_well_id=stored_well_id,
+                accept_foreign=accept_foreign)
+        except schematic_document.SchematicDocumentError as exc:
+            self.canvas_status.setText(f"⛔ Not loaded — {exc}")
+            return False
+        self.schematic = schematic
+        self._sync_tables_to_schematic()
+        self.refresh_drawing()
+        notes = []
+        if report["legacy"]:
+            notes.append("legacy format: weight / grade not stored (unknown)")
+        if report["foreign"]:
+            notes.append(f"imported from well id {report['owner_well_id']} after confirmation")
+        if report["dropped_bindings"]:
+            notes.append("library reference dropped (snapshot altered): " + ", ".join(report["dropped_bindings"]))
+        missing = [m for m in report["missing"] if "weight_ppf" in m or "skipped" in m or "completion" in m]
+        if missing:
+            notes.append(f"{len(missing)} value(s) not recorded")
+        self.last_document_report = report
+        self.canvas_status.setText(f"✅ Loaded {origin}" + (" — " + "; ".join(notes) if notes else ""))
+        return True
+
+    def load_saved_schematic(self) -> bool:
+        """The latest schematic saved for the selected well (refuses another well's document)."""
+        if not self.current_well_id or not self.db:
+            self.canvas_status.setText("No well selected")
+            return False
+        row = self.db.get_wellbore_schematic(well_id=self.current_well_id)
+        if not row or not row.get("elements_json"):
+            self.canvas_status.setText("No saved schematic for this well.")
+            return False
+        return self._apply_document(row["elements_json"], stored_well_id=row.get("well_id"),
+                                    origin=f"saved schematic of {row.get('report_date')}")
+
+    def export_schematic_json(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(schematic_document.dumps(self.schematic, well_id=self.current_well_id,
+                                                  wellbore_id=getattr(self, "current_wellbore_id", None)))
+
+    def import_schematic_json(self, path: str, *, confirm_foreign=None) -> bool:
+        """Import an exported document. Another well's document needs ``confirm_foreign(owner) -> bool``."""
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        try:
+            return self._apply_document(text, origin=path) if self._import_owner_ok(text) else \
+                self._import_foreign(text, path, confirm_foreign)
+        except schematic_document.SchematicDocumentError as exc:
+            self.canvas_status.setText(f"⛔ Not loaded — {exc}")
+            return False
+
+    def _import_owner_ok(self, text) -> bool:
+        try:
+            schematic_document.loads(text, expected_well_id=self.current_well_id)
+        except schematic_document.SchematicOwnershipError:  # silent-ok: foreign owner -> confirmation path
+            return False
+        return True
+
+    def _import_foreign(self, text, path, confirm_foreign) -> bool:
+        owner = (json.loads(text) or {}).get("well_id")
+        if confirm_foreign is None:
+            confirm_foreign = self._ask_foreign_import
+        if not confirm_foreign(owner):
+            self.canvas_status.setText(f"⛔ Not loaded — the file belongs to well id {owner}.")
+            return False
+        return self._apply_document(text, accept_foreign=True, origin=path)
+
+    def _ask_foreign_import(self, owner) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+        return QMessageBox.question(
+            self, "Schematic of another well",
+            f"This file belongs to well id {owner}, not to the selected well. Import it into the selected well "
+            "anyway?") == QMessageBox.Yes
+
+    def _load_saved_clicked(self, _checked=False):
+        self.load_saved_schematic()
+
+    def _import_json_clicked(self, _checked=False):
+        path, _ = QFileDialog.getOpenFileName(self, "Import schematic JSON", "", "Schematic JSON (*.json)")
+        if path:
+            self.import_schematic_json(path)
 
     def refresh(self):
         if self.current_well_id:
@@ -1062,24 +1260,27 @@ class CompletionItemDialog(QDialog):
         self.max_depth = max_depth
         self._item = None
 
-        self.setWindowTitle(f"Add {etype.value}")
-        self.setFixedSize(300, 220)
+        self.setWindowTitle(f"Add {etype.value.replace('_', ' ').title()}")
+        self.setFixedSize(330, 260)
         self._init_ui()
 
     def _init_ui(self):
         layout = QFormLayout(self)
+        self._label_required = self.etype in (ElementType.DEPTH_LABEL, ElementType.ANNOTATION)
 
-        layout.addRow(
-            QLabel(f"Type: {self.etype.value}")
-        )
+        layout.addRow(QLabel(f"Type: {self.etype.value.replace('_', ' ').title()}"))
 
         self.depth_spin = QDoubleSpinBox()
-        self.depth_spin.setRange(0, self.max_depth)
-        self.depth_spin.setValue(self.max_depth * 0.8)
+        self.depth_spin.setObjectName("completion_depth")
+        self.depth_spin.setDecimals(3)
+        self.depth_spin.setRange(-0.001, self.max_depth)
+        self.depth_spin.setSpecialValueText("Enter depth")
+        self.depth_spin.setValue(-0.001)  # UI-only sentinel; never persisted as a depth
         self.depth_spin.setSuffix(" m")
         layout.addRow("Depth:", self.depth_spin)
 
         self.od_spin = QDoubleSpinBox()
+        self.od_spin.setObjectName("completion_od")
         self.od_spin.setRange(0, 20)
         self.od_spin.setSpecialValueText("Not recorded")
         self.od_spin.setToolTip(
@@ -1090,18 +1291,35 @@ class CompletionItemDialog(QDialog):
         self.od_spin.setDecimals(3)
         self.od_spin.setSuffix("\"")
         layout.addRow("OD:", self.od_spin)
+        self._od_label = layout.labelForField(self.od_spin)
 
         self.length_spin = QDoubleSpinBox()
-        self.length_spin.setRange(0.1, 500)
-        self.length_spin.setValue(
-            20 if self.etype == ElementType.PERFORATIONS else 1
-        )
+        self.length_spin.setObjectName("completion_length")
+        self.length_spin.setRange(0, 500)
+        self.length_spin.setDecimals(2)
+        self.length_spin.setSpecialValueText("Not recorded")
+        self.length_spin.setValue(0)
+        self.length_spin.setToolTip("Optional recorded length; zero means not recorded, not a zero-length tool.")
         self.length_spin.setSuffix(" m")
         layout.addRow("Length:", self.length_spin)
+        self._length_label = layout.labelForField(self.length_spin)
 
         self.label_edit = QLineEdit()
-        self.label_edit.setPlaceholderText("Optional label")
+        self.label_edit.setObjectName("completion_label")
+        self.label_edit.setPlaceholderText("Text to display at this depth" if self._label_required else "Optional label")
         layout.addRow("Label:", self.label_edit)
+        self.validation_label = QLabel("")
+        self.validation_label.setStyleSheet("color: #b03a2e;")
+        layout.addRow(self.validation_label)
+
+        if self._label_required:
+            self.od_spin.hide()
+            self.length_spin.hide()
+            if self._od_label is not None:
+                self._od_label.hide()
+            if self._length_label is not None:
+                self._length_label.hide()
+            self.label_edit.setToolTip("Required display text for this standalone depth annotation.")
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel
@@ -1111,12 +1329,22 @@ class CompletionItemDialog(QDialog):
         layout.addRow(buttons)
 
     def _on_ok(self):
+        depth = self.depth_spin.value()
+        if depth < 0:
+            self.validation_label.setText("Enter a recorded depth (0 m is valid when intentional).")
+            self.depth_spin.setFocus()
+            return
+        label = self.label_edit.text().strip()
+        if self._label_required and not label:
+            self.validation_label.setText("Enter the text to display.")
+            self.label_edit.setFocus()
+            return
         self._item = CompletionItem(
             element_type=self.etype,
-            depth_m=self.depth_spin.value(),
+            depth_m=depth,
             od_inch=(self.od_spin.value() if self.od_spin.value() > 0 else None),
-            length_m=self.length_spin.value(),
-            label=self.label_edit.text(),
+            length_m=(self.length_spin.value() if self.length_spin.value() > 0 else None),
+            label=label,
         )
         self.accept()
 

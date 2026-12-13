@@ -7,9 +7,14 @@ Well Plan Dialog - برنامه‌ریزی حرفه‌ای عملیات حفار
 import logging
 from datetime import datetime
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QDate, QDateTime, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QComboBox, QDateEdit, QDateTimeEdit, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit,
+    QVBoxLayout, QWidget,
+)
 
 from core.database import DatabaseManager, PlannedActivity, WellPlan
 from core.permissions import require_permission
@@ -482,7 +487,7 @@ class PlanImportReviewDialog(QDialog):
                 else:
                     try:
                         row_data[key] = float(val)
-                    except (ValueError, TypeError):
+                    except (ValueError, TypeError):  # silent-ok: non-numeric cell saved as missing, never as 0
                         row_data[key] = None
 
             data.append(row_data)
@@ -625,7 +630,7 @@ class WellPlanDialog(QDialog):
         self.plan_id = None
         self.activities = []
 
-        self.setWindowTitle(f"📋 Well Drilling Plan")
+        self.setWindowTitle("📋 Well Drilling Plan")
         self.setMinimumSize(1000, 700)
         self.init_ui()
         self.load_well_info()
@@ -928,7 +933,6 @@ class WellPlanDialog(QDialog):
             cum_hrs = 0
             y_pos = []
             labels = []
-            colors_list = []
 
             for i, act in enumerate(self.activities):
                 dur = act.get('duration_hrs')
@@ -1095,7 +1099,7 @@ class WellPlanDialog(QDialog):
                             from datetime import datetime
                             sd = datetime.strptime(sd, "%Y-%m-%d").date()
                         self.spud_date.setDate(QDate(sd.year, sd.month, sd.day))
-                    except (ValueError, KeyError, TypeError, AttributeError):
+                    except (ValueError, KeyError, TypeError, AttributeError):  # silent-ok: spud date absent or unparseable keeps the widget date
                         pass  # spud date absent/unparseable — keep widget date
         except Exception as e:
             logger.error(f"Load well info error: {e}")
@@ -1192,7 +1196,6 @@ class AddPlanActivityDialog(QDialog):
         self.phase_combo = QComboBox()
         self.phase_combo.addItem("Not planned", None)
         for phase_name in DRILLING_PHASES:
-            color = DRILLING_PHASES[phase_name]["color"]
             self.phase_combo.addItem(f"🔵 {phase_name}", phase_name)
         self.phase_combo.currentIndexChanged.connect(self._on_phase_changed)
         f1.addRow("Phase:", self.phase_combo)

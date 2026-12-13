@@ -5,15 +5,15 @@ Professional Report Engine
 """
 import logging
 from datetime import datetime
-from typing import Dict, Optional
-
-from sqlalchemy import func
+from html import escape as _html_escape
+from typing import Any, Dict, Optional
 
 
 logger = logging.getLogger(__name__)
 
 from core.text_utils import wrap_html, safe_str, fmt_num, not_recorded_text
 from core.operational_time import summarize_time_logs
+from core import report_provenance
 
 
 def _cell(value):
@@ -26,6 +26,38 @@ def _range(low, high, unit=""):
     if low is None or high is None:
         return "—"
     return f"{low}-{high}{unit}"
+
+
+def _composed_surveys(rows):
+    """(stations, trajectory) recomposed from measured MD/Inc/Azi."""
+    from core.well_trajectory import compose_well_trajectory
+    trajectory = compose_well_trajectory(rows)
+    return trajectory.stations, trajectory
+
+
+def station_record(station) -> dict:
+    """One composed station as an export row (stored units: m, deg, deg/30 m)."""
+    return {
+        "MD (m)": station.md, "Inc (deg)": station.inc, "Azi (deg)": station.azi,
+        "TVD (m)": station.tvd, "North (m)": station.north, "East (m)": station.east,
+        "VS (m)": station.vs, "HD (m)": station.hd, "DLS (deg/30m)": station.dls,
+        "Source reports": ", ".join(str(r) for r in station.report_ids),
+    }
+
+
+def survey_provenance_note(trajectory) -> str:
+    """Plain statement of how the exported trajectory was produced."""
+    parts = [
+        f"Recomputed by minimum curvature from {len(trajectory.stations)} distinct stations "
+        f"({trajectory.input_rows} stored rows across daily reports).",
+    ]
+    if trajectory.vs_azimuth is not None:
+        parts.append(f"VS azimuth {trajectory.vs_azimuth:.2f} deg ({trajectory.vs_azimuth_source}).")
+    if trajectory.excluded_rows:
+        parts.append(f"{trajectory.excluded_rows} row(s) excluded for review (missing/invalid angles or "
+                     "conflicting readings at the same MD).")
+    parts.append("Tie-on: first station N = E = 0, TVD = MD x cos(inc). No survey uncertainty model.")
+    return " ".join(parts)
 
 class ReportBranding:
     """تنظیمات برندینگ سازمانی"""
@@ -71,13 +103,7 @@ class DDRReportEngine:
 
             html = self._build_html(data)
 
-            if format == "pdf":
-                return self._save_pdf(html, output_path)
-            elif format == "html":
-                return self._save_html(html, output_path)
-            elif format == "excel":
-                return self._save_excel(data, output_path)
-            return False
+            return report_provenance.emit(self, "ddr", report_id, data, html, output_path, format)
         except Exception as e:
             logger.error(f"DDR generation error: {e}")
             return False
@@ -394,6 +420,10 @@ table {{
     <td class="label">SPP</td><td class="value">{_range(params.get('pump_pressure_min'), params.get('pump_pressure_max'), " psi")}</td>
 </tr>
 </table>"""
+        else:
+            html += f'''
+<div class="section-title">⚙️ Drilling Parameters</div>
+<p class="note">{not_recorded_text("drilling parameter")}</p>'''
 
         # Mud Report
         if mud:
@@ -419,9 +449,13 @@ table {{
     <td class="label">Loss DH</td><td class="value">{fmt_num(mud.get('loss_downhole'),1)} bbl</td>
 </tr>
 </table>"""
+        else:
+            html += f'''
+<div class="section-title">🧪 Mud Properties</div>
+<p class="note">{not_recorded_text("mud")}</p>'''
 
         # 24h Operations
-        html += f"""
+        html += """
 <div class="section-title">🕒 24-Hour Operations</div>
 <table class="data-table">
 <tr>
@@ -451,11 +485,13 @@ table {{
     <td>{desc_html}</td>
 </tr>"""
 
+        if not logs_24:
+            html += f'<tr><td colspan="7">{not_recorded_text("24-hour operations")}</td></tr>'
         html += "</table>"
 
         # Morning Tour
         if logs_m:
-            html += f"""
+            html += """
 <div class="section-title">☀️ Morning Tour</div>
 <table class="data-table">
 <tr>
@@ -475,6 +511,10 @@ table {{
     <td>{wrap_html(log.activity_description)}</td>
 </tr>"""
             html += "</table>"
+        else:
+            html += f'''
+<div class="section-title">☀️ Morning Tour</div>
+<p class="note">{not_recorded_text("morning tour")}</p>'''
 
         # Time Analysis. When no time has been logged the percentages are
         # unknown, not "100% productive / 0% NPT" — render "—" and draw an empty
@@ -516,6 +556,10 @@ table {{
             html += f"""
 <div class="section-title">📝 Operations Summary</div>
 <div class="summary-box">{wrap_html(summary)}</div>"""
+        else:
+            html += f'''
+<div class="section-title">📝 Operations Summary</div>
+<p class="note">{not_recorded_text("operations summary")}</p>'''
 
         # Footer
         html += f"""
@@ -670,38 +714,60 @@ class EOWRReportEngine:
         self.branding = ReportBranding()
 
     def generate(self, well_id: int, output_path: str,
-                 format: str = "pdf") -> bool:
+                 format: str = "pdf", period=None) -> bool:
+        """``period``: ``None`` (whole well) or an inclusive (from, to) date pair (M465); an invalid period fails."""
+        snapshot = self.prepare_snapshot(well_id, period=period)
+        return self.generate_snapshot(snapshot, output_path, format) if snapshot is not None else False
+
+    def prepare_snapshot(self, well_id: int, period=None) -> Optional[Dict[str, Any]]:
+        """Collect report data, rendered HTML and provenance once for a consistent multi-format export."""
         try:
-            data = self._collect_data(well_id)
+            from core import eowr_sections
+
+            period = eowr_sections.parse_period(period)
+            data = self._collect_data(well_id, period=period)
             if not data:
-                logger.warning(
-                    f"No plan data for well {well_id}"
-                )
-                return False
-
-            # EOWR is an actual-history report, not a WellPlan report.
-            # _collect_data has no "plan" key; planning is optional here.
+                logger.warning("No report data for well %s", well_id)
+                return None
+            # EOWR is an actual-history report, not a WellPlan report; planning is optional here.
             html = self._build_html(data, selected_sections=None)
-
-            if format == "pdf":
-                return self._save_pdf(html, output_path)
-            elif format == "html":
-                return self._save_html(html, output_path)
-            elif format == "excel":
-                return self._save_excel(data, output_path, selected_sections=None)
-            return False
+            provenance = report_provenance.prepare_provenance(self, "eowr", well_id, data)
+            return {"well_id": well_id, "data": data, "html": html, "provenance": provenance,
+                    "excel_kwargs": {"selected_sections": None}}
         except Exception as e:
-            logger.error(f"EOWR report error: {e}", exc_info=True)
+            logger.error("EOWR report snapshot error: %s", e, exc_info=True)
+            return None
+
+    def generate_snapshot(self, snapshot: Optional[Dict[str, Any]], output_path: str, format: str = "pdf") -> bool:
+        """Export one prepared snapshot; every package format receives identical data and provenance."""
+        if not isinstance(snapshot, dict) or not all(key in snapshot for key in
+                                                     ("well_id", "data", "html", "provenance")):
+            return False
+        try:
+            return report_provenance.emit(
+                self, "eowr", snapshot["well_id"], snapshot["data"], snapshot["html"], output_path, format,
+                snapshot.get("excel_kwargs") or {"selected_sections": None},
+                prepared_provenance=snapshot["provenance"])
+        except Exception as e:
+            logger.error("EOWR snapshot export error: %s", e, exc_info=True)
             return False
 
-    def _collect_data(self, well_id: int) -> dict:
-        """جمع‌آوری کامل داده‌های یک چاه برای EOWR"""
+    def _collect_data(self, well_id: int, period=None) -> dict:
+        """جمع‌آوری کامل داده‌های یک چاه برای EOWR
+
+        M464-M465: the six source-data sets (bit, BHA, 24 h / morning time logs, material requests, equipment logs)
+        are each read in their own guarded query: a failed table is ``None`` with status ``query-failed`` (the
+        section says so) instead of failing the whole report or reading as "none recorded". With ``period`` only
+        records dated inside it are kept; undated records are excluded and counted (core/eowr_sections.py).
+        """
+        from core import eowr_sections
+        from core import wellbore_stability as stability_method
         from core.database import (
             DailyReport, DrillingParameters, MudReport, BitReport,
             BHAReport, SurveyPoint, CementReport, CasingReport,
             SafetyReport, TimeLog24H, TimeLogMorning,
             LogisticsPersonnel, ServiceCompany, TransportLog,
-            MaterialRequest, EquipmentLog
+            MaterialRequest, EquipmentLog, CalculationCase, Wellbore
         )
         try:
             session = self.db.create_session()
@@ -721,13 +787,27 @@ class EOWRReportEngine:
                     MudReport.well_id == well_id
                 ).order_by(MudReport.report_date).all()
 
-                bit_reports = session.query(BitReport).filter(
-                    BitReport.well_id == well_id
-                ).order_by(BitReport.report_date).all()
+                source_query_status = {}
 
-                bha_reports = session.query(BHAReport).filter(
+                def guarded(key, run):
+                    # a SAVEPOINT isolates the failed read: rolling it back keeps the rows already loaded
+                    try:
+                        with session.begin_nested():
+                            rows = run()
+                    except Exception:
+                        logger.exception("EOWR %s query failed for well %s", key, well_id)
+                        source_query_status[key] = eowr_sections.QUERY_FAILED_STATUS
+                        return None
+                    source_query_status[key] = eowr_sections.AVAILABLE
+                    return rows
+
+                bit_reports = guarded("bit_reports", lambda: session.query(BitReport).filter(
+                    BitReport.well_id == well_id
+                ).order_by(BitReport.report_date, BitReport.id).all())
+
+                bha_reports = guarded("bha_reports", lambda: session.query(BHAReport).filter(
                     BHAReport.well_id == well_id
-                ).order_by(BHAReport.updated_at.desc()).all()
+                ).order_by(BHAReport.id).all())
 
                 surveys = session.query(SurveyPoint).filter(
                     SurveyPoint.well_id == well_id
@@ -745,13 +825,13 @@ class EOWRReportEngine:
                     SafetyReport.well_id == well_id
                 ).order_by(SafetyReport.report_date).all()
 
-                time_logs_24h = session.query(TimeLog24H).join(
+                time_logs_24h = guarded("time_logs_24h", lambda: session.query(TimeLog24H).join(
                     DailyReport, TimeLog24H.report_id == DailyReport.id
-                ).filter(DailyReport.well_id == well_id).all()
+                ).filter(DailyReport.well_id == well_id).all())
 
-                time_logs_morning = session.query(TimeLogMorning).join(
+                time_logs_morning = guarded("time_logs_morning", lambda: session.query(TimeLogMorning).join(
                     DailyReport, TimeLogMorning.report_id == DailyReport.id
-                ).filter(DailyReport.well_id == well_id).all()
+                ).filter(DailyReport.well_id == well_id).all())
 
                 personnel = session.query(LogisticsPersonnel).filter(
                     LogisticsPersonnel.well_id == well_id
@@ -765,13 +845,25 @@ class EOWRReportEngine:
                     TransportLog.well_id == well_id
                 ).all()
 
-                requests = session.query(MaterialRequest).filter(
+                requests = guarded("requests", lambda: session.query(MaterialRequest).filter(
                     MaterialRequest.well_id == well_id
-                ).all()
+                ).all())
 
-                equipment_logs = session.query(EquipmentLog).filter(
+                equipment_logs = guarded("equipment_logs", lambda: session.query(EquipmentLog).filter(
                     EquipmentLog.well_id == well_id
-                ).all()
+                ).all())
+
+                # PF R-18: saved stability calculations are read from immutable cases; never re-evaluated here.
+                stability_case_models = guarded("wellbore_stability_cases", lambda: session.query(CalculationCase)
+                    .filter(CalculationCase.well_id == well_id,
+                            CalculationCase.method == stability_method.METHOD_ID)
+                    .order_by(CalculationCase.created_at, CalculationCase.id).all())
+                wellbore_names = {}
+                try:
+                    wellbore_names = dict(session.query(Wellbore.id, Wellbore.name)
+                                          .filter(Wellbore.well_id == well_id).all())
+                except Exception:
+                    logger.exception("EOWR wellbore-name query failed for stability cases of well %s", well_id)
 
                 # A successful empty query and a failed query are different
                 # facts. Keep query failure explicit while allowing non-cost
@@ -788,6 +880,38 @@ class EOWRReportEngine:
                     cost_records = None
                     cost_query_status = "query-failed"
 
+                # M465: period scope — dated records inside the period only; undated ones are excluded and
+                # counted. Time logs and BHA are dated by their daily report.
+                excluded = {}
+                if period is not None:
+                    def dated(rows, name, attr):
+                        kept_rows, excluded[name] = eowr_sections.filter_period(
+                            rows, period, lambda row: getattr(row, attr, None))
+                        return kept_rows
+
+                    daily_reports = dated(daily_reports, "daily_reports", "report_date")
+                    drilling_params = dated(drilling_params, "drilling_params", "report_date")
+                    mud_reports = dated(mud_reports, "mud_reports", "report_date")
+                    bit_reports = dated(bit_reports, "bit_reports", "report_date")
+                    cement_reports = dated(cement_reports, "cement_reports", "report_date")
+                    casing_reports = dated(casing_reports, "casing_reports", "report_date")
+                    safety_reports = dated(safety_reports, "safety_reports", "report_date")
+                    requests = dated(requests, "requests", "request_date")
+                    equipment_logs = dated(equipment_logs, "equipment_logs", "service_date")
+                    cost_records = dated(cost_records, "cost_records", "cost_date")
+                    stability_case_models = dated(stability_case_models, "wellbore_stability_cases", "created_at")
+                    kept = {r.id for r in daily_reports}
+
+                    def by_report(rows, name):
+                        if rows is None:
+                            return None
+                        excluded[name] = sum(1 for r in rows if r.report_id is None)
+                        return [r for r in rows if r.report_id in kept]
+
+                    time_logs_24h = by_report(time_logs_24h, "time_logs_24h")
+                    time_logs_morning = by_report(time_logs_morning, "time_logs_morning")
+                    bha_reports = by_report(bha_reports, "bha_reports")
+
                 # Derived summaries
                 total_reports = len(daily_reports)
                 final_depth = max(
@@ -797,7 +921,7 @@ class EOWRReportEngine:
                 # NPT / NPT% are unknown when no time has been recorded across
                 # the well, not zero. With recorded time and no NPT rows they are
                 # a real 0.0 / 0%.
-                times = summarize_time_logs(time_logs_24h)
+                times = summarize_time_logs(time_logs_24h or [])
                 total_npt = times["npt_hours"]
                 npt_pct = times["npt_percent"]
 
@@ -827,7 +951,20 @@ class EOWRReportEngine:
                     costs = summarize_costs(cost_records)
                 total_cost = costs["total_actual"]
 
-                return {
+                stability_cases = None if stability_case_models is None else [
+                    {"id": row.id, "well_id": row.well_id, "wellbore_id": row.wellbore_id,
+                     "wellbore": (f"{wellbore_names[row.wellbore_id]} (id {row.wellbore_id})"
+                                  if row.wellbore_id in wellbore_names else
+                                  f"unknown wellbore (id {row.wellbore_id})" if row.wellbore_id else
+                                  "not recorded on case"),
+                     "calculator": row.calculator, "name": row.name, "method": row.method,
+                     "method_version": row.method_version, "scope": stability_method.SCOPE,
+                     "inputs": row.inputs, "results": row.results, "parent_id": row.parent_id,
+                     "note": row.note or "", "created_at": row.created_at}
+                    for row in stability_case_models
+                ]
+                composed_stations, survey_trajectory = _composed_surveys(surveys)
+                data = {
                     "well": well,
                     "sections": sections,
                     "daily_reports": daily_reports,
@@ -835,7 +972,10 @@ class EOWRReportEngine:
                     "mud_reports": mud_reports,
                     "bit_reports": bit_reports,
                     "bha_reports": bha_reports,
-                    "surveys": surveys,
+                    # Stored per-report derived columns are in per-report frames;
+                    # the well trajectory is recomposed from MD/Inc/Azi (M44).
+                    "surveys": composed_stations,
+                    "survey_trajectory": survey_trajectory,
                     "cement_reports": cement_reports,
                     "casing_reports": casing_reports,
                     "safety_reports": safety_reports,
@@ -848,6 +988,11 @@ class EOWRReportEngine:
                     "equipment_logs": equipment_logs,
                     "cost_records": cost_records,
                     "cost_query_status": cost_query_status,
+                    "source_query_status": source_query_status,
+                    "wellbore_stability_query_status": source_query_status.get("wellbore_stability_cases", "available"),
+                    "wellbore_stability_cases": stability_cases,
+                    "period": period,
+                    "period_excluded_undated": excluded,
                     "summary": {
                         "total_reports": total_reports,
                         "final_depth": final_depth,
@@ -863,6 +1008,25 @@ class EOWRReportEngine:
                 }
             finally:
                 session.close()
+
+            # The workspace is a current, read-only whole-well snapshot. It is intentionally not changed to fit
+            # an EOWR date period. Keep an unavailable snapshot explicit without losing the rest of the report.
+            try:
+                from core import well_workspace
+
+                areas = well_workspace.overview(self.db, well_id)
+                data["well_workspace_areas"] = [
+                    {"key": area.key, "title": area.title, "state": area.state, "summary": area.summary}
+                    for area in areas
+                ]
+                data["well_workspace_headline"] = well_workspace.headline(areas)
+                data["well_workspace_query_status"] = "available"
+            except Exception:
+                logger.exception("EOWR well-workspace summary failed for well %s", well_id)
+                data["well_workspace_areas"] = None
+                data["well_workspace_headline"] = ""
+                data["well_workspace_query_status"] = "query-failed"
+            return data
         except Exception as e:
             logger.error(f"EOWR collect data error: {e}")
             return {}
@@ -887,6 +1051,8 @@ class EOWRReportEngine:
         cost_display = format_money(cost_value, s.get("cost_currency"))
 
         well_name = w.get("name", "Unknown Well")
+        from core import eowr_sections
+        scope_label = eowr_sections.period_label(data.get("period"))
         rig_name = w.get("rig_name", "")
         operator = w.get("operator", "")
         field_name = w.get("field_name", "")
@@ -896,7 +1062,6 @@ class EOWRReportEngine:
         daily_reports = data.get("daily_reports", [])
         drilling_params = data.get("drilling_params", [])
         mud_reports = data.get("mud_reports", [])
-        bit_reports = data.get("bit_reports", [])
         surveys = data.get("surveys", [])
         sections = data.get("sections", [])
         cement_reports = data.get("cement_reports", [])
@@ -1020,7 +1185,7 @@ h3 {{
     <div class="title">END OF WELL REPORT</div>
     <div class="subtitle">{well_name}</div>
     <div class="meta">
-        <p><b>Scope:</b> Whole-Well Aggregate</p>
+        <p><b>Scope:</b> {_html_escape(scope_label)}</p>
         <p><b>Field:</b> {field_name}</p>
         <p><b>Operator:</b> {operator}</p>
         <p><b>Client:</b> {client}</p>
@@ -1113,6 +1278,8 @@ h3 {{
 <td>{summary}</td>
 </tr>"""
             html += "</table>"
+        else:
+            html += f'<p class="note">{not_recorded_text("daily report")}</p>'
 
         # Drilling Performance
         html += '<div class="page-break"></div><h1>5. Drilling Performance</h1>'
@@ -1133,6 +1300,8 @@ h3 {{
 <td>{safe_str(p.pump_pressure_max)}</td>
 </tr>"""
             html += "</table>"
+        else:
+            html += f'<p class="note">{not_recorded_text("drilling parameter")}</p>'
 
         # Mud Summary
         html += "<h1>6. Mud Summary</h1>"
@@ -1161,6 +1330,9 @@ h3 {{
 
         # Survey
         html += "<h1>8. Trajectory / Survey</h1>"
+        trajectory = data.get("survey_trajectory")
+        if trajectory is not None and trajectory.input_rows:
+            html += f'<p class="note">{safe_str(survey_provenance_note(trajectory))}</p>'
         if surveys:
             last = surveys[-1]
             html += f"""
@@ -1234,6 +1406,14 @@ East: {fmt_num(last.east, 2, default=None)} m | HD: {fmt_num(last.hd, 2, default
                 "Total Actual Cost: — (no records)</p>"
             )
 
+        # M464: source-data sections (bit, BHA, time logs, requests, equipment) — from stored rows, with sources
+        html += '<div class="page-break"></div>' + eowr_sections.html_sections(eowr_sections.analyse(data))
+        # PF R-18: current whole-well workspace status and stored stability cases (including profile plots).
+        html += eowr_sections.html_integrated_sections(data)
+        # M552: non-destructive data-consistency review (statuses + lineage; nothing is changed)
+        from core import eowr_consistency
+        html += eowr_consistency.html_section(eowr_consistency.analyze(data))
+
         # Footer
         html += f"""
 <div class="footer">
@@ -1290,7 +1470,8 @@ East: {fmt_num(last.east, 2, default=None)} m | HD: {fmt_num(last.hd, 2, default
             # Scope metadata (kept in the summary, never mixed into the
             # engineering data sheets): EOWR aggregates the whole well.
             ws["A3"] = "Scope"
-            ws["B3"] = "Whole-Well Aggregate"
+            from core import eowr_sections
+            ws["B3"] = eowr_sections.period_label(data.get("period"))
             ws["A4"] = "Metric"
             ws["B4"] = "Value"
             ws["A4"].font = header_font
@@ -1331,7 +1512,7 @@ East: {fmt_num(last.east, 2, default=None)} m | HD: {fmt_num(last.hd, 2, default
                 wb, "MudReports", data.get("mud_reports", [])
             )
             self._write_sheet_from_objects(
-                wb, "Surveys", data.get("surveys", [])
+                wb, "Surveys", [station_record(s) for s in data.get("surveys", [])]
             )
             self._write_sheet_from_objects(
                 wb, "Safety", data.get("safety_reports", [])
@@ -1339,12 +1520,136 @@ East: {fmt_num(last.east, 2, default=None)} m | HD: {fmt_num(last.hd, 2, default
             self._write_sheet_from_objects(
                 wb, "Cost", data.get("cost_records") or []
             )
+            # M464: the six source-data sections, the same rows as the report body (a status row when empty)
+            sheets = {key: sheet for key, _title, sheet in eowr_sections.SECTION_SPECS}
+            for res in eowr_sections.analyse(data):
+                self._write_sheet_from_objects(wb, sheets[res.key], eowr_sections.sheet_records(res))
+            # PF R-18: the same workspace/case summaries and frozen profile rows as HTML and JSON.
+            integrated_sheets = {
+                eowr_sections.WORKSPACE_KEY: "Well Workspace",
+                eowr_sections.STABILITY_KEY: "Wellbore Stability",
+            }
+            for res in eowr_sections.integrated_results(data):
+                self._write_sheet_from_objects(wb, integrated_sheets[res.key], eowr_sections.sheet_records(res))
+            profile_records = eowr_sections.stability_profile_records(data)
+            profile_status, profile_detail = eowr_sections.stability_profile_sheet_status(data, profile_records)
+            profile_sheet_rows = list(profile_records)
+            if profile_status != "INCLUDED":
+                profile_sheet_rows.append({"Status": profile_status, "Detail": profile_detail})
+            self._write_sheet_from_objects(wb, "Stability Depth Profile", profile_sheet_rows)
+            input_records = eowr_sections.stability_profile_input_records(data)
+            input_status, input_detail = eowr_sections.stability_profile_sheet_status(
+                data, input_records, inputs=True)
+            input_sheet_rows = list(input_records)
+            if input_status != "INCLUDED":
+                input_sheet_rows.append({"Status": input_status, "Detail": input_detail})
+            self._write_sheet_from_objects(wb, "Stability Profile Inputs", input_sheet_rows)
+            if profile_records:
+                self._add_stability_profile_chart(wb, wb["Stability Depth Profile"], profile_records)
+            from core import eowr_consistency                       # M552: consistency review sheet
+            self._write_sheet_from_objects(wb, "Data Consistency",
+                                           eowr_consistency.sheet_records(eowr_consistency.analyze(data)))
 
             wb.save(output_path)
             return True
         except Exception as e:
             logger.error(f"EOWR Excel save error: {e}")
             return False
+
+    def _add_stability_profile_chart(self, workbook, ws, records) -> None:
+        """Plot frozen numeric profile points in Excel; a closed window is never drawn as an open interval."""
+        from openpyxl.chart import ScatterChart, Reference
+        from openpyxl.chart.series_factory import SeriesFactory
+
+        columns = {cell.value: cell.column for cell in ws[1]}
+        depth_column = columns.get("TVD (m)")
+        if depth_column is None:
+            return
+        chart = ScatterChart()
+        chart.title = "Saved wellbore-stability profiles (stored points)"
+        chart.x_axis.title = "Equivalent mud weight (SG)"
+        chart.y_axis.title = "True vertical depth (m)"
+        chart.y_axis.scaling.orientation = "maxMin"
+        chart.style = 13
+        chart.height, chart.width = 9, 16
+        chart.legend.position = "b"
+        chart.display_blanks = "gap"
+        chart.visible_cells_only = False
+
+        def numeric(value):
+            import math
+
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+        def add_series(start, end, value_column, title):
+            if value_column is None or end < start:
+                return
+            values = [records[row - 2].get(next((name for name, col in columns.items() if col == value_column), ""))
+                      for row in range(start, end + 1)]
+            if not any(numeric(value) for value in values):
+                return
+            series = SeriesFactory(Reference(ws, min_col=value_column, min_row=start, max_row=end),
+                                   Reference(ws, min_col=columns["TVD (m)"], min_row=start, max_row=end),
+                                   title=title)
+            chart.series.append(series)
+
+        def style_markers(series, color, symbol):
+            series.graphicalProperties.line.noFill = True
+            series.marker.symbol, series.marker.size = symbol, 5
+            series.marker.graphicalProperties.solidFill = color
+            series.marker.graphicalProperties.line.solidFill = color
+
+        series_specs = (
+            ("Pore pressure (SG)", "pore pressure", "C0504D", "circle"),
+            ("Shear collapse (SG)", "shear collapse", "ED9B40", "square"),
+            ("Tensile initiation (SG)", "tensile initiation", "58AFC5", "triangle"),
+            ("Shmin (SG)", "Shmin", "337AB7", "diamond"),
+            ("Planned mud weight (SG)", "planned MW", "333333", "x"),
+        )
+        groups = []
+        start, case_id = 2, records[0].get("Case ID")
+        for excel_row, record in enumerate(records[1:], 3):
+            if record.get("Case ID") != case_id:
+                groups.append((case_id, start, excel_row - 1))
+                case_id, start = record.get("Case ID"), excel_row
+        groups.append((case_id, start, len(records) + 1))
+        for group_id, first, last in groups:
+            group_records = records[first - 2:last - 1]
+            name = next((r.get("Case name") for r in group_records if r.get("Case name")), "")
+            label = f"case #{group_id}" + (f" {name}" if name else "")
+            for header, title, color, symbol in series_specs:
+                before = len(chart.series)
+                add_series(first, last, columns.get(header), f"{label} — {title}")
+                if len(chart.series) > before:
+                    style_markers(chart.series[-1], color, symbol)
+        # A hidden helper sheet feeds one horizontal lower-to-upper segment per evaluated open-window depth. Blank
+        # rows break the line after each depth, so neither closed windows nor adjacent depths are bridged or exported
+        # as report data by the per-sheet CSV writer.
+        window_values = []
+        for record in records:
+            depth = record.get("TVD (m)")
+            lower, upper = record.get("Window lower (SG)"), record.get("Window upper (SG)")
+            if record.get("Window open") is True and numeric(depth) and numeric(lower) and numeric(upper):
+                window_values.extend(((lower, depth), (upper, depth), (None, None)))
+        if window_values:
+            chart_data = workbook.create_sheet("Stability Chart Data")
+            chart_data.sheet_state = "hidden"
+            chart_data.append(("Window bar MW (chart data)", "Window bar TVD (chart data)"))
+            for values in window_values:
+                chart_data.append(values)
+            start_row, end_row = 2, len(window_values) + 1
+            window_series = SeriesFactory(
+                Reference(chart_data, min_col=1, min_row=start_row, max_row=end_row),
+                Reference(chart_data, min_col=2, min_row=start_row, max_row=end_row),
+                title="Window bars at stored open depths")
+            window_series.graphicalProperties.line.solidFill = "4E9A51"
+            window_series.graphicalProperties.line.width = 25000
+            window_series.marker.symbol, window_series.marker.size = "circle", 2
+            window_series.marker.graphicalProperties.noFill = True
+            window_series.marker.graphicalProperties.line.noFill = True
+            chart.series.append(window_series)
+        if chart.series:
+            ws.add_chart(chart, "P2")
 
     def _write_sheet_from_objects(self, wb, sheet_name, objects):
         """نوشتن لیست آبجکت ORM در شیت اکسل"""
@@ -1380,13 +1685,7 @@ class NPTReportEngine:
             if not data:
                 return False
             html = self._build_html(data)
-            if format == "pdf":
-                return self._save_pdf(html, output_path)
-            elif format == "html":
-                return self._save_html(html, output_path)
-            elif format == "excel":
-                return self._save_excel(data, output_path)
-            return False
+            return report_provenance.emit(self, "npt", well_id, data, html, output_path, format)
         except Exception as e:
             logger.error(f"NPT report error: {e}")
             return False
@@ -1401,7 +1700,7 @@ class NPTReportEngine:
                 DailyReport, TimeLog24H.report_id == DailyReport.id
             ).filter(
                 DailyReport.well_id == well_id,
-                TimeLog24H.is_npt == True
+                TimeLog24H.is_npt == True  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
             )
             if from_date:
                 query = query.filter(DailyReport.report_date >= from_date)
@@ -1778,13 +2077,7 @@ class CostReportEngine:
             if not data:
                 return False
             html = self._build_html(data)
-            if format == "pdf":
-                return self._save_pdf(html, output_path)
-            elif format == "html":
-                return self._save_html(html, output_path)
-            elif format == "excel":
-                return self._save_excel(data, output_path)
-            return False
+            return report_provenance.emit(self, "cost", well_id, data, html, output_path, format)
         except Exception as e:
             logger.error(f"Cost report error: {e}")
             return False
@@ -2039,13 +2332,7 @@ class PlanReportEngine:
             if not data:
                 return False
             html = self._build_html(data)
-            if format == "pdf":
-                return self._save_pdf(html, output_path)
-            elif format == "html":
-                return self._save_html(html, output_path)
-            elif format == "excel":
-                return self._save_excel(data, output_path)
-            return False
+            return report_provenance.emit(self, "plan", well_id, data, html, output_path, format)
         except Exception as e:
             logger.error(f"Plan report error: {e}")
             return False

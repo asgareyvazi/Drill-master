@@ -21,9 +21,8 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 from enum import Enum
 
-from PySide6.QtCore import *
-from PySide6.QtGui import *
-from PySide6.QtWidgets import *
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +56,8 @@ class ElementType(Enum):
     SLIDING_SLEEVE = "sliding_sleeve"
     SAFETY_VALVE = "safety_valve"
     GAS_LIFT_VALVE = "gas_lift_valve"
+    FLOAT_COLLAR = "float_collar"
+    FLOAT_SHOE = "float_shoe"
     DEPTH_LABEL = "depth_label"
     ANNOTATION = "annotation"
 
@@ -76,11 +77,18 @@ class CasingData:
     # Unknown metallurgy stays "" — never a fabricated grade/connection.
     grade: str = ""
     connection: str = ""
-    weight_ppf: float = 0.0
+    # M205: None = weight not recorded (never 0.0); a placeholder is a rendering matter only.
+    weight_ppf: Optional[float] = None
     cement_top_m: float = 0.0
     cement_bottom_m: float = 0.0
     show_cement: bool = False
     color: str = ""
+    # M184: tubular library binding (core.engineering.reference_binding) - kept only while the values match it.
+    tubular_reference: Optional[dict] = None
+    # M206: the built-in template the values were copied from (core.engineering.value_provenance.preset_record);
+    # kept only while the copied values are unchanged. Where the row came from, for the operator ("" = typed).
+    legacy_preset: Optional[dict] = None
+    value_source: str = ""
 
 
 @dataclass
@@ -103,7 +111,7 @@ class CompletionItem:
     # Missing geometry is None; explicit nonpositive/non-finite source values
     # remain distinguishable from absent source data via od_source_status.
     od_inch: Optional[float] = None
-    length_m: float = 1.0
+    length_m: Optional[float] = None
     label: str = ""
     color: str = ""
     od_source_status: str = ""
@@ -126,16 +134,37 @@ def completion_od_annotation(item: CompletionItem) -> str:
     """User-visible non-scale annotation for an unrecorded completion OD."""
     status = completion_od_status(item.od_inch, item.od_source_status)
     od_note = "OD not recorded" if status == "NOT_RECORDED" else "OD invalid/unusable"
-    label = item.label or {
+    labels = {
         ElementType.PACKER: "Packer",
         ElementType.PERFORATIONS: "Perforations",
         ElementType.BRIDGE_PLUG: "Bridge Plug",
         ElementType.SAND_SCREEN: "Sand Screen",
-    }.get(item.element_type, "Completion")
-    return (
-        f"{label} @ {item.depth_m:.0f}m — {od_note}; "
-        "symbol not to scale"
-    )
+        ElementType.FLOAT_COLLAR: "Float Collar",
+        ElementType.FLOAT_SHOE: "Float Shoe",
+    }
+    label = item.label if item.label and item.label != item.element_type.value else labels.get(
+        item.element_type, "Completion")
+    length_note = _completion_length_note(item)
+    length_suffix = f"; {length_note}" if length_note.startswith("length ") else ""
+    return f"{label} @ {item.depth_m:.0f}m — {od_note}{length_suffix}; symbol not to scale"
+
+
+def _completion_visual_length(item: CompletionItem) -> float:
+    """Visual-only length for drawing an interval; absent/invalid measurements stay absent in the data model."""
+    try:
+        length = float(item.length_m)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return length if math.isfinite(length) and length > 0 else 0.0
+
+
+def _completion_length_note(item: CompletionItem) -> str:
+    if item.length_m is None:
+        return "length not recorded"
+    visual_length = _completion_visual_length(item)
+    if visual_length <= 0:
+        return "length invalid/unusable"
+    return f"{item.depth_m:.0f}-{item.depth_m + visual_length:.0f}m"
 
 
 @dataclass
@@ -224,6 +253,10 @@ class SchematicColors:
     PERFORATION = "#FFD700"        # طلایی
     BRIDGE_PLUG = "#8B008B"        # بنفش تیره
     SAFETY_VALVE = "#006400"       # سبز تیره
+    FLOAT_COLLAR = "#4169E1"
+    FLOAT_SHOE = "#6A5ACD"
+    DEPTH_LABEL = "#008B8B"
+    ANNOTATION = "#D2691E"
 
     XMAS_TREE = "#2F4F4F"          # سبز تیره
     WELLHEAD = "#696969"           # خاکستری
@@ -346,7 +379,6 @@ class WellboreSchematicRenderer:
 
     def _draw_formations(self, painter: QPainter):
         """رندر لایه‌های سازند."""
-        cx = self.get_center_x()
         formation_width = self.config.total_width - self.config.margin_left - self.config.margin_right
 
         for layer in self.schematic.formations:
@@ -796,15 +828,29 @@ class WellboreSchematicRenderer:
     # ==================== Completion ====================
 
     def _draw_completion(self, painter: QPainter):
-        """رندر المنت‌های Completion without fabricating missing dimensions."""
+        """Render typed completion elements without fabricating missing dimensions."""
         needs_od = {
             ElementType.PACKER,
             ElementType.PERFORATIONS,
             ElementType.BRIDGE_PLUG,
             ElementType.SAND_SCREEN,
         }
+        drawable_types = {
+            ElementType.PACKER, ElementType.PERFORATIONS, ElementType.BRIDGE_PLUG, ElementType.SAFETY_VALVE,
+            ElementType.SAND_SCREEN, ElementType.GAS_LIFT_VALVE,
+        }
         for item in self.schematic.completion:
-            if item.element_type in needs_od and not self._has_recorded_od(item.od_inch):
+            if item.element_type in (ElementType.FLOAT_COLLAR, ElementType.FLOAT_SHOE):
+                self._draw_float_equipment(painter, item)
+                continue
+            if item.element_type in (ElementType.DEPTH_LABEL, ElementType.ANNOTATION):
+                self._draw_standalone_annotation(painter, item)
+                continue
+            if item.element_type not in drawable_types:
+                self._draw_generic_completion(painter, item)
+                continue
+            if item.element_type in needs_od and completion_od_status(
+                    item.od_inch, item.od_source_status) != "RECORDED":
                 self._draw_unknown_od_marker(painter, item)
                 continue
             if item.element_type == ElementType.PACKER:
@@ -819,6 +865,66 @@ class WellboreSchematicRenderer:
                 self._draw_sand_screen(painter, item)
             elif item.element_type == ElementType.GAS_LIFT_VALVE:
                 self._draw_gas_lift_valve(painter, item)
+
+    def _draw_float_equipment(self, painter: QPainter, item: CompletionItem):
+        """Draw a schematic-only float collar/shoe glyph; dimensions are not inferred from the icon."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        is_collar = item.element_type == ElementType.FLOAT_COLLAR
+        label = item.label if item.label and item.label != item.element_type.value else \
+            ("Float Collar" if is_collar else "Float Shoe")
+        color = QColor(item.color or (SchematicColors.FLOAT_COLLAR if is_collar else SchematicColors.FLOAT_SHOE))
+        painter.setPen(QPen(color.darker(125), 1.5))
+        painter.setBrush(QBrush(color))
+        if is_collar:
+            painter.drawRect(QRectF(cx - 12, y - 6, 24, 12))
+            painter.setPen(QPen(color.darker(150), 1))
+            painter.drawLine(int(cx - 8), int(y - 2), int(cx + 8), int(y - 2))
+            painter.drawLine(int(cx - 8), int(y + 2), int(cx + 8), int(y + 2))
+        else:
+            path = QPainterPath()
+            path.moveTo(cx - 10, y - 7)
+            path.lineTo(cx + 10, y - 7)
+            path.lineTo(cx + 10, y + 1)
+            path.lineTo(cx + 4, y + 7)
+            path.lineTo(cx - 4, y + 7)
+            path.lineTo(cx - 10, y + 1)
+            path.closeSubpath()
+            painter.drawPath(path)
+            painter.setPen(QPen(color.darker(150), 1))
+            painter.drawLine(int(cx - 5), int(y + 2), int(cx + 5), int(y + 2))
+
+        od_status = completion_od_status(item.od_inch, item.od_source_status)
+        od_note = (f"OD {item.od_inch:g} in recorded" if od_status == "RECORDED" else
+                   "OD not recorded" if od_status == "NOT_RECORDED" else "OD invalid/unusable")
+        length_note = _completion_length_note(item)
+        painter.setFont(QFont(self.config.font_family, max(7, self.config.font_size - 1)))
+        painter.setPen(color)
+        painter.drawText(int(cx + 17), int(y + 4),
+                         f"{label} @ {item.depth_m:.0f}m — {od_note}; {length_note}; symbol not to scale")
+
+    def _draw_standalone_annotation(self, painter: QPainter, item: CompletionItem):
+        """Draw an explicit user-authored depth label or annotation, independent of OD/length data."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        is_depth_label = item.element_type == ElementType.DEPTH_LABEL
+        label = item.label if item.label and item.label != item.element_type.value else \
+            ("Depth label" if is_depth_label else "Annotation")
+        color = QColor(item.color or (SchematicColors.DEPTH_LABEL if is_depth_label else SchematicColors.ANNOTATION))
+        painter.setPen(QPen(color, 1.5))
+        background = self.config.background_color if self.config.dark_mode else "#ffffff"
+        painter.setBrush(QBrush(QColor(background)))
+        if is_depth_label:
+            painter.drawLine(int(cx - 9), int(y), int(cx + 9), int(y))
+            painter.drawLine(int(cx), int(y - 5), int(cx), int(y + 5))
+        else:
+            painter.drawRect(QRectF(cx - 5, y - 5, 10, 10))
+            painter.drawLine(int(cx + 5), int(y), int(cx + 11), int(y - 4))
+        painter.setFont(QFont(self.config.font_family, max(7, self.config.font_size - 1)))
+        painter.setPen(color)
+        text = f"{label} @ {item.depth_m:.0f}m"
+        text_rect = QRectF(cx + 15, y - 13, self.config.total_width - cx - 25, 26)
+        painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter | Qt.TextWordWrap, text)
 
     @staticmethod
     def _has_recorded_od(value):
@@ -847,6 +953,24 @@ class WellboreSchematicRenderer:
             int(cx + 12), int(y + 4), completion_od_annotation(item)
         )
 
+    def _draw_generic_completion(self, painter: QPainter, item: CompletionItem):
+        """Keep an unsupported typed item visible as an annotation, never imply a scaled tool geometry."""
+        cx = self.get_center_x()
+        y = self.depth_to_y(item.depth_m)
+        color = QColor(item.color or "#808080")
+        painter.setPen(QPen(color, 1.5))
+        painter.setBrush(QBrush(QColor(self.config.background_color if self.config.dark_mode else "#ffffff")))
+        painter.drawRect(QRectF(cx - 5, y - 5, 10, 10))
+        od_status = completion_od_status(item.od_inch, item.od_source_status)
+        od_note = {"RECORDED": "OD recorded; symbol not to scale", "NOT_RECORDED": "OD not recorded",
+                   "INVALID": "OD invalid/unusable"}[od_status]
+        length_note = _completion_length_note(item)
+        painter.setFont(QFont(self.config.font_family, self.config.font_size - 1))
+        painter.setPen(color)
+        painter.drawText(int(cx + 12), int(y + 4),
+                         f"{item.label or item.element_type.value} @ {item.depth_m:.0f}m — "
+                         f"{od_note}; {length_note}; symbol not to scale")
+
     def _draw_packer(self, painter: QPainter, item: CompletionItem):
         """رندر Packer."""
         cx = self.get_center_x()
@@ -856,7 +980,7 @@ class WellboreSchematicRenderer:
         od_px = self.od_to_pixels(item.od_inch) / 2
         packer_height = 14
 
-        packer_color = QColor(SchematicColors.PACKER)
+        packer_color = QColor(item.color or SchematicColors.PACKER)
 
         # شکل اصلی (مستطیل با زوایای گرد)
         packer_rect = QRectF(
@@ -893,13 +1017,14 @@ class WellboreSchematicRenderer:
         """رندر Perforations."""
         cx = self.get_center_x()
         y_top = self.depth_to_y(item.depth_m)
-        y_bottom = self.depth_to_y(item.depth_m + item.length_m)
+        visual_length = _completion_visual_length(item)
+        y_bottom = self.depth_to_y(item.depth_m + visual_length)
         height = y_bottom - y_top
 
         if height <= 0:
             height = 20
 
-        perf_color = QColor(SchematicColors.PERFORATION)
+        perf_color = QColor(item.color or SchematicColors.PERFORATION)
         casing_od_px = self.od_to_pixels(item.od_inch) / 2
 
         # خطوط perforation
@@ -943,7 +1068,7 @@ class WellboreSchematicRenderer:
             painter.drawText(
                 int(cx + casing_od_px + 20),
                 int(y_top + height / 2),
-                f"{label}\n{item.depth_m:.0f}-{item.depth_m + item.length_m:.0f}m"
+                f"{label}\n{_completion_length_note(item)}"
             )
 
     def _draw_bridge_plug(self, painter: QPainter, item: CompletionItem):
@@ -952,7 +1077,7 @@ class WellboreSchematicRenderer:
         y = self.depth_to_y(item.depth_m)
         od_px = self.od_to_pixels(item.od_inch) / 2
 
-        color = QColor(SchematicColors.BRIDGE_PLUG)
+        color = QColor(item.color or SchematicColors.BRIDGE_PLUG)
 
         # شکل مثلثی وارونه
         path = QPainterPath()
@@ -985,7 +1110,7 @@ class WellboreSchematicRenderer:
             self.schematic.tubing_od_inch
         ) / 2
 
-        color = QColor(SchematicColors.SAFETY_VALVE)
+        color = QColor(item.color or SchematicColors.SAFETY_VALVE)
         valve_height = 12
         valve_width = tubing_od_px * 2.5
 
@@ -1024,11 +1149,12 @@ class WellboreSchematicRenderer:
         """رندر Sand Screen."""
         cx = self.get_center_x()
         y_top = self.depth_to_y(item.depth_m)
-        y_bottom = self.depth_to_y(item.depth_m + item.length_m)
+        visual_length = _completion_visual_length(item)
+        y_bottom = self.depth_to_y(item.depth_m + visual_length)
         od_px = self.od_to_pixels(item.od_inch) / 2
         height = max(10, y_bottom - y_top)
 
-        color = QColor("#00CED1")  # Dark Turquoise
+        color = QColor(item.color or "#00CED1")  # Dark Turquoise when no color was recorded
 
         # دو خط موازی با الگوی مشبک
         pen = QPen(color, 2.0)
@@ -1051,6 +1177,12 @@ class WellboreSchematicRenderer:
                 int(cx - od_px), yi,
                 int(cx + od_px), yi
             )
+        if self.config.show_labels:
+            painter.setPen(color)
+            painter.setFont(QFont(self.config.font_family, self.config.font_size - 1))
+            painter.drawText(int(cx + od_px + 5), int(y_top + height / 2),
+                             f"{item.label or 'Sand Screen'} @ {item.depth_m:.0f}m — "
+                             f"{_completion_length_note(item)}")
 
     def _draw_gas_lift_valve(self, painter: QPainter, item: CompletionItem):
         """رندر Gas Lift Valve."""
@@ -1060,7 +1192,7 @@ class WellboreSchematicRenderer:
         y = self.depth_to_y(item.depth_m)
         tubing_od_px = self.od_to_pixels(self.schematic.tubing_od_inch) / 2
 
-        color = QColor("#FF8C00")  # Dark Orange
+        color = QColor(item.color or "#FF8C00")  # Dark Orange when no color was recorded
 
         # دایره خارجی
         radius = 8
@@ -1511,6 +1643,10 @@ class WellboreSchematicRenderer:
             ("Cement", SchematicColors.CEMENT),
             ("Packer", SchematicColors.PACKER),
             ("Perfs", SchematicColors.PERFORATION),
+            ("Float Collar", SchematicColors.FLOAT_COLLAR),
+            ("Float Shoe", SchematicColors.FLOAT_SHOE),
+            ("Depth Label", SchematicColors.DEPTH_LABEL),
+            ("Annotation", SchematicColors.ANNOTATION),
         ]
 
         font = QFont(self.config.font_family, self.config.font_size - 2)
@@ -1845,6 +1981,11 @@ class SchematicAutoBuilder:
                     c.get("connection") or c.get("thread") or ""
                 ).strip()
 
+                # M205: the reported weight, or None - never 0.0.
+                weight = _to_float(c.get("weight") if c.get("weight") is not None else c.get("weight_ppf"))
+                if weight is not None and weight <= 0:
+                    weight = None
+
                 schematic.casings.append(CasingData(
                     name=ctype,
                     element_type=element_type,
@@ -1854,6 +1995,8 @@ class SchematicAutoBuilder:
                     bottom_depth_m=to_d,
                     grade=grade,
                     connection=connection,
+                    weight_ppf=weight,
+                    value_source="casing report",
                     # Cement: the casing source carries no cement data,
                     # so none is drawn or persisted.
                     cement_top_m=0.0,
@@ -1950,8 +2093,9 @@ class SchematicAutoBuilder:
                             if depth is None:
                                 depth = _to_float(it.get("depth_m"))
                             # No install depth in the source -> the item's
-                            # position is unknown; nothing is invented.
-                            if depth is None or depth <= 0:
+                            # position is unknown; nothing is invented. An
+                            # explicit surface depth of 0 m remains valid.
+                            if depth is None or depth < 0:
                                 continue
                             # Geometry/metadata: only what the source
                             # reports — no 4.5"/2.0m/"Tubing" defaults.
@@ -1965,13 +2109,18 @@ class SchematicAutoBuilder:
                             label = str(
                                 it.get("name") or it.get("type") or ""
                             ).strip()
-                            elem_type = ElementType.PACKER if "packer" in str(it.get("type", "")).lower() else ElementType.TUBING
+                            raw_type = str(it.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+                            try:
+                                elem_type = ElementType(raw_type)
+                            except ValueError:
+                                # Preserve the original source label, but do not relabel unknown equipment as tubing.
+                                elem_type = ElementType.PACKER if "packer" in raw_type else ElementType.ANNOTATION
                             schematic.completion.append(
                                 CompletionItem(
                                     element_type=elem_type,
                                     depth_m=depth,
                                     od_inch=od,
-                                    length_m=length if length is not None else 0.0,
+                                    length_m=length,
                                     label=label,
                                     color=str(it.get("color") or ""),
                                     od_source_status=od_source_status

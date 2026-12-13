@@ -67,7 +67,9 @@ class FakeHost:
                  uninstall_log_text: str = "", empty_install_dir_on_refusal: bool = False,
                  uninstaller_lock_clears_after: float | None = None,
                  module_import_result: str | None = "succeeded", module_import_error: str = "",
-                 probe_omits_cmdlet: bool = False):
+                 probe_omits_cmdlet: bool = False,
+                 process_probe: dict | None = None, defender_probe: dict | None = None,
+                 system_probe_fails: bool = False):
         self.install_exit_code = install_exit_code
         self.uninstall_exit_code = uninstall_exit_code
         self.product_version = product_version
@@ -93,6 +95,10 @@ class FakeHost:
         self.module_import_result = module_import_result
         self.module_import_error = module_import_error
         self.probe_omits_cmdlet = probe_omits_cmdlet
+        self.process_probe = process_probe
+        self.defender_probe = defender_probe
+        self.system_probe_fails = system_probe_fails
+        self.system_probe_calls = 0
         self.unlaunchable_uninstall_attempts = unlaunchable_uninstall_attempts
         self.unlink_uninstaller_on_refusal = unlink_uninstaller_on_refusal
         self.take_away_install_dir_before_launch = take_away_install_dir_before_launch
@@ -114,6 +120,19 @@ class FakeHost:
             script = argv[-1]
             target = str((environment or {})["DRILLMASTER_TARGET_PATH"])
             assert target, "the queried path must be passed out of band, never interpolated"
+            if "Get-CimInstance Win32_Process" in script or "Get-WinEvent" in script:
+                # The two M42.13 probes.  A host that cannot answer at all is a supported
+                # configuration, not a broken fixture: the point of these knobs is that the
+                # lifecycle conclusion is identical whether they answer or not.
+                self.system_probe_calls += 1
+                if self.system_probe_fails:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="probe unavailable on this host")
+                if "Get-CimInstance Win32_Process" in script:
+                    payload = self.process_probe or {"state": "ok", "matched": 0, "processes": []}
+                else:
+                    payload = self.defender_probe or {"state": "no_events", "events": [],
+                                                      "channel_enabled": True, "window_minutes": 10}
+                return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
             if "Get-Command Get-AuthenticodeSignature" in script:
                 # The capability probe, answered before any file is queried.  The import result and
                 # the command lookup are reported from separate knobs on purpose: a host that says
@@ -284,13 +303,11 @@ def _release(root: Path, *, exe_bytes: bytes = b"installer-bytes", with_zip: boo
     return installer, metadata, digest
 
 
-def _run_module(root: Path, host: FakeHost, **overrides):
-    """`_run` under another name, for tests that need the module as well as the report."""
-    return _run(root, host, **overrides)
-
-
-def _run(root: Path, host: FakeHost, **overrides):
-    module = _evidence_module()
+def _run(root: Path, host: FakeHost, module=None, **overrides):
+    # `module` is injected rather than rebuilt for the tests that have to hook the reader itself: each
+    # call to `_evidence_module()` executes a *fresh* module object, so a monkeypatch installed on one
+    # instance is invisible to the run if the run loads another.
+    module = module or _evidence_module()
     installer, _, digest = _release(root / "release")
     options = {"installer": installer, "expected_sha256": digest, "app_version": "1.0.0",
                "work_root": root / "work", "runner": host, "poll_interval": 0.001,
@@ -806,6 +823,95 @@ def test_a_probe_that_times_out_still_leaves_the_queries_to_answer(tmp_path):
     assert report["files"][0]["raw_status"] == "NotSigned"
 
 
+def test_a_module_path_spelled_any_way_is_still_taken_away():
+    """Windows compares environment names case-insensitively, so the filter has to as well.
+
+    A case-sensitive filter would let `PSMODULEPATH` -- the spelling a differently-cased parent
+    shell writes -- survive into the Windows PowerShell child and reproduce exactly the
+    incompatible-module load this isolation exists to prevent.
+    """
+    module = _evidence_module()
+    for spelling in ("PSModulePath", "PSMODULEPATH", "psmodulepath", "PsModulePath"):
+        cleaned, dropped = module.windows_powershell_environment(
+            {spelling: r"C:\Program Files\PowerShell\7\Modules", "PATH": "/usr/bin"})
+        assert dropped is True, f"{spelling} was not recognised as a module path"
+        assert cleaned == {"PATH": "/usr/bin"}, f"{spelling} survived the filter"
+
+
+def test_windows_powershell_never_starts_with_the_parents_module_path(monkeypatch, tmp_path):
+    """The released root cause, pinned where it can regress.
+
+    Two instrumented Windows runs recorded `cmdlet=missing` together with an import that failed on
+    `System.Security.AccessControl.ObjectSecurity`.  The cause is the launch environment: the
+    workflow runs its steps under PowerShell 7, `os.environ` carries that shell's `PSModulePath`,
+    and Windows PowerShell 5.1 therefore resolves the PowerShell 7 copy of
+    `Microsoft.PowerShell.Security` -- whose type data the 5.1 runtime refuses -- instead of the
+    copy it ships with.  The child environment is the whole fix, so it is what this asserts; the
+    remainder of the parent environment must still reach the child untouched, because the caller's
+    other settings are none of this function's business.
+    """
+    module = _evidence_module()
+    monkeypatch.setenv("PSModulePath",
+                       r"C:\Users\runner\Documents\PowerShell\Modules;C:\Program Files\PowerShell\7\Modules")
+    monkeypatch.setenv("DRILLMASTER_UNRELATED_SETTING", "kept")
+    host = FakeHost()
+    payload = module.run_powershell(module.SIGNING_PROBE_SCRIPT, tmp_path, host, 5)
+    child = host.envs[-1]
+    assert child is not None, "the runner must be handed an environment, not an inherited one by accident"
+    assert not [key for key in child if key.upper() == "PSMODULEPATH"], (
+        "Windows PowerShell must rebuild its own module path, not inherit PowerShell 7's")
+    assert child["DRILLMASTER_UNRELATED_SETTING"] == "kept", "only the module path is this function's business"
+    assert child["DRILLMASTER_TARGET_PATH"] == str(tmp_path), "the target still travels out of band"
+    assert payload["powershell_module_path_isolated"] is True, (
+        "the record must say the isolation ran, so a future cmdlet=missing is attributable")
+
+
+def test_the_isolation_does_not_reach_back_into_the_parent_process(monkeypatch, tmp_path):
+    """The child is isolated; the process that started it is not.
+
+    Removing the variable from `os.environ` would "work" for this one query and then quietly break every
+    other subprocess the same Python process starts afterwards -- including, in a real run, the installer and
+    the uninstaller.  The isolation has to be a property of the child environment this function builds, so the
+    parent environment is asserted to be untouched after the call.
+    """
+    module = _evidence_module()
+    monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+    module.run_powershell(module.SIGNING_PROBE_SCRIPT, tmp_path, FakeHost(), 5)
+    assert os.environ.get("PSModulePath") == r"C:\Program Files\PowerShell\7\Modules", (
+        "the parent's module path must survive; only the child is isolated")
+
+
+def test_a_host_that_never_had_a_module_path_says_so_instead(monkeypatch, tmp_path):
+    """The flag is an observation, not an assumption about what the parent looked like.
+
+    A POSIX host, or a Windows one whose parent never set the variable, has nothing to remove and
+    must not publish that it removed something.
+    """
+    module = _evidence_module()
+    for key in [key for key in os.environ if key.upper() == "PSMODULEPATH"]:
+        monkeypatch.delenv(key, raising=False)
+    host = FakeHost()
+    payload = module.run_powershell(module.VERSION_QUERY_SCRIPT, tmp_path, host, 5)
+    assert payload["powershell_module_path_isolated"] is False
+    assert not [key for key in (host.envs[-1] or {}) if key.upper() == "PSMODULEPATH"]
+
+
+def test_the_signing_record_carries_the_launch_isolation_beside_the_import_result(tmp_path):
+    """A reader of `signing-status.json` must be able to tell an isolated host from an inherited one.
+
+    The two facts are published side by side: whether the Security module imported, and whether the
+    launch environment was the corrected one.  Neither implies the other, which is the same rule the
+    earlier correction applied to the import result and the command lookup.
+    """
+    _, report = _harness_for(tmp_path, "module-path-isolation", signature_cmdlet="missing",
+                             module_import_result="failed",
+                             module_import_error="The following error occurred while loading the "
+                                                 "extended type data file")
+    assert report["harness"]["security_module_import"] == "failed"
+    assert report["harness"]["module_path_isolated"] in (True, False), (
+        "the isolation observation is published on every run, whatever it observed")
+
+
 def test_a_quiet_successful_query_still_reports_its_exit_code(tmp_path):
     """The record carries the status the host returned; a printed payload is not itself a 0.
 
@@ -841,7 +947,7 @@ def test_a_probe_that_reports_no_command_is_not_recorded_as_having_answered(tmp_
     A payload that parses and exits 0 while naming no command told the run nothing; recording that
     as usable would leave a reader to guess whether the probe ran at all.
     """
-    module = _evidence_module()
+    _evidence_module()
     _, report = _harness_for(tmp_path, "probe-answers-nothing", probe_omits_cmdlet=True,
                              signature_status="NotSigned", signature_message="No signature is present.")
     assert report["harness"]["probe_usable"] is False
@@ -1007,6 +1113,34 @@ def test_uninstall_deleting_user_data_is_a_failure(tmp_path):
     _, report = _run(tmp_path, FakeHost(keep_sentinel=False))
     step = _step(report, "user_data_preserved")
     assert step["status"] == "FAIL" and "did not survive uninstall" in step["detail"]
+
+
+def test_the_sentinel_is_written_so_no_platform_translates_its_newline(tmp_path, monkeypatch):
+    """The survival proof is byte for byte, so the write must not go through a text-mode translation.
+
+    ``Path.write_text`` translates "\\n" to the platform's line ending -- on Windows, "\\r\\n" -- while the
+    read that decides whether the sentinel survived is binary and exact, so the sentinel's own bytes failed
+    the comparison on Windows in every lifecycle, real and scripted, whatever the uninstaller did.  The
+    translation is emulated here the way this suite emulates a failing open and a growing log, which is the
+    only way the shared source gate can see a platform behaviour it does not have; what is asserted is the
+    step's verdict as well as the mechanism, so a repair that keeps the text write fails too.
+    """
+    real_write_text = Path.write_text
+    translated: list[str] = []
+
+    def windows_text_write(self, data, *args, **kwargs):
+        if self.name == "sentinel-preserve.txt" and "\r\n" not in data:
+            data = data.replace("\n", "\r\n")
+            translated.append(str(self))
+        return real_write_text(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", windows_text_write)
+    _, report = _run(tmp_path, FakeHost())
+    assert translated == [], (
+        "the sentinel went through a platform-translating write; it wrote " + ", ".join(translated))
+    step = _step(report, "user_data_preserved")
+    assert step["status"] == "PASS", step
+    assert report["status"] == "PASS"
 
 
 def test_executable_query_returning_malformed_output_fails_the_version_step(tmp_path):
@@ -1279,9 +1413,15 @@ def test_the_launch_error_codes_come_from_the_exception(tmp_path):
     assert detail.startswith("PermissionError"), detail
     assert "launch=PermissionError (errno=5,winerror=5)" in detail, detail
     sample = _forensics(report, "launch_error_PermissionError")
-    assert sample["launch_error"] == {"class": "PermissionError", "errno": 5, "winerror": 5,
-                                      "filename": str(target), "filename2": "",
-                                      "message": str(refusal)[:300]}
+    launch_error = dict(sample["launch_error"])
+    # Where the exception was raised is checked as its own fact and then set aside, because the
+    # remaining six fields are the ones the acceptance record's contract names and they are still
+    # compared exactly: this test must not become a subset check just because a field was added.
+    assert launch_error.pop("raised_in").startswith("test_windows_release_evidence.py:"), launch_error
+    assert "-->" not in launch_error.pop("call_chain"), "the call chain is a file:line list, not prose"
+    assert launch_error == {"class": "PermissionError", "errno": 5, "winerror": 5,
+                            "filename": str(target), "filename2": "",
+                            "message": str(refusal)[:300]}
     assert "uninstall_launch_notes" not in report, "a non-retryable refusal must not look like a retry"
 
 
@@ -1368,36 +1508,97 @@ def read_counter(monkeypatch):
     return counter
 
 
-def _failing_open(monkeypatch, target: Path, error: OSError, *, after_first: bool = False):
+class _VisibleOpen:
+    """The host's own Windows reader with the step *before an open* handed to the test.
+
+    Everything else stays real: the create, the identity calls, the final path, the close and the stream
+    all go to the helper the module bound, so the module's judgement is still what is being tested.  What
+    the test gains is the one moment a swap has to happen -- between the caller naming an object and the
+    operating system handing one back.
+    """
+
+    def __init__(self, api, hook):
+        self._api = api
+        self._hook = hook
+
+    def open_handle(self, path, *, directory):
+        replacement = self._hook(Path(path), directory)
+        return self._api.open_handle(path if replacement is None else replacement, directory=directory)
+
+    def __getattr__(self, name):
+        return getattr(self._api, name)
+
+
+def _ride_the_open_the_host_actually_uses(monkeypatch, module, hook) -> str:
+    """Install ``hook(path, directory) -> Path | None`` at the open the *running host's* reader makes.
+
+    A file inside a permitted root is not opened the same way on both platforms, and that difference has
+    already cost this suite its subject once: POSIX walks the components with ``os.open(..., dir_fd=...)``
+    while Windows asks kernel32 for the name through the reader's own ``open_handle``.  A fixture wired
+    only to ``os.open`` therefore fired nowhere on Windows -- four tests whose swap never happened, and
+    whose assertions then reported *that* instead of the behaviour they exist to pin (the Windows gate
+    said so: "the swap has to happen inside the read's own open, or nothing was tested").
+
+    On POSIX this installs nothing and returns the seam the caller's own double rides; on Windows it
+    returns the helper the module will call, so a test can say which seam it used rather than assume one.
+
+    The question asked is the *module's* view of the host -- the same `os.name` check its own `_open_binary`
+    makes -- not this file's, so a test that hands the module a Windows view of the platform gets the seam
+    that view selects.
+    """
+    if getattr(module.os, "name", os.name) != "nt":
+        return "os.open(dir_fd=...)"
+    real = module._win32_api()
+    assert real is not None, ("this host is Windows but the module reports no kernel32 helper, so the "
+                              "reader's own open cannot be intercepted and this test would prove nothing")
+    monkeypatch.setattr(module, "_win32_api", lambda: _VisibleOpen(real, hook))
+    return "kernel32 CreateFileW via _Win32HandleMetadata.open_handle"
+
+
+def _failing_open(monkeypatch, module, target: Path, error: OSError, *, after_first: bool = False):
     """Make the open of one specific path fail, which is the only deterministic way to test a race.
 
-    Both seams are patched because there are two ways the module can reach a file: by name, for a read
-    that claims no boundary, and through the anchored descriptor walk used inside a permitted root --
-    where the object is opened component by component relative to the root, never by the full name.
-    Patching only `io.open` would quietly turn a rooted assertion into a test of a path production no
-    longer takes, which is exactly how a check-then-use bug could survive its own regression test.
+    Every seam the module can reach this file through is patched, because there are three ways it reads:
+    by name for a read that claims no boundary, through the anchored descriptor walk inside a permitted
+    root (where the object is opened component by component relative to the root, never by the full name),
+    and on Windows through kernel32, which has no such walk.  Patching only `io.open` would quietly turn a
+    rooted assertion into a test of a path production no longer takes -- which is exactly how a
+    check-then-use bug could survive its own regression test, and what the gate run showed happening to
+    the Windows branch of this fixture.
     """
     real_open, real_os_open = io.open, os.open
     state = {"seen": 0}
 
+    def fires() -> bool:
+        state["seen"] += 1
+        return not after_first or state["seen"] > 1
+
     def wrapper(file, mode="r", *args, **kwargs):
-        if Path(str(file)) == target and "b" in str(mode):
-            state["seen"] += 1
-            if not after_first or state["seen"] > 1:
-                raise error
+        if Path(str(file)) == target and "b" in str(mode) and fires():
+            raise error
         return real_open(file, mode, *args, **kwargs)
 
     def os_wrapper(file, flags, mode=0o777, *args, **kwargs):
         # the anchored walk names the final component with a `dir_fd`; that is the only moment a rooted
         # read touches this file, so it is the only moment the double fires
-        if "dir_fd" in kwargs and str(file) == target.name:
-            state["seen"] += 1
-            if not after_first or state["seen"] > 1:
-                raise error
+        if "dir_fd" in kwargs and str(file) == target.name and fires():
+            raise error
         return real_os_open(file, flags, mode, *args, **kwargs)
+
+    def windows_hook(path, directory):
+        if directory or path.name != target.name or not fires():
+            return None
+        if isinstance(error, FileNotFoundError):
+            # The object goes away here and the operating system is left to report it, so what gets
+            # tested is the reader's own classification of the create's status -- the same finding the
+            # POSIX seam produces by raising, reached the way this platform reaches it.
+            path.unlink(missing_ok=True)
+            return None
+        raise error
 
     monkeypatch.setattr(io, "open", wrapper)
     monkeypatch.setattr(os, "open", os_wrapper)
+    _ride_the_open_the_host_actually_uses(monkeypatch, module, windows_hook)
     return state
 
 
@@ -1512,7 +1713,7 @@ def test_a_vanished_log_is_recorded_without_replacing_the_launch_error(tmp_path,
     log.write_text("Uninstall process started.\n", encoding="utf-8")
     # the existence check has already happened by the time the sampler opens the file, which is the
     # whole race: the open itself is what reports the file gone
-    seen = _failing_open(monkeypatch, log, FileNotFoundError(2, "No such file or directory"))
+    seen = _failing_open(monkeypatch, module, log, FileNotFoundError(2, "No such file or directory"))
     assert log.is_file() is True
     observed = module._bounded_tail(log, 6)
     assert seen["seen"] == 1, "the read was attempted once, then it was not there"
@@ -1534,7 +1735,7 @@ def test_an_unreadable_log_is_a_different_fact_from_a_missing_one(tmp_path, monk
     module = _evidence_module()
     log = tmp_path / "uninstall.log"
     log.write_text("secret-bearing content\n", encoding="utf-8")
-    _failing_open(monkeypatch, log, PermissionError(13, "Permission denied"))
+    _failing_open(monkeypatch, module, log, PermissionError(13, "Permission denied"))
     refused = module._bounded_tail(log, 6)
     assert refused["state"] == "unreadable" and refused["bytes_read"] == 0
     assert "PermissionError" in refused["reason"] and "errno=13" in refused["reason"]
@@ -1588,7 +1789,7 @@ def test_a_refusal_that_embeds_a_credential_in_its_message_stays_out_of_the_reco
     log = tmp_path / "install.log"
     log.write_text("Setup process started.\n", encoding="utf-8")
     token = "Super-Secret-TOKEN-9dbe6357c1c54954"
-    _failing_open(monkeypatch, log, PermissionError(13, f"blocked by https://user:{token}@host/blob?sig=x"))
+    _failing_open(monkeypatch, module, log, PermissionError(13, f"blocked by https://user:{token}@host/blob?sig=x"))
     observed = module._bounded_tail(log, 6, permitted_root=None)
     assert observed["state"] == "unreadable" and observed["bytes_read"] == 0
     assert "PermissionError" in observed["reason"] and "errno=13" in observed["reason"]
@@ -1882,16 +2083,30 @@ def test_a_sentinel_swapped_for_an_outside_link_does_not_certify_user_data(tmp_p
     outside.write_text("DRILLMASTER-LIFECYCLE-SENTINEL-PRESERVE\n", encoding="utf-8")
     state = {"swapped": 0}
 
+    def swap_once():
+        state["swapped"] += 1
+        target = tmp_path / "work" / "userdata" / "sentinel-preserve.txt"
+        target.unlink(missing_ok=True)
+        target.symlink_to(outside)
+
     def os_wrapper(file, flags, mode=0o777, *args, **kwargs):
         if "dir_fd" in kwargs and str(file) == "sentinel-preserve.txt" and not state["swapped"]:
-            state["swapped"] += 1
-            target = tmp_path / "work" / "userdata" / "sentinel-preserve.txt"
-            target.unlink(missing_ok=True)
-            target.symlink_to(outside)
+            swap_once()
         return real_os_open(file, flags, mode, *args, **kwargs)
 
+    def windows_hook(path, directory):
+        # The same swap, reached through the open this host's reader performs: on Windows there is no
+        # descriptor walk for `os.open` to intercept, and a fixture wired only to that seam left this
+        # test asserting a swap that had not happened ("the lifecycle never reached the sentinel read it
+        # was supposed to anchor" -- the Windows gate's own words).
+        if not directory and path.name == "sentinel-preserve.txt" and not state["swapped"]:
+            swap_once()
+        return None
+
     monkeypatch.setattr(os, "open", os_wrapper)
-    module, report = _run_module(tmp_path, FakeHost())
+    module = _evidence_module()
+    _ride_the_open_the_host_actually_uses(monkeypatch, module, windows_hook)
+    _, report = _run(tmp_path, FakeHost(), module=module)
     assert state["swapped"] == 1, "the lifecycle never reached the sentinel read it was supposed to anchor"
     assert report["status"] == "FAIL"
     step = _step(report, "user_data_preserved")
@@ -2089,15 +2304,20 @@ def test_published_diagnostics_never_carry_a_credential_value(tmp_path, monkeypa
     )
 
 
-def test_the_query_capability_is_published_alongside_the_verdict(tmp_path):
+def test_the_query_capability_is_published_alongside_the_verdict(tmp_path, monkeypatch):
     module = _evidence_module()
+    # The isolation observation is a fact about the environment this test runs in, so the test
+    # fixes that environment instead of asserting whichever host it happened to land on: the
+    # harness pin below stays an exact set, and it stays deterministic.
+    for key in [key for key in os.environ if key.upper() == "PSMODULEPATH"]:
+        monkeypatch.delenv(key, raising=False)
     _, metadata, _ = _release(tmp_path / "release")
     report = module.run_signing(release_metadata_path=metadata, runner=FakeHost())
     assert report["harness"] == {"query_command": "available", "cmdlet_available": True,
                                 "powershell_version": "5.1.20348.2402",
                                 "signature_command_module": "Microsoft.PowerShell.Security",
                                 "security_module_import": "succeeded", "probe_usable": True,
-                                "probe_exit_code": 0}
+                                "probe_exit_code": 0, "module_path_isolated": False}
 
 
 def test_a_host_without_the_cmdlet_records_one_cause_for_every_file(tmp_path, monkeypatch):
@@ -2321,14 +2541,15 @@ def test_a_not_run_record_stays_degenerate(tmp_path, mutation, fragment):
 # --- M42.9: handle-anchored confinement, a ceiling that cannot be raised, boundary truth ----------------
 
 
-def _swapping_open(monkeypatch, target: Path, replacement: Path):
+def _swapping_open(monkeypatch, module, target: Path, replacement: Path):
     """Re-point `target` at `replacement` at the exact moment the reader tries to open it.
 
     No sleeps and no threads: the swap is performed by the test double, inside the open call itself, so the
-    window between "the name was checked" and "the object was opened" is opened on demand.  Both seams are
-    hooked because the two designs open differently -- the reader that this mission replaced looked the full
-    name up through `io.open`, while the anchored reader opens the final component relative to the root's
-    descriptor -- and a fixture wired to only one of them would silently prove nothing when the design moved.
+    window between "the name was checked" and "the object was opened" is opened on demand.  Every seam the
+    reader can open this file through is hooked, for the reason :func:`_ride_the_open_the_host_actually_uses`
+    gives: POSIX opens the final component relative to the root's descriptor, Windows asks kernel32 for the
+    name -- and a fixture wired to only one of them fires nowhere on the other platform, which leaves the
+    assertions below reporting that the swap never happened instead of what the reader did about it.
 
     The returned dict counts swaps and, separately, every attempt to open `replacement` by name, so "the
     outside file was never touched" is a measurement rather than an inference from a reason string.
@@ -2359,8 +2580,19 @@ def _swapping_open(monkeypatch, target: Path, replacement: Path):
             state["outside_opens"] += 1
         return real_os_open(file, flags, mode, *args, **kwargs)
 
+    def windows_hook(path, directory):
+        # The name is re-pointed with a real symbolic link even here: the Windows reader opens the name it
+        # was given once and judges the handle afterwards, so a link planted at this instant is exactly the
+        # object it must refuse -- and refusing it is what the test then requires it to have done.
+        if not directory and path.name == target.name:
+            swap_once()
+        elif path.name == replacement.name:
+            state["outside_opens"] += 1
+        return None
+
     monkeypatch.setattr(io, "open", io_wrapper)
     monkeypatch.setattr(os, "open", os_wrapper)
+    _ride_the_open_the_host_actually_uses(monkeypatch, module, windows_hook)
     return state
 
 
@@ -2380,14 +2612,21 @@ def test_a_log_replaced_between_the_check_and_the_open_is_never_consumed(tmp_pat
     log.write_text("IN-ROOT setup line\n", encoding="utf-8")
     sentinel = tmp_path / "host-secret.log"
     sentinel.write_text("DO-NOT-PUBLISH outside credential content\n", encoding="utf-8")
-    swap = _swapping_open(monkeypatch, log, sentinel)
+    swap = _swapping_open(monkeypatch, module, log, sentinel)
 
     observed = module._bounded_tail(log, 6, permitted_root=root)
 
     assert swap["swapped"] == 1, "the swap has to happen inside the read's own open, or nothing was tested"
     assert observed["state"] == "skipped_unsafe_path", observed
     assert observed["tail"] == "" and observed["bytes_read"] == 0
-    assert "symbolic link" in observed["reason"]
+    if os.name == "nt":
+        # The Windows reader has no component walk to refuse in: it opened the name once and asked the
+        # handle where it really lives, so the refusal names the object that was reached -- the outside
+        # path -- rather than a link.  Either sentence is the same finding, and only one of them can be
+        # written by the host that produced it.
+        assert "resolves outside the permitted evidence root" in observed["reason"], observed["reason"]
+    else:
+        assert "symbolic link" in observed["reason"], observed["reason"]
     assert "DO-NOT-PUBLISH" not in json.dumps(observed), "outside content reached the published record"
     assert read_counter["bytes"] == 0, "a refused observation must not have consumed a single byte"
     assert swap["outside_opens"] == 0, "the sentinel was never even opened, by name or otherwise"
@@ -2416,7 +2655,7 @@ def test_the_uninstaller_digest_never_becomes_a_hash_of_the_object_the_name_reac
     exe.write_bytes(b"REAL-UNINSTALLER-BYTES")
     sentinel = tmp_path / "other.exe"
     sentinel.write_bytes(b"DO-NOT-PUBLISH")
-    swap = _swapping_open(monkeypatch, exe, sentinel)
+    swap = _swapping_open(monkeypatch, module, exe, sentinel)
 
     observed = module._observed_path(exe, hash_file=True, permitted_root=root)
 
@@ -2436,13 +2675,28 @@ def test_the_uninstaller_digest_never_becomes_a_hash_of_the_object_the_name_reac
     real_os_open = os.open
     state = {"swapped": 0}
 
+    def swap_regular_file_once():
+        if state["swapped"]:
+            return
+        state["swapped"] += 1
+        os.replace(second, exe)
+
     def os_wrapper(file, flags, mode=0o777, *args, **kwargs):
         if "dir_fd" in kwargs and str(file) == exe.name and not state["swapped"]:
-            state["swapped"] += 1
-            os.replace(second, exe)
+            swap_regular_file_once()
         return real_os_open(file, flags, mode, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", os_wrapper)
+
+    def windows_hook(path, directory):
+        # Same moment, reached through the open this host's reader actually performs: a different regular
+        # file takes the name between the stat and the create, and the digest must still describe the
+        # object the handle reached.
+        if not directory and path.name == exe.name:
+            swap_regular_file_once()
+        return None
+
+    _ride_the_open_the_host_actually_uses(monkeypatch, module, windows_hook)
     after = module._observed_path(exe, hash_file=True, permitted_root=root)
     assert state["swapped"] == 1
     assert after["hash_state"] == "hashed"
@@ -2520,6 +2774,71 @@ def test_the_root_itself_is_part_of_the_anchor(tmp_path):
     assert "DO-NOT-PUBLISH" not in json.dumps(observed)
 
 
+def test_the_root_identity_survives_work_done_inside_the_root(tmp_path):
+    """The identity that anchors every read is the directory *object*, so its contents may change underneath it.
+
+    Windows identity is the volume serial with the file index, and the lifecycle depends on exactly that:
+    the run creates `install/`, writes logs, and empties the tree again *inside* the work root, and every
+    later read re-derives the root's identity and compares it against the one captured at the start.  An
+    identity that drifted with the directory's own timestamps -- which is what a short
+    BY_HANDLE_FILE_INFORMATION declaration turned it into -- refused those reads as if the root had been
+    swapped, and a lifecycle that had passed every step reported a user-data sentinel that "did not survive"
+    an uninstall it had in fact survived.  This runs on the Windows job too, where the native identity is
+    what is being asked.
+    """
+    module = _evidence_module()
+    root = tmp_path / "work"
+    root.mkdir()
+    log = root / "install.log"
+    log.write_text("Setup process started.\n", encoding="utf-8")
+    captured = module._directory_identity(root)
+    assert captured is not None
+
+    (root / "install").mkdir()
+    (root / "install" / "DrillMaster.exe").write_bytes(b"installed executable")
+    (root / "userdata").mkdir()
+    (root / "userdata" / "sentinel-preserve.txt").write_text("DRILLMASTER-LIFECYCLE-SENTINEL-PRESERVE\n",
+                                                             encoding="utf-8")
+    log.write_text(log.read_text(encoding="utf-8") + "Setup process finished.\n", encoding="utf-8")
+
+    assert module._directory_identity(root) == captured, (
+        "the root's identity describes the directory object, not the times its contents changed")
+    observed = module._bounded_tail(log, 6, permitted_root=root, root_identity=captured)
+    assert observed["state"] == "complete" and observed["bytes_read"] > 0, (
+        "work done inside the root must not invalidate the root's own identity")
+
+
+def test_the_uninstall_log_read_re_validates_the_work_root_identity(tmp_path):
+    """The uninstaller's own log is read inside the run's root, so it re-checks *which* root that is.
+
+    `_uninstall` runs after the install tree has been emptied and takes the work root from
+    `install_dir.parent`; that path is the boundary by construction, but "the directory this run created"
+    is the identity, not the name, and this is the last read a lifecycle performs.  A read that skipped the
+    comparison would be confined to whatever the path denotes at that moment -- the substitution every
+    other anchored read refuses -- so the same refusal has to cover it.  `unins000.exe` here is the real
+    scripted stand-in, so the log the assertion reads is the one the fake uninstaller wrote.
+    """
+    module = _evidence_module()
+    work = tmp_path / "work"
+    install_dir = work / "install"
+    install_dir.mkdir(parents=True)
+    log = work / "uninstall.log"
+
+    evidence = {"diagnostics": {}}
+    module._uninstall(install_dir / "unins000.exe", log, install_dir, FakeHost(), 30, 0.001, 0.0, evidence,
+                      root_identity=module._directory_identity(work))
+    assert "Uninstall process started." in evidence["diagnostics"]["uninstall_log"], (
+        "the run's own work root has to be readable, or the identity check is not a check but a shutdown")
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    replaced = {"diagnostics": {}}
+    module._uninstall(install_dir / "unins000.exe", log, install_dir, FakeHost(), 30, 0.001, 0.0, replaced,
+                      root_identity=module._directory_identity(elsewhere))
+    assert replaced["diagnostics"]["uninstall_log"] == "", (
+        "a log under a root that is not the one this run created must be refused, not read")
+
+
 def test_the_windows_confinement_rule_is_decided_on_handle_metadata_not_on_following_links():
     """Windows has no descriptor-relative open, so the verdict is computed from what the handle reports.
 
@@ -2560,6 +2879,330 @@ def test_the_windows_confinement_rule_is_decided_on_handle_metadata_not_on_follo
     assert verdict("", root, object_kind="disk", same_volume=True, is_reparse=False)[0] == "skipped_unsafe_path"
 
 
+class _DevicePathKernel32:
+    r"""The kernel32 questions in the spelling Windows answers them with, over files that exist here.
+
+    A device namespace cannot be mounted on this host, so this fixture renames rather than copies: the files
+    it opens are the real ones, and only the *final path* it reports -- the single answer the containment
+    comparison is built on -- is the Windows form (``\\?\C:\...``).  A fixture that reported the POSIX path
+    could not tell a correct join from a doubled-separator one, and a doubled separator is what refused
+    every anchored read on the first Windows runs to reach that comparison.
+    """
+
+    def __init__(self, device_paths: dict[Path, str]):
+        self.device_paths = {str(path): device for path, device in device_paths.items()}
+        self.handles: dict[int, tuple[str, Path]] = {}
+        self.closed: list[int] = []
+        self.next_handle = 0x1000
+        # Plain function objects per instance, for the same reason the ABI fixture uses them: the helper
+        # assigns ``restype``/``argtypes`` to every call it binds, and a bound method refuses that.
+        self.CreateFileW = lambda *args: self._create(*args)
+        self.CloseHandle = lambda handle: self._close(handle)
+        self.GetFileType = lambda handle: 1  # FILE_TYPE_DISK
+        self.GetFinalPathNameByHandleW = lambda *args: self._final_path(*args)
+        self.GetFileInformationByHandle = lambda handle, pointer: self._information(handle, pointer)
+
+    def _create(self, path, access, share, security, disposition, flags, template):
+        key = str(path)
+        if key not in self.device_paths:
+            return 0  # CreateFileW's "no such file": the helper reads a falsy handle as a refusal
+        self.next_handle += 0x10
+        self.handles[self.next_handle] = (self.device_paths[key], Path(key))
+        return self.next_handle
+
+    def _close(self, handle):
+        self.closed.append(handle)
+        self.handles.pop(handle, None)
+
+    def _final_path(self, handle, buffer, length, flags):
+        text, _ = self.handles.get(handle, ("", None))
+        buffer.value = text
+        return len(text)
+
+    def _information(self, handle, pointer):
+        import ctypes
+        import struct
+
+        _, path = self.handles[handle]
+        image = bytearray(52)
+        struct.pack_into("<I", image, 0, 0x00000080)          # FILE_ATTRIBUTE_NORMAL
+        struct.pack_into("<I", image, 28, 0x7A11CE55)         # dwVolumeSerialNumber
+        size = path.stat().st_size
+        struct.pack_into("<I", image, 32, size >> 32)         # nFileSizeHigh
+        struct.pack_into("<I", image, 36, size & 0xFFFFFFFF)  # nFileSizeLow
+        struct.pack_into("<I", image, 44, 0x0000ABCD)         # nFileIndexHigh
+        struct.pack_into("<I", image, 48, 0x0000EF01)         # nFileIndexLow
+        ctypes.memmove(pointer, bytes(image), 52)
+        return 1
+
+
+class _PosixOsfHandle:
+    """``msvcrt``'s descriptor calls, backed by a real descriptor, so the bytes read are real bytes.
+
+    Attaching the validated handle is what turns it into the stream the content comes from; stubbing that
+    out would leave the read asserted only up to the point where the module stops using kernel32.
+    """
+
+    def __init__(self, kernel32: _DevicePathKernel32):
+        self.kernel32 = kernel32
+
+    def open_osfhandle(self, handle, flags):
+        _, path = self.kernel32.handles[int(handle)]
+        return os.open(path, os.O_RDONLY)
+
+    def close(self, descriptor):
+        os.close(descriptor)
+
+
+def test_the_expected_device_path_is_joined_with_exactly_one_separator():
+    """The expectation is compared character for character, so the separator is pinned rather than implied."""
+    module = _evidence_module()
+    assert module._join_device_path("\\\\?\\C:\\work", ["logs", "drillmaster.log"]) == (
+        "\\\\?\\C:\\work\\logs\\drillmaster.log")
+    # a directory's final path may or may not carry a trailing separator; both spellings join the same way
+    assert module._join_device_path("\\\\?\\C:\\work\\", ["logs"]) == "\\\\?\\C:\\work\\logs"
+    assert module._join_device_path("C:\\", []) == "C:" and module._join_device_path("", ["a"]) == "\\a"
+
+
+def test_the_anchored_windows_open_accepts_the_object_the_name_denotes(tmp_path, monkeypatch):
+    """The joined expectation has to be the spelling the handle reports, or every Windows read is refused.
+
+    The containment decision compares the path ``GetFinalPathNameByHandleW`` reports for the opened object
+    against the permitted root's own final path with the caller's components appended.  Those components are
+    joined with one separator; with a doubled one the expectation was a path no handle can report, and every
+    anchored read on Windows -- installer log, uninstall log, smoke log, the user-data sentinel, the
+    uninstaller digest -- was refused as "a different object ... through a link", while the same code passed
+    on this host, where the branch is never entered.  That is what the first Windows run of this comparison
+    produced: 35 failures, every one of them waiting on a read inside the permitted root.
+    """
+    module = _evidence_module()
+    root = tmp_path / "work"
+    root.mkdir()
+    log = root / "uninstall.log"
+    log.write_bytes(b"Uninstall process finished.\n")  # bytes, so the object holds exactly these bytes on
+    #                                                   every host: a text write would put CRLF on the
+    #                                                   Windows runner and the comparison below would be
+    #                                                   measuring the platform's newline, not the reader
+    device_root = "\\\\?\\C:\\runner\\temp\\work"
+    kernel32 = _DevicePathKernel32({root: device_root, log: f"{device_root}\\uninstall.log"})
+    monkeypatch.setattr(module, "_win32_api", lambda: module._Win32HandleMetadata(kernel32))
+    monkeypatch.setitem(sys.modules, "msvcrt", _PosixOsfHandle(kernel32))
+
+    stream, meta = module._open_binary_windows(log, root, None)
+    with stream:
+        assert stream.read() == b"Uninstall process finished.\n"
+    assert meta["confinement"].startswith("anchored: opened once"), meta["confinement"]
+    assert meta["size"] == log.stat().st_size
+    assert meta["object_identity"] == [0x7A11CE55, (0x0000ABCD << 32) | 0x0000EF01]
+
+    # The refusal this comparison exists for still happens: content inside the root that is not the object
+    # the name denotes is refused, never read.
+    elsewhere = _DevicePathKernel32({root: device_root, log: f"{device_root}\\other\\uninstall.log"})
+    monkeypatch.setattr(module, "_win32_api", lambda: module._Win32HandleMetadata(elsewhere))
+    monkeypatch.setitem(sys.modules, "msvcrt", _PosixOsfHandle(elsewhere))
+    with pytest.raises(module.AnchorRefusal) as refusal:
+        module._open_binary_windows(log, root, None)
+    assert refusal.value.state == "skipped_unsafe_path" and "link was followed" in refusal.value.reason
+
+
+class _HostNamedWindows:
+    """The `os` module with one field answered differently: the reader's own platform check.
+
+    Patching `os.name` itself is not available -- `pathlib` picks its flavour class from it at call time, so
+    on this host every `Path(...)` in the interpreter, pytest's own error reporting included, would become a
+    WindowsPath and raise.  This forwards every attribute to the real module and answers only the question
+    the reader's branch asks, which is what a test needs and nothing more.
+    """
+
+    name = "nt"
+
+    def __getattr__(self, attribute):
+        return getattr(os, attribute)
+
+
+def test_the_race_fixtures_fire_inside_the_open_the_reader_actually_makes(tmp_path, monkeypatch):
+    """The seam the Windows halves of the race fixtures ride, exercised where it can be.
+
+    Those fixtures hook `os.open(dir_fd=...)` on this host and the reader's own `open_handle` on Windows, and
+    the source gate cannot run the Windows half of that.  What it can run is the wiring, and the wiring is
+    where this went wrong: a hook that never fires leaves the assertions reporting that nothing happened,
+    which the Windows gate then read as the tests failing to prove their subject.  So with the reader taking
+    its Windows branch -- pointed at the scripted device-path helper -- the hook must fire at the reader's
+    open, the path it returns must be the object that actually gets opened, and an error it raises must
+    arrive at the module as the state that error means.
+    """
+    module = _evidence_module()
+    root = tmp_path / "work"
+    root.mkdir()
+    log = root / "uninstall.log"
+    log.write_bytes(b"IN-ROOT setup line\n")
+    other = root / "other.log"
+    other.write_bytes(b"ANOTHER OBJECT\n")
+    device_root = "\\\\?\\C:\\runner\\temp\\work"
+    kernel32 = _DevicePathKernel32({root: device_root, log: f"{device_root}\\uninstall.log",
+                                   other: f"{device_root}\\other.log"})
+    monkeypatch.setattr(module, "os", _HostNamedWindows())  # the reader's branch check, not a stand-in for it
+    monkeypatch.setitem(sys.modules, "msvcrt", _PosixOsfHandle(kernel32))
+    monkeypatch.setattr(module, "_win32_api", lambda: module._Win32HandleMetadata(kernel32))
+
+    seen: list[tuple[str, bool]] = []
+
+    def redirect(path, directory):
+        seen.append((path.name, directory))
+        return other if path.name == "uninstall.log" else None
+
+    seam = _ride_the_open_the_host_actually_uses(monkeypatch, module, redirect)
+    assert seam == "kernel32 CreateFileW via _Win32HandleMetadata.open_handle"
+    observed = module._bounded_tail(log, 6, permitted_root=root)
+    assert seen and seen[-1] == ("uninstall.log", False), (
+        "the hook has to fire at the reader's own open of the named object, not at the root's")
+    assert observed["state"] == "skipped_unsafe_path", observed
+    assert observed["bytes_read"] == 0 and observed["tail"] == ""
+    assert "the named path reached a different object" in observed["reason"], observed["reason"]
+    assert "ANOTHER OBJECT" not in json.dumps(observed)
+
+    def refuse(path, directory):
+        if not directory and path.name == "uninstall.log":
+            raise FileNotFoundError(2, "No such file or directory")
+        return None
+
+    _ride_the_open_the_host_actually_uses(monkeypatch, module, refuse)
+    vanished = module._bounded_tail(log, 6, permitted_root=root)
+    assert vanished["state"] == "absent" and vanished["bytes_read"] == 0, vanished
+
+
+class _ScriptedKernel32:
+    """The kernel32 subset the handle-metadata helper binds, without a Windows host.
+
+    A real ``ctypes.windll.kernel32`` does not exist here, so the fixture answers the calls the helper
+    makes and records what was declared on it.  ``GetFileInformationByHandle`` copies an ABI-shaped image
+    of ``BY_HANDLE_FILE_INFORMATION`` into the buffer the helper passes, bounded by that helper's own
+    declaration: a declaration that is too small then fails an assertion instead of corrupting this
+    process the way it corrupted the Windows runner's.
+    """
+
+    def __init__(self, image: bytes, declared_size: int):
+        self.image = image
+        self.declared_size = declared_size
+        self.information_bytes_written = 0
+        # Plain function objects stored on the instance, not bound methods: the helper assigns
+        # ``restype``/``argtypes`` to every one of these, exactly as it does to kernel32's own entries.
+        self.CreateFileW = lambda *args: 0x1234
+        self.CloseHandle = lambda handle: None
+        self.GetFileType = lambda handle: 1
+        self.GetFinalPathNameByHandleW = lambda *args: 0
+        self.GetFileInformationByHandle = lambda handle, pointer: self._write_information(handle, pointer)
+
+    def _write_information(self, handle, pointer):
+        import ctypes
+
+        size = min(len(self.image), self.declared_size)
+        ctypes.memmove(pointer, self.image[:size], size)
+        self.information_bytes_written = size
+        return 1
+
+
+def test_the_handle_metadata_declaration_is_the_structure_the_windows_abi_writes():
+    """``GetFileInformationByHandle`` fills 52 bytes, so both the size and the offsets have to match it.
+
+    The defect this pins is not cosmetic.  A declaration that listed only the fields this module consumes
+    was 24 bytes, so the kernel wrote 28 bytes past the end of the ctypes object -- into the interpreter's
+    own heap -- and the fault appeared at whatever allocation came next: on four consecutive Windows gate
+    runs that was redaction, traceback formatting, and JUnit recording, none of which can fault on their
+    own.  The offsets matter for the second half of the same defect: with the short declaration
+    ``nFileIndexHigh`` read a timestamp, so the identity every anchored read compares the root against
+    changed whenever the directory did, which refused reads that were inside the boundary.
+    """
+    import ctypes
+
+    module = _evidence_module()
+    struct_type = module._by_handle_file_information(ctypes)
+    assert ctypes.sizeof(struct_type) == 52, "the Windows ABI writes the whole structure"
+    assert {name: getattr(struct_type, name).offset for name, _ in struct_type._fields_} == {
+        "dwFileAttributes": 0, "ftCreationTime": 4, "ftLastAccessTime": 12, "ftLastWriteTime": 20,
+        "dwVolumeSerialNumber": 28, "nFileSizeHigh": 32, "nFileSizeLow": 36, "nNumberOfLinks": 40,
+        "nFileIndexHigh": 44, "nFileIndexLow": 48,
+    }, "every field of BY_HANDLE_FILE_INFORMATION, in ABI order"
+    # the widths are fixed-width, not the host's `unsigned long`, or the layout would differ per host
+    assert [name for name, field_type in struct_type._fields_ if field_type is ctypes.c_uint32] == [
+        "dwFileAttributes", "dwVolumeSerialNumber", "nFileSizeHigh", "nFileSizeLow", "nNumberOfLinks",
+        "nFileIndexHigh", "nFileIndexLow",
+    ], "the DWORD fields are 32-bit on every host this gate runs on"
+    for name, field_type in struct_type._fields_:
+        if field_type is not ctypes.c_uint32:  # the three FILETIME fields
+            assert [inner[0] for inner in field_type._fields_] == ["dwLowDateTime", "dwHighDateTime"], name
+            assert all(inner[1] is ctypes.c_uint32 for inner in field_type._fields_), name
+
+
+def test_a_declaration_that_disagrees_with_the_abi_is_refused_instead_of_used(monkeypatch):
+    """A wrong declaration has to cost a read, never the run: the factory refuses it and the path fails closed."""
+    import ctypes
+
+    module = _evidence_module()
+    monkeypatch.setattr(module, "_WIN32_HANDLE_METADATA_FIELDS",
+                        tuple(field for field in module._WIN32_HANDLE_METADATA_FIELDS
+                              if field[0] != "nNumberOfLinks"))
+    with pytest.raises(ValueError, match="must be 52 bytes"):
+        module._by_handle_file_information(ctypes)
+
+
+def test_the_handle_metadata_reads_the_file_index_and_never_a_timestamp():
+    """The identity is the volume serial with the file index, read by offset -- not the FILETIMEs next to them.
+
+    A structure can be 52 bytes and still describe the wrong fields, so the answer is read out of a
+    documented image of the structure: recognisable FILETIME values sit at their ABI offsets and the
+    metadata has to return the volume serial and file index instead of any of them.  This is the value the
+    work root's identity is recorded from and compared back against on every anchored read.
+    """
+    import ctypes
+    import struct
+
+    module = _evidence_module()
+    image = bytearray(52)
+    struct.pack_into("<I", image, 0, 0x00000020)           # FILE_ATTRIBUTE_ARCHIVE
+    struct.pack_into("<Q", image, 4, 0x01D9000000000000)   # ftCreationTime
+    struct.pack_into("<Q", image, 12, 0x01D9111122223333)  # ftLastAccessTime
+    struct.pack_into("<Q", image, 20, 0x01D9444455556666)  # ftLastWriteTime
+    struct.pack_into("<I", image, 28, 0xA1B2C3D4)          # dwVolumeSerialNumber
+    struct.pack_into("<I", image, 32, 0x00000001)          # nFileSizeHigh
+    struct.pack_into("<I", image, 36, 0x89ABCDEF)          # nFileSizeLow
+    struct.pack_into("<I", image, 40, 3)                   # nNumberOfLinks
+    struct.pack_into("<I", image, 44, 0x11223344)          # nFileIndexHigh
+    struct.pack_into("<I", image, 48, 0x55667788)          # nFileIndexLow
+    declared = ctypes.sizeof(module._by_handle_file_information(ctypes))
+    kernel32 = _ScriptedKernel32(bytes(image), declared)
+    metadata = module._Win32HandleMetadata(kernel32)
+
+    info = metadata.identity(object())
+    assert info == {"size": (0x00000001 << 32) | 0x89ABCDEF, "volume": 0xA1B2C3D4,
+                    "identity": (0xA1B2C3D4, (0x11223344 << 32) | 0x55667788), "is_reparse": False}
+    assert kernel32.information_bytes_written == 52, (
+        "the kernel writes all 52 bytes; a smaller declaration is where the write leaves the object")
+
+    image[0:4] = struct.pack("<I", 0x00000020 | 0x00000400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    kernel32.image = bytes(image)
+    assert metadata.identity(object())["is_reparse"] is True
+
+
+def test_every_kernel32_call_a_handle_travels_to_declares_it_as_a_pointer():
+    """A handle silently converted to a C int is a call about some other object, so each one declares its type.
+
+    ``CreateFileW`` returns a pointer-sized handle; without an ``argtypes`` entry on the calls that receive
+    it, ctypes converts the value back to a 32-bit int on a 64-bit runner, and a truncated handle either
+    fails the call or -- the case this check exists for -- answers a question about the wrong object.
+    """
+    import ctypes
+
+    module = _evidence_module()
+    kernel32 = _ScriptedKernel32(b"\x00" * 52, 52)
+    module._Win32HandleMetadata(kernel32)
+    assert kernel32.CreateFileW.restype == ctypes.c_void_p
+    for call in (kernel32.CloseHandle, kernel32.GetFileType):
+        assert call.argtypes == [ctypes.c_void_p], call
+    assert kernel32.GetFileInformationByHandle.argtypes == [ctypes.c_void_p, ctypes.c_void_p]
+    assert kernel32.GetFinalPathNameByHandleW.argtypes[0] == ctypes.c_void_p
+
+
 def test_the_handle_is_attached_in_binary_mode_so_no_byte_is_invented_or_lost(tmp_path, monkeypatch):
     """`attach` must ask the CRT for a binary descriptor, and this proves it on a host that has no CRT.
 
@@ -2582,13 +3225,14 @@ def test_the_handle_is_attached_in_binary_mode_so_no_byte_is_invented_or_lost(tm
 
         def __init__(self):
             self.closed = []
-            self.CreateFileW = SimpleNamespace()
-            self.GetFinalPathNameByHandleW = SimpleNamespace()
-            self.GetFileInformationByHandle = SimpleNamespace()
-            self.GetFileType = SimpleNamespace()
-
-        def CloseHandle(self, handle):
-            self.closed.append(handle)
+            # Plain function objects on the instance, exactly as a ctypes library exposes them: the helper
+            # declares ``restype``/``argtypes`` on every entry point it binds, and a bound method could not
+            # carry those declarations.
+            self.CreateFileW = lambda *args: 0
+            self.GetFinalPathNameByHandleW = lambda *args: 0
+            self.GetFileInformationByHandle = lambda *args: 0
+            self.GetFileType = lambda *args: 0
+            self.CloseHandle = lambda handle: self.closed.append(handle)
 
     class _FakeMsvcrt:
         O_BINARY = 0x8000  # the value Windows uses; absent from the flags means "translate newlines"
@@ -3013,3 +3657,380 @@ def test_a_log_that_grows_past_the_measured_end_keeps_the_newest_measured_bytes(
     shrunk = module._bounded_tail(log, 4, byte_limit=size - 7)
     assert shrunk["state"] == "unreadable" and shrunk["bytes_read"] == 0
     assert shrunk["tail"] == "" and "shrank" in shrunk["reason"]
+
+
+# --- M42.13: the window between "the uninstaller is listed" and "it cannot be launched" ---------------
+#
+# Every test below exists because the lifecycle failure of 2026-10-14 and 2026-10-17 has one shape: the
+# install tree is populated after the application runs, the uninstaller is listed a moment before the
+# launch, and the next observation shows the tree emptied, the uninstaller gone and an uninstall log
+# written.  The samples could describe the states but not attribute them, so these tests pin the three
+# observations that can: who was running, what the security channel recorded, and which executable wrote
+# the log.  None of them may change the conclusion, and the last test pins that in the strongest form
+# available -- the same failure, with and without the probes.
+
+
+def test_the_log_head_names_the_executable_that_wrote_it(tmp_path):
+    """The head is read through the same anchored handle as the tail, and a clipped line is dropped."""
+    root = tmp_path / "work"
+    root.mkdir()
+    log = root / "uninstall.log"
+    log.write_text("Log opened. (Time zone: UTC)\n"
+                   "Original Setup EXE: D:\\work\\install\\unins000.exe\n"
+                   "Setup command line: /SLIENT /LOG=...\n"
+                   "Deleting file: D:\\work\\install\\DrillMaster.exe\n", encoding="utf-8")
+    head = _evidence_module()._bounded_head(log, lines=3, permitted_root=root)
+    assert head["state"] == "ok"
+    assert "Original Setup EXE" in head["head"], "the line that names the executable is in the head"
+    assert head["lines_returned"] == 3
+    assert "Deleting file" not in head["head"], "three lines were asked for, and three were returned"
+
+    clipped = _evidence_module()._bounded_head(log, lines=4, byte_limit=64, permitted_root=root)
+    assert clipped["state"] == "ok"
+    assert clipped["window_clipped_last_line"] is True, "a windowed read must say its last line was a fragment"
+    assert "DrillMaster.exe" not in clipped["head"], "a half command line reads like a real one; it is not published"
+
+
+def test_the_log_head_reports_absence_and_refusal_instead_of_raising(tmp_path):
+    """An absent log and a log outside the permitted root are published states, not exceptions."""
+    root = tmp_path / "work"
+    root.mkdir()
+    absent = _evidence_module()._bounded_head(root / "uninstall.log", permitted_root=root)
+    assert absent["state"] == "absent" and absent["head"] == ""
+
+    (root / "empty.log").write_bytes(b"")
+    empty = _evidence_module()._bounded_head(root / "empty.log", permitted_root=root)
+    assert empty["state"] == "empty" and empty["head"] == ""
+
+    outside = tmp_path / "elsewhere.log"
+    outside.write_text("this file is not inside the work root\n", encoding="utf-8")
+    refused = _evidence_module()._bounded_head(outside, permitted_root=root)
+    assert refused["state"] != "ok" and refused["head"] == ""
+    assert refused["reason"], "a refusal must carry its reason"
+
+
+def test_the_log_head_is_published_for_both_lifecycle_logs(tmp_path):
+    """The head is read for both logs, and it distinguishes an absent log from a written one.
+
+    At `pre_launch` the uninstaller has not been asked to run, so there is no uninstall log -- and the
+    record says so rather than leaving the field blank.  By the refusal the log exists, and its head
+    is the only place that names the executable which wrote it.
+    """
+    report = _lifecycle(tmp_path, FakeHost(unlaunchable_uninstall_attempts=2,
+                                           uninstall_log_text="Original Setup EXE: unins000.exe\nDeleting file\n"))
+    before = _forensics(report, "pre_launch")
+    assert before["uninstall_log"]["read_head_state"] in {"absent", "empty"}, before["uninstall_log"]
+    assert before["uninstall_log"]["head"] == ""
+    after = _forensics(report, "after_refusal_1")
+    assert "Original Setup EXE" in after["uninstall_log"]["head"]
+    assert after["uninstall_log"]["read_head_state"] == "ok"
+    assert after["install_log"]["read_head_state"] == "ok", "the installer's own log is read the same way"
+
+
+def test_the_system_probes_are_recorded_at_the_two_decisive_samples(tmp_path):
+    """The probes ride on `pre_launch` and the first refusal, and nowhere else."""
+    host = FakeHost(unlaunchable_uninstall_attempts=2,
+                    process_probe={"state": "ok", "matched": 1, "processes": [
+                        {"pid": 42, "ppid": 7, "name": "unins000.exe", "path": "C:\\work\\install\\unins000.exe",
+                         "created_utc": "2026-10-17T07:00:00.0000000Z", "command_line": "unins000.exe /SILENT"}]},
+                    defender_probe={"state": "ok", "channel_enabled": True, "window_minutes": 10,
+                                    "events": [{"id": 1116, "level": "Warning",
+                                                "at_utc": "2026-10-17T07:00:01.0000000Z",
+                                                "message": "Malware detected"}]})
+    report = _lifecycle(tmp_path, host)
+    assert _step(report, "silent_uninstall")["status"] == "FAIL"
+    pre = _forensics(report, "pre_launch")["system"]
+    assert pre["processes"]["state"] == "ok" and pre["processes"]["rows"][0]["pid"] == 42
+    assert pre["defender"]["events"][0]["id"] == 1116
+    assert "capability_limitations" in pre and pre["capability_limitations"] == []
+    refusal = _forensics(report, "after_refusal_1")["system"]
+    assert refusal["collected_at_utc"].endswith("Z"), "every sample is stamped in UTC"
+    assert "system" not in _forensics(report, "after_settle"), (
+        "the settle sample stays as it was: the probes cost a shell launch and the window is already described")
+
+
+def test_an_unavailable_probe_is_published_as_a_limitation_not_as_silence(tmp_path):
+    """A probe that cannot run must never read as 'nothing was happening'."""
+    report = _lifecycle(tmp_path, FakeHost(unlaunchable_uninstall_attempts=2, system_probe_fails=True))
+    assert _step(report, "silent_uninstall")["status"] == "FAIL"
+    system = _forensics(report, "pre_launch")["system"]
+    assert system["processes"]["state"] == "unavailable" and system["processes"]["reason"]
+    assert set(system["capability_limitations"]) == {"process listing: unavailable",
+                                                     "defender channel: unavailable"}
+    assert "observations only" in system["note"]
+
+
+def test_a_disabled_security_channel_is_not_reported_as_an_empty_one(tmp_path):
+    """`no_events` and `channel_disabled` are different facts and stay different in the record."""
+    report = _lifecycle(tmp_path, FakeHost(unlaunchable_uninstall_attempts=2,
+                                           defender_probe={"state": "channel_disabled",
+                                                           "channel_enabled": False, "events": []}))
+    defender = _forensics(report, "pre_launch")["system"]["defender"]
+    assert defender["state"] == "channel_disabled"
+    assert defender["channel_enabled"] is False
+    assert defender["events"] == []
+    assert "defender channel: channel_disabled" in _forensics(report, "pre_launch")["system"]["capability_limitations"]
+
+
+def test_the_process_probe_redacts_a_command_line_that_echoes_a_secret(tmp_path, secret_in_environment):
+    """A command line can carry an environment value; it passes through the same filter as every string."""
+    report = _lifecycle(tmp_path, FakeHost(
+        unlaunchable_uninstall_attempts=2,
+        process_probe={"state": "ok", "matched": 1, "processes": [
+            {"pid": 9, "ppid": 8, "name": "powershell.exe", "path": "C:\\pwsh.exe",
+             "created_utc": "", "command_line": "$env:DRILLMASTER_ADMIN_PASSWORD=hunter2-super-secret"}]}))
+    system = _forensics(report, "pre_launch")["system"]
+    assert "[REDACTED]" in system["processes"]["rows"][0]["command_line"]
+    assert "hunter2-super-secret" not in json.dumps(report)
+
+
+def test_the_probes_cannot_change_what_the_lifecycle_concludes(tmp_path):
+    """The strongest form of the guarantee: identical verdict, identical failing step, with or without them."""
+    without = _lifecycle(tmp_path / "a", FakeHost(unlaunchable_uninstall_attempts=2, system_probe_fails=True))
+    with_them = _lifecycle(tmp_path / "b", FakeHost(
+        unlaunchable_uninstall_attempts=2,
+        process_probe={"state": "ok", "matched": 1, "processes": [{"pid": 1, "name": "unins000.exe"}]},
+        defender_probe={"state": "ok", "channel_enabled": True, "events": [{"id": 1116, "message": "detected"}]}))
+    assert without["status"] == with_them["status"] == "FAIL"
+    assert [s["name"] for s in without["steps"]] == [s["name"] for s in with_them["steps"]]
+    assert _step(without, "silent_uninstall")["status"] == _step(with_them, "silent_uninstall")["status"] == "FAIL"
+    # and the probes are not a way to obtain a pass: the step that failed is the same one in both runs
+    assert without["steps"][-1]["name"] == with_them["steps"][-1]["name"] == "silent_uninstall"
+
+
+def test_the_checkpoints_order_the_window_the_failure_lives_in(tmp_path):
+    """An ordered, bounded timeline of the moments the two adjacent samples straddle."""
+    report = _lifecycle(tmp_path, FakeHost(unlaunchable_uninstall_attempts=1, unlink_uninstaller_on_refusal=True))
+    checkpoints = report["diagnostics"]["lifecycle_checkpoints"]
+    names = [entry["name"] for entry in checkpoints]
+    assert names[0] == "pre_launch_passed"
+    assert names[1] == "launch_attempt_1"
+    assert names[2] == "launch_attempt_1_refused"
+    assert "settle_elapsed" in names
+    stamps = [entry["at_utc"] for entry in checkpoints]
+    assert stamps == sorted(stamps), "the timeline must be in time order to order the events at all"
+    assert all(entry["at_utc"].endswith("Z") for entry in checkpoints)
+
+
+def test_the_timeline_is_bounded_so_a_long_run_cannot_publish_unbounded_evidence(tmp_path):
+    """Twenty-four markers, then it stops growing; the cap is part of the schema, not a hope."""
+    report = _lifecycle(tmp_path, FakeHost())
+    assert len(report["diagnostics"]["lifecycle_checkpoints"]) <= 24
+    assert _evidence_module().utc_now().endswith("Z"), "one timestamp format, stated once and used everywhere"
+
+
+def test_the_attribution_reaches_the_channel_the_annotation_prints(tmp_path):
+    """`uninstall_launch_notes` is what a reader sees when the artifact cannot be downloaded.
+
+    The stage annotation prints the tail of `installer-lifecycle.json`, and this field sits in that
+    tail -- so the three observations that can attribute the window have to be in it, in front of the
+    per-attempt labels rather than after them, or the bound would clip the useful part first.
+    """
+    report = _lifecycle(tmp_path, FakeHost(
+        unlaunchable_uninstall_attempts=2,
+        uninstall_log_text="Original Setup EXE: D:\\work\\install\\unins000.exe\nDeleting file\n",
+        process_probe={"state": "ok", "matched": 1, "processes": [
+            {"pid": 777, "ppid": 1, "name": "unins000.exe", "path": "C:\\work\\install\\unins000.exe",
+             "created_utc": "2026-10-17T07:00:00.0000000Z", "command_line": "unins000.exe /SILENT"}]},
+        defender_probe={"state": "no_events", "channel_enabled": True, "events": []}))
+    notes = report["uninstall_launch_notes"]
+    assert notes.startswith("attribution: "), notes
+    assert "raised=" in notes, "the raise site separates 'launch refused' from 'never launched'"
+    assert 'log_first="Original Setup EXE' in notes, "the log's first line names the executable that wrote it"
+    assert "procs=ok/1" in notes and "watchers=[unins000.exe@777]" in notes, notes
+    assert "defender=no_events" in notes
+    assert "attempt 1:" in notes and "attempt 2:" in notes, "the ordered labels survive behind the attribution"
+
+
+def test_the_attribution_states_absence_rather_than_implying_it(tmp_path):
+    """With no log and no probe, the attribution is short and says only what was observed."""
+    report = _lifecycle(tmp_path, FakeHost(unlaunchable_uninstall_attempts=2, system_probe_fails=True))
+    notes = report["uninstall_launch_notes"]
+    assert "raised=" in notes
+    assert "log_first=" not in notes, "an absent log is not described as an empty one"
+    assert "procs=unavailable/?" in notes, "an unavailable probe is published, never omitted"
+
+
+def test_a_probe_that_throws_cannot_replace_the_sample_or_the_finding(tmp_path):
+    """A diagnostic defect is published as a diagnostic defect, in its own field."""
+    module = _evidence_module()
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("probe crashed")
+
+    module.system_snapshot = boom
+    installer, _, digest = _release(tmp_path / "release")
+    report = module.run_lifecycle(installer=installer, expected_sha256=digest, app_version="1.0.0",
+                                  work_root=tmp_path / "work", runner=FakeHost(unlaunchable_uninstall_attempts=2),
+                                  poll_interval=0.001, settle_seconds=0.05)
+    sample = _forensics(report, "pre_launch")
+    assert sample["launch_error"] if "launch_error" in sample else True
+    assert sample["system"]["state"] == "probe_failed", sample["system"]
+    assert "probe crashed" in sample["system"]["reason"]
+    # the sample itself survived: the tree listing and the uninstaller observation are still there
+    assert sample["install_dir"]["is_dir"] is True and sample["uninstaller"]["is_file"] is True
+    assert _step(report, "silent_uninstall")["status"] == "FAIL", "the lifecycle verdict is unchanged"
+
+
+# --- M42.13: the "refused launch" was a launched uninstaller racing the settle-loop listing --------
+#
+# Windows run 52 carried the M42.13 attribution and it named the raising frame: `pathlib.py:840 in
+# stat`, which in CPython 3.12.10 (the runner's interpreter) is `return os.stat(...)` inside
+# `Path.stat`.  `Popen` never raised.  The `except FileNotFoundError` around `_uninstall()` also
+# enclosed the settle loop, whose `snapshot()` calls `is_file()` and then `stat()` on every entry -
+# while Inno Setup's second-phase uninstaller, which the first phase hands off to before returning,
+# deletes those very entries.  These tests reproduce that interleaving deterministically.
+
+
+class _DeletingWhileListed:
+    """Make `Path.is_file` report True for a file and then delete it, as the uninstaller does.
+
+    That is the exact interval the runner hit: the entry is listed, `is_file()` agrees, and it is
+    gone by the `stat()` that follows.  It is armed only once the uninstaller has been launched, so
+    every earlier step of the lifecycle sees an ordinary tree.
+    """
+
+    def __init__(self, monkeypatch, host, install_dir_name: str = "install"):
+        self.host = host
+        self.deleted: list[str] = []
+        original = Path.is_file
+        helper = self
+
+        def is_file(path):
+            answer = original(path)
+            armed = any(Path(call[0]).name.lower() == "unins000.exe" for call in helper.host.calls)
+            if answer and armed and install_dir_name in path.parts:
+                path.unlink()
+                helper.deleted.append(path.name)
+            return answer
+
+        monkeypatch.setattr(Path, "is_file", is_file)
+
+
+def test_snapshot_records_a_file_deleted_between_listing_and_stat_as_absent(tmp_path, monkeypatch):
+    module = _evidence_module()
+    tree = tmp_path / "install"
+    tree.mkdir()
+    (tree / "keep.txt").write_bytes(b"12345")
+    (tree / "victim.dll").write_bytes(b"x")
+    original = Path.is_file
+
+    def is_file(path):
+        answer = original(path)
+        if answer and path.name == "victim.dll":
+            path.unlink()  # listed, confirmed, then deleted before the size is read
+        return answer
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    vanished: list[str] = []
+    assert module.snapshot(tree, vanished=vanished) == {"keep.txt": 5}
+    assert vanished == ["victim.dll"]
+    # without a collector the call still succeeds: absence is never an exception
+    (tree / "victim.dll").write_bytes(b"x")
+    assert module.snapshot(tree) == {"keep.txt": 5}
+
+
+def test_snapshot_still_raises_for_a_file_that_exists_but_cannot_be_read(tmp_path, monkeypatch):
+    """Only absence is absorbed; an unreadable file is not quietly dropped from the listing."""
+    module = _evidence_module()
+    tree = tmp_path / "install"
+    tree.mkdir()
+    (tree / "locked.dll").write_bytes(b"x")
+    original_stat = Path.stat
+    monkeypatch.setattr(Path, "is_file", lambda path: path.name == "locked.dll")
+
+    def stat(path, *args, **kwargs):
+        if path.name == "locked.dll":
+            raise PermissionError(13, "Access is denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    with pytest.raises(PermissionError):
+        module.snapshot(tree, vanished=[])
+
+
+def test_an_uninstaller_still_deleting_when_it_returns_is_a_pass_not_a_refused_launch(tmp_path, monkeypatch):
+    """The run-52 interleaving: launched once, exit 0, tree deleted under the settle listing.
+
+    Before M42.13 this exact sequence published `silent_uninstall FAIL` with "unins000.exe was listed
+    before launch and no launch completed", `launch_error.raised_in` = `pathlib.py ... in stat`, an
+    emptied tree, a deleted uninstaller and a written uninstall log - the REL-13 signature.  Now the
+    uninstall is what it was: one launch that succeeded, with the race recorded as evidence.
+    """
+    host = FakeHost(uninstall_removes=False)  # the first phase returns before anything is deleted
+    race = _DeletingWhileListed(monkeypatch, host)
+    _, report = _run(tmp_path, host)
+    assert report["status"] == "PASS", report["steps"]
+    uninstall_calls = [call for call in host.calls if Path(call[0]).name.lower() == "unins000.exe"]
+    assert len(uninstall_calls) == 1, "a launched uninstaller is never launched a second time"
+    assert "DrillMaster.exe" in race.deleted and "unins000.exe" in race.deleted
+    detail = json.loads(_step(report, "silent_uninstall")["detail"])
+    assert detail == {"ok": True, "exit_code": 0, "install_dir_emptied": True,
+                      "entries_vanished_while_listing": len(race.deleted)}
+    observation = report["diagnostics"]["uninstall_observation"]
+    assert observation["entries_vanished_while_listing"] == len(race.deleted) >= 2
+    assert observation["exit_code"] == 0 and observation["install_dir_emptied"] is True
+    assert "uninstall_launch_notes" not in report, "nothing was refused, so there are no refusal notes"
+    samples = report["diagnostics"].get("uninstall_forensics", {})
+    assert not any(label.startswith("after_refusal") for label in samples), sorted(samples)
+    assert _step(report, "install_files_removed")["status"] == "PASS"
+    assert _step(report, "user_data_preserved")["status"] == "PASS"
+
+
+def test_an_observation_error_after_launch_is_a_failure_that_names_the_launch(tmp_path, monkeypatch):
+    """Unknown is not converted into PASS, and it is not converted into "refused" either."""
+    host = FakeHost(uninstall_removes=False)
+    module = _evidence_module()
+    original = module.snapshot
+
+    def snapshot(directory, **kwargs):
+        if any(Path(call[0]).name.lower() == "unins000.exe" for call in host.calls):
+            raise PermissionError(13, "Access is denied")
+        return original(directory, **kwargs)
+
+    monkeypatch.setattr(module, "snapshot", snapshot)
+    _, report = _run(tmp_path, host, module=module)
+    assert report["status"] == "FAIL"
+    step = _step(report, "silent_uninstall")
+    assert step["status"] == "FAIL"
+    assert step["detail"].startswith("uninstaller launched and exited 0; observing its result failed: "
+                                     "PermissionError")
+    assert "could not be launched" not in step["detail"] and "no launch completed" not in step["detail"]
+    uninstall_calls = [call for call in host.calls if Path(call[0]).name.lower() == "unins000.exe"]
+    assert len(uninstall_calls) == 1, "an observation failure is never retried as if it were a refusal"
+    samples = report["diagnostics"]["uninstall_forensics"]
+    assert "observation_error_PermissionError" in samples
+    assert not any(label.startswith("after_refusal") for label in samples)
+
+
+def test_a_genuinely_refused_launch_is_still_reported_as_one(tmp_path):
+    """The narrowing must not cost the finding it exists to keep: `Popen` refusing is still a refusal."""
+    host = FakeHost(unlaunchable_uninstall_attempts=2)
+    _, report = _run(tmp_path, host)
+    step = _step(report, "silent_uninstall")
+    assert step["status"] == "FAIL" and "no launch completed" in step["detail"]
+    assert "uninstall_observation" not in report["diagnostics"], "no launch, so nothing was observed"
+
+
+def test_the_uninstall_observation_notice_is_printed_only_in_actions_and_never_moves_the_exit_code(
+        tmp_path, monkeypatch, capsys):
+    module = _evidence_module()
+    installer, metadata, digest = _release(tmp_path / "release")
+    for status, expected_exit in (("PASS", 0), ("FAIL", 1)):
+        report = {"schema": "drillmaster-installer-lifecycle/v1", "status": status, "steps": [],
+                  "diagnostics": {"uninstall_observation": {
+                      "exit_code": 0, "settle_polls": 1, "entries_vanished_while_listing": 3,
+                      "vanished_sample": ["a"], "install_dir_emptied": status == "PASS"}}}
+        monkeypatch.setattr(module.sys, "platform", "win32")
+        monkeypatch.setattr(module, "run_lifecycle", lambda **_: dict(report))
+        argv = ["lifecycle", "--installer", str(installer), "--release-metadata", str(metadata),
+                "--expected-sha256", digest, "--app-version", "1.0.0",
+                "--work-root", str(tmp_path / "work"), "--json-out", str(tmp_path / "out.json")]
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+        assert module.main(argv) == expected_exit
+        assert "::notice" not in capsys.readouterr().out
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        assert module.main(argv) == expected_exit
+        out = capsys.readouterr().out
+        assert (f"::notice title=Uninstall observation::status={status} exit=0 vanished_while_listing=3 "
+                f"settle_polls=1 emptied={status == 'PASS'}") in out

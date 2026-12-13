@@ -7,7 +7,12 @@ import logging
 from datetime import datetime, date
 from pathlib import Path
 
-from PySide6.QtWidgets import *
+from PySide6.QtWidgets import (
+    QDialogButtonBox, QDockWidget, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMainWindow, QMenu, QProgressBar, QPushButton, QSplitter, QStatusBar, QTabWidget, QTableWidget,
+    QTableWidgetItem, QTextBrowser, QToolBar, QToolButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout,
+)
 from PySide6.QtCore import (
     Qt, QTimer, QSettings, QSize, QDateTime, QTime,
     QDate, QPoint, QRect, Signal, Slot, QThread,
@@ -15,8 +20,9 @@ from PySide6.QtCore import (
 )
 
 
-from PySide6.QtGui import *
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from core.database import (
     DatabaseManager, Well, Company, Project,
@@ -25,10 +31,12 @@ from core.database import (
 from core.managers import StatusBarManager, AutoSaveManager, ShortcutManager
 from core.permissions import require_permission
 from core.selection_manager import SelectionManager
+from core.qt_lifetime import apply_window_release_policy, disconnect_window_routes, routes_of
 from core.functions import CentralFunctions
 from core.version import __version__
 
 from tabs.home_tab import HomeTab
+from tabs.documents_tab import DocumentsTab
 from tabs.w1_well_info import WellInfoTab
 from tabs.w2_Daily_Report import DailyReportWidget
 from tabs.w3_drilling_report import DrillingReportWidget
@@ -81,7 +89,14 @@ class HierarchyWorker(QThread):
     def run(self):
         try:
             if not self._cancelled:
-                result = self.db_manager.get_full_hierarchy()
+                # Own read-only connection (M46): on the application's shared
+                # StaticPool connection this read's reset-on-return rolled
+                # back a write the UI thread had in flight, which then
+                # "committed" nothing without an error.
+                from core.export_jobs import worker_database
+
+                with worker_database(self.db_manager) as db:
+                    result = db.get_full_hierarchy()
                 if not self._cancelled:
                     self.result = result
         except Exception as exc:
@@ -144,6 +159,9 @@ class MainWindow(QMainWindow):
         self.db_manager = db_manager
         self.user = user
         self.startup_result = startup_result
+        # M308 (D74/D63): weak tab -> window attributes only on a PySide6 without the D63 use-after-free;
+        # applied before any tab exists. On the pinned 6.8.1.1 closed windows stay retained (M265 behaviour).
+        self.window_release_policy = apply_window_release_policy()
 
         # Managers
         self.sel_manager = SelectionManager()
@@ -158,11 +176,16 @@ class MainWindow(QMainWindow):
         self.current_report_id = None
         self.settings = QSettings("Nikan", "DrillMaster")
 
-        self.backup_timer = QTimer()
-        self.backup_timer.timeout.connect(self._auto_backup)
-        self.backup_timer.start(30 * 60 * 1000)  # 30 min
+        # Verified automatic backups (core.db_maintenance) on one background
+        # thread instead of a GUI-thread timer: never overlapping, scheduler
+        # identity in the audit log, stopped before the database is closed.
+        self._create_backup_services()
 
         self._loading_dialog = None
+        self._maintenance_worker = None  # manual backup or restore in progress
+        # M136: session lock (manual, and after DRILLMASTER_SESSION_IDLE_MINUTES of no input when set).
+        from tabs.session_lock_ui import SessionLockController
+        self.session_lock = SessionLockController(self, self.db_manager, self.user)
 
 
         self._hierarchy_worker = None
@@ -201,7 +224,7 @@ class MainWindow(QMainWindow):
 
         # ✅ مرحله ۴: ساخت Tab Widget
         self.create_tab_widget()
-        self.setCentralWidget(self.tab_widget)
+        self.setCentralWidget(self._build_central_area())
 
         # ✅ مرحله ۵: ساخت Dock (بعد از tree_widget!)
         self.create_hierarchy_dock()
@@ -323,8 +346,7 @@ class MainWindow(QMainWindow):
         # دکمه‌های کوچک کنار search
         for icon, tip, slot in [
             ("▲", "Collapse All", self.tree_widget.collapseAll),
-            ("▼", "Expand All",
-             lambda: self.tree_widget.expandToDepth(3)),
+            ("▼", "Expand All", self._expand_tree),
             ("🔄", "Refresh", self.populate_hierarchy),
         ]:
             btn = QToolButton()
@@ -407,7 +429,7 @@ class MainWindow(QMainWindow):
                 "dock/hierarchy_visible", True, type=bool
             )
             self.hierarchy_dock.setVisible(visible)
-        except Exception:
+        except Exception:  # silent-ok: dock visibility is a UI preference only
             pass
 
     def _save_dock_state(self):
@@ -421,7 +443,7 @@ class MainWindow(QMainWindow):
                 "dock/hierarchy_visible",
                 self.hierarchy_dock.isVisible()
             )
-        except Exception:
+        except Exception:  # silent-ok: dock visibility is a UI preference only
             pass
 
     # ==================== Toggle ====================
@@ -495,7 +517,25 @@ class MainWindow(QMainWindow):
 
     # ==================== اضافه کردن به closeEvent ====================
 
+    def lock_session(self):
+        """File › Lock Session (M136)."""
+        if getattr(self, "session_lock", None) is None:
+            from tabs.session_lock_ui import SessionLockController
+            self.session_lock = SessionLockController(self, self.db_manager, self.user)
+        self.session_lock.lock("manual")
+
+    def show_security_status(self):
+        """Tools › Security Status (M136): what this session protects, and what it does not."""
+        from dialogs.security_status_dialog import SecurityStatusDialog
+        dialog = SecurityStatusDialog(self.db_manager, self)
+        dialog.exec()
+
     def closeEvent(self, event):
+        if self._maintenance_worker is not None:
+            QMessageBox.information(self, "Database Maintenance",
+                                    "A database backup or restore is running. Please wait until it finishes.")
+            event.ignore()
+            return
         if not self._close_confirmed:
             reply = QMessageBox.question(
                 self, "Exit",
@@ -522,10 +562,21 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
-        if hasattr(self, 'backup_timer') and self.backup_timer.isActive():
-            self.backup_timer.stop()
+        self._stop_backup_scheduler()
+        if getattr(self, "session_lock", None) is not None:
+            self.session_lock.shutdown()        # removes the application-wide idle filter
         if hasattr(self, 'time_timer') and self.time_timer.isActive():
             self.time_timer.stop()
+        # A closed window saves nothing in the background: its autosave timers belong to its tabs and kept firing
+        # after the close (M234 - hidden test windows logged CONTEXT_BLOCKED autosaves into later tests).
+        for manager in self._autosave_managers():
+            manager.set_enabled(False)
+        # M265 (D74): a closed window takes no further part in the process: its routes from the process-wide
+        # SelectionManager are cut (its hidden tabs loaded every later selection) and the status-bar singleton
+        # forgets it.  Nothing is destroyed here: Qt / Python ownership frees the window when its last reference
+        # goes (destroying closed windows explicitly is the D63 hazard).
+        self._closed_route_count = disconnect_window_routes(self)
+        self.status_manager.unregister_main_window(self)
 
         self.cleanup()
         event.accept()
@@ -660,6 +711,11 @@ class MainWindow(QMainWindow):
             file_menu.addAction(act)
 
         file_menu.addSeparator()
+        # M136: hide the work until the same user re-enters the password (core.session_lock).
+        self.lock_session_action = QAction("🔒 Lock Session", self)
+        self.lock_session_action.setShortcut("Ctrl+Shift+L")
+        self.lock_session_action.triggered.connect(self.lock_session)
+        file_menu.addAction(self.lock_session_action)
         exit_act = QAction("🚪 Exit", self)
         exit_act.setShortcut("Ctrl+Q")
         exit_act.triggered.connect(self.close)
@@ -706,16 +762,36 @@ class MainWindow(QMainWindow):
         for text, slot in [
             ("🧮 Calculator", self.open_calculator),
             ("📊 Import from Excel", self.open_excel_import),
+            ("🗂 Import Review Queue", self.open_import_review),
+            ("🩺 Data Quality Workspace", self.open_data_quality),
+            ("🔩 Tubular Reference Library", self.open_tubular_reference),
             ("⚙️ Settings", self.show_settings),
+            ("🛡️ Security Status", self.show_security_status),
         ]:
             act = QAction(text, self)
             act.triggered.connect(slot)
+            tools_menu.addAction(act)
+
+        # Database maintenance: shown to everyone, enabled for holders of
+        # can_maintain_database (the services enforce it independently).
+        tools_menu.addSeparator()
+        from core.permissions import permissions as _permissions
+        allowed = self.backup_service is not None and _permissions.can_maintain_database()
+        self.backup_now_action = QAction("💾 Backup Database Now", self)
+        self.backup_now_action.triggered.connect(self.backup_database_now)
+        self.restore_action = QAction("♻️ Restore Database…", self)
+        self.restore_action.triggered.connect(self.restore_database)
+        for act in (self.backup_now_action, self.restore_action):
+            act.setEnabled(allowed)
+            if not allowed:
+                act.setToolTip("Requires the database maintenance permission")
             tools_menu.addAction(act)
 
         # Help
         help_menu = menubar.addMenu("❓ Help")
         for text, shortcut, slot in [
             ("📚 Help", "F1", self.show_help),
+            ("📐 Method Catalogue", "", self.show_method_catalogue),
             ("ℹ️ About", "", self.show_about),
         ]:
             act = QAction(text, self)
@@ -733,7 +809,7 @@ class MainWindow(QMainWindow):
                 frame = self.frameGeometry()
                 frame.moveCenter(geo.center())
                 self.move(frame.topLeft())
-        except Exception:
+        except Exception:  # silent-ok: window centring is cosmetic
             pass
 
     def ensure_menubar_visible(self):
@@ -991,6 +1067,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(self.home_tab, "🏠 Home")
         self.home_tab.set_parent_tab_widget(self.tab_widget)
         self.home_tab.parent_window = self
+        self.home_tab.navigate_requested.connect(self.navigate_to)
 
         # Tab 1: Well Info (well)
         self.well_info_tab = WellInfoTab(self.db_manager, self)
@@ -1111,19 +1188,48 @@ class MainWindow(QMainWindow):
             self.engineering_calc_tab, "⚙️ Eng. Calc"
         )
 
+        # M67: unified calculation history + Engineering Report Center
+        from tabs.calculation_history_tab import CalculationHistoryTab
+        self.calculation_history_tab = CalculationHistoryTab(self.db_manager, self)
+        self.tab_widget.addTab(self.calculation_history_tab, "🗂️ Calc History")
+        routes = routes_of(self)     # M265 (D74): routes from the process-wide SelectionManager, cut on close
+        routes.connect(self.sel_manager.well_changed, self.calculation_history_tab.set_well)
+        routes.connect(self.sel_manager.selection_cleared, self.calculation_history_tab.clear_selection)
+
         # Tab 18: Reference (software)
         self.reference_tab = ReferenceTablesWidget(
             self.db_manager, self
         )
         self.tab_widget.addTab(self.reference_tab, "📚 Reference")
 
+        # Tab 19: Documents (software) - reviewed import + offline search (M44)
+        self.documents_tab = DocumentsTab(self.db_manager, self)
+        self.tab_widget.addTab(self.documents_tab, "📄 Documents")
+        # M45: "Related documents" on the Well Info / Daily Report pages open
+        # the document in the Documents tab; link edits refresh both panels.
+        for panel in self._related_document_panels():
+            panel.open_requested.connect(self.open_library_document)
+        self.documents_tab.links_changed.connect(self._refresh_related_document_panels)
+
         # SelectionManager connections
-        self.sel_manager.well_changed.connect(
-            lambda wid, wd: (
-                self.export_widget.set_current_well(wid, wd)
-                if hasattr(self, 'export_widget') else None
-            )
-        )
+        # Status-bar label follows every selection path (tree, dashboard, combos)
+        # and is reset when the selection is cleared (e.g. the current report
+        # or well was deleted), so it never shows a stale well.
+        routes.connect(self.sel_manager.well_changed, self._show_selected_well)
+        # Phase 1 defect: current_well (used by the ribbon actions Data Quality, Import Review, Well Plan) followed
+        # only imports and session restore; after a tree / dashboard / picker selection those actions said "Select
+        # a well first" while the context bar named the well. It now follows every selection path.
+        routes.connect(self.sel_manager.well_changed, self._follow_selected_well)
+        routes.connect(self.sel_manager.selection_cleared, self.clear_current_well)
+        routes.connect(self.sel_manager.selection_cleared, self._show_no_selected_well)
+        routes.connect(self.sel_manager.context_changed, self._show_context_path)
+        routes.connect(self.sel_manager.selection_cleared, self._refresh_context_bar)
+        routes.connect(self.sel_manager.context_changed, self.calculation_history_tab.on_context_changed)
+        routes.connect(self.sel_manager.context_changed, self.documents_tab.on_context_changed)
+        # A bound method, not a lambda: Qt drops the connection when this window is destroyed. The process-wide
+        # SelectionManager outlives the window, and a lambda kept calling into its deleted Export tab (M234).
+        # M265: and the route is cut on the accepted close, so a closed window's Export tab stops following.
+        routes.connect(self.sel_manager.well_changed, self._export_follows_well)
         # DailyReport loads through DrillTabBase, retaining failed pending context.
     # ==================== Setup ====================
 
@@ -1161,10 +1267,11 @@ class MainWindow(QMainWindow):
             ("Ctrl+O", self.open_well_dialog, "Open Well"),
             ("Ctrl+Q", self.close, "Exit"),
             ("Ctrl+,", self.show_settings, "Settings"),
-            ("Ctrl+F", lambda: self.search_input.setFocus(), "Search"),
-            ("Ctrl+D", lambda: self.tab_widget.setCurrentIndex(4), "Daily Report"),
-            ("Ctrl+1", lambda: self.tab_widget.setCurrentIndex(0), "Home"),
-            ("Ctrl+2", lambda: self.tab_widget.setCurrentIndex(1), "Well Info"),
+            # M265 (D74): bound methods, not lambdas capturing the window (a lambda kept the closed window alive)
+            ("Ctrl+F", self._focus_search, "Search"),
+            ("Ctrl+D", self._show_daily_report_tab, "Daily Report"),
+            ("Ctrl+1", self._show_home_tab, "Home"),
+            ("Ctrl+2", self._show_well_info_tab, "Well Info"),
             ("Ctrl+T", self._toggle_theme, "Toggle Theme"),
         ]
         for key, slot, desc in shortcuts:
@@ -1209,9 +1316,17 @@ class MainWindow(QMainWindow):
     def _start_hierarchy_worker(self, generation):
         if self._hierarchy_worker is not None:
             raise RuntimeError("hierarchy worker already active")
+        from core.export_jobs import shares_single_connection
+
         worker = HierarchyWorker(self.db_manager, generation=generation)
-        worker.finished.connect(self._on_hierarchy_worker_finished)
         self._hierarchy_worker = worker
+        if shares_single_connection(self.db_manager):
+            # In-memory (test) database: one shared connection must never be
+            # used by a second thread, so the read runs here (M47).
+            worker.run()
+            QTimer.singleShot(0, self, lambda: self._on_hierarchy_worker_finished(worker))
+            return
+        worker.finished.connect(self._on_hierarchy_worker_finished)
         worker.start()
 
     def _stop_hierarchy_worker(self):
@@ -1220,15 +1335,16 @@ class MainWindow(QMainWindow):
         if worker is not None:
             try:
                 worker.cancel()
-            except RuntimeError:
+            except RuntimeError:  # silent-ok: deleted Qt worker; keep the reference until its finished slot
                 # A deleted/completed Qt object remains owned until its queued
                 # finished slot runs; do not clear the reference prematurely.
                 pass
 
-    def _on_hierarchy_worker_finished(self):
+    def _on_hierarchy_worker_finished(self, worker=None):
         from core.cache_manager import cache
 
-        worker = self.sender()
+        if not isinstance(worker, HierarchyWorker):
+            worker = self.sender()
         if worker is None or worker is not self._hierarchy_worker:
             return
         self._hierarchy_worker = None
@@ -1541,193 +1657,88 @@ class MainWindow(QMainWindow):
         from core.hierarchy_operations import check_delete_permission
         return check_delete_permission(self.status_manager, entity_type)
 
-    def _delete_company(self, company_id: int):
-        """حذف شرکت - P0 with permission + audit + atomic"""
-        if not self._check_delete_permission("company"):
-            return
-        reply = QMessageBox.question(
-            self, "Delete Company",
-            "Delete this company and ALL its projects and wells?\n"
-            "This cannot be undone!",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        if reply != QMessageBox.Yes:
-            return
+    _DELETE_PROMPTS = {
+        "company": ("Delete Company", "Delete this company and ALL its projects and wells?\n"
+                    "This cannot be undone!", "Company deleted"),
+        "project": ("Delete Project", "Delete this project and ALL its wells?\n"
+                    "This cannot be undone!", "Project deleted"),
+        "well": ("Delete Well", "Delete this well and ALL its reports and data?\n"
+                 "This cannot be undone!\n\nAtomic: all child data will be deleted in one transaction, no orphan.",
+                 "Well deleted - atomic, no orphan"),
+        "section": ("Delete Section", "Delete this section and ALL its daily reports?\n"
+                    "This cannot be undone!\n\nAtomic transaction, no orphan.", "Section deleted - atomic"),
+    }
 
-        session = self.db_manager.create_session()
+    def _delete_hierarchy_item(self, entity_type: str, entity_id: int, on_deleted=None) -> bool:
+        """Permission + confirmation, then one audited service-layer delete.
+
+        DatabaseManager.delete_hierarchy_entity commits the delete and its
+        mandatory audit record together (or neither); the data layer enforces
+        the permission again.
+        """
+        if not self._check_delete_permission(entity_type):
+            return False
+        title, prompt, done = self._DELETE_PROMPTS[entity_type]
+        reply = QMessageBox.question(self, title, prompt, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if reply != QMessageBox.Yes:
+            return False
         try:
-            from core.database import Company
-            company = session.query(Company).filter(
-                Company.id == company_id
-            ).first()
-            if company:
-                company_name = company.name
-                session.delete(company)
-                session.commit()
-                self.status_manager.show_success(
-                    "MainWindow", "Company deleted"
-                )
-                self._invalidate_hierarchy_cache()
-                self.populate_hierarchy()
-                try:
-                    from core.permissions import permissions
-                    self.db_manager.log_audit(
-                        action="delete", entity_type="company", entity_id=company_id,
-                        entity_name=company_name, user_id=permissions.user_id, username=permissions.username,
-                    )
-                except Exception:
-                    pass
+            deleted = self.db_manager.delete_hierarchy_entity(entity_type, entity_id)
         except Exception as e:
-            session.rollback()
-            logger.error(f"Delete company error: {e}")
-            self.status_manager.show_error(
-                "MainWindow", f"Delete failed: {str(e)}"
-            )
-        finally:
-            session.close()
+            logger.error("Delete %s %s failed: %s", entity_type, entity_id, type(e).__name__)
+            self.status_manager.show_error("MainWindow", f"Delete failed: {type(e).__name__}")
+            return False
+        if not deleted:
+            self.status_manager.show_error("MainWindow", f"Failed to delete {entity_type}")
+            return False
+        if on_deleted is not None:
+            on_deleted()
+        self.status_manager.show_success("MainWindow", done)
+        self._invalidate_hierarchy_cache()
+        self.populate_hierarchy()
+        return True
+
+    def _delete_company(self, company_id: int):
+        """حذف شرکت - permission + atomic delete with its audit record"""
+        self._delete_hierarchy_item("company", company_id, on_deleted=self._forget_selection_if_gone)
 
     def _delete_project(self, project_id: int):
-        """حذف پروژه - P0 with permission"""
-        if not self._check_delete_permission("project"):
-            return
-        reply = QMessageBox.question(
-            self, "Delete Project",
-            "Delete this project and ALL its wells?\n"
-            "This cannot be undone!",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        if reply != QMessageBox.Yes:
-            return
+        """حذف پروژه - permission + atomic delete with its audit record"""
+        self._delete_hierarchy_item("project", project_id, on_deleted=self._forget_selection_if_gone)
 
-        session = self.db_manager.create_session()
-        try:
-            from core.database import Project
-            project = session.query(Project).filter(
-                Project.id == project_id
-            ).first()
-            if project:
-                proj_name = project.name
-                session.delete(project)
-                session.commit()
-                self.status_manager.show_success(
-                    "MainWindow", "Project deleted"
-                )
-                self._invalidate_hierarchy_cache()
-                self.populate_hierarchy()
-                try:
-                    from core.permissions import permissions
-                    self.db_manager.log_audit(
-                        action="delete", entity_type="project", entity_id=project_id,
-                        entity_name=proj_name, user_id=permissions.user_id, username=permissions.username,
-                    )
-                except Exception:
-                    pass
-        except Exception as e:
-            session.rollback()
-            logger.error(f"Delete project error: {e}")
-            self.status_manager.show_error(
-                "MainWindow", f"Delete failed: {str(e)}"
-            )
-        finally:
-            session.close()
+    def _forget_selection_if_gone(self):
+        """M83: deleting a company/project removes its wells; never keep one selected."""
+        well_id = self.sel_manager.current_well_id
+        if well_id and not self.db_manager.get_well_by_id(well_id):
+            self.clear_current_well()
+            self.sel_manager.clear()
 
     def _delete_well(self, well_id: int):
-        """حذف چاه - P0 with permission + atomic child deletion"""
-        if not self._check_delete_permission("well"):
-            return
-        reply = QMessageBox.question(
-            self, "Delete Well",
-            "Delete this well and ALL its reports and data?\n"
-            "This cannot be undone!\n\nAtomic: all child data will be deleted in one transaction, no orphan.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        if reply != QMessageBox.Yes:
-            return
+        """حذف چاه - permission + atomic child deletion with its audit record"""
+        def forget_if_current():
+            if isinstance(self.current_well, dict) and self.current_well.get("id") == well_id:
+                self.clear_current_well()
+                self.sel_manager.clear()
 
-        try:
-            if self.db_manager.delete_well(well_id):
-                if (self.current_well and
-                    isinstance(self.current_well, dict) and
-                    self.current_well.get('id') == well_id):
-                    self.clear_current_well()
-                    self.sel_manager.clear()
-
-                self.status_manager.show_success(
-                    "MainWindow", "Well deleted - atomic, no orphan"
-                )
-                self._invalidate_hierarchy_cache()
-                self.populate_hierarchy()
-                try:
-                    from core.permissions import permissions
-                    self.db_manager.log_audit(
-                        action="delete", entity_type="well", entity_id=well_id,
-                        entity_name=f"Well {well_id}", user_id=permissions.user_id, username=permissions.username,
-                    )
-                except Exception:
-                    pass
-            else:
-                self.status_manager.show_error(
-                    "MainWindow", "Failed to delete well"
-                )
-        except Exception as e:
-            logger.error(f"Delete well error: {e}")
-            self.status_manager.show_error(
-                "MainWindow", f"Delete failed: {str(e)}"
-            )
+        self._delete_hierarchy_item("well", well_id, on_deleted=forget_if_current)
 
     def _delete_section(self, section_id: int, well_id: int = None):
-        """حذف سکشن - P0 with permission"""
-        if not self._check_delete_permission("section"):
-            return
-        reply = QMessageBox.question(
-            self, "Delete Section",
-            "Delete this section and ALL its daily reports?\n"
-            "This cannot be undone!\n\nAtomic transaction, no orphan.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No
-        )
-        if reply != QMessageBox.Yes:
-            return
+        """حذف سکشن - permission + atomic delete with its audit record"""
+        self._delete_hierarchy_item("section", section_id)
 
-        session = self.db_manager.create_session()
-        try:
-            from core.database import Section
-            section = session.query(Section).filter(
-                Section.id == section_id
-            ).first()
-            if section:
-                sec_name = section.name
-                session.delete(section)
-                session.commit()
-                self.status_manager.show_success(
-                    "MainWindow", "Section deleted - atomic"
-                )
-                self._invalidate_hierarchy_cache()
-                self.populate_hierarchy()
-                try:
-                    from core.permissions import permissions
-                    self.db_manager.log_audit(
-                        action="delete", entity_type="section", entity_id=section_id,
-                        entity_name=sec_name, user_id=permissions.user_id, username=permissions.username,
-                    )
-                except Exception:
-                    pass
-        except Exception as e:
-            session.rollback()
-            logger.error(f"Delete section error: {e}")
-            self.status_manager.show_error(
-                "MainWindow", f"Delete failed: {str(e)}"
-            )
-        finally:
-            session.close()
-        
     def on_tree_item_clicked(self, item, column):
         data = item.data(0, Qt.UserRole)
+        if data and not self.navigate_to(data):
+            item.setExpanded(not item.isExpanded())   # company/project nodes
+
+    def navigate_to(self, data):
+        """Select the entity in ``data`` (a tree payload) and show its tab.
+
+        Shared by the hierarchy tree and the operations dashboard drill-down.
+        Returns False when the payload type is not navigable.
+        """
         if not data:
-            return
+            return False
 
         item_type = data.get("type")
 
@@ -1789,7 +1800,7 @@ class MainWindow(QMainWindow):
                 self.sel_manager.select_section(section_id, section_data)
 
             if report_id:
-                self.sel_manager.select_report(report_id, data)
+                self.sel_manager.select_report(report_id, self._report_payload(report_id, data))
                 self.tab_widget.setCurrentIndex(2)
 
         elif item_type == "well_tab":
@@ -1803,6 +1814,8 @@ class MainWindow(QMainWindow):
                     if tab_title in self.tab_widget.tabText(i):
                         self.tab_widget.setCurrentIndex(i)
                         break
+            if data.get("subtab") == "viewer" and hasattr(self.tab_widget.currentWidget(), "show_viewer"):
+                self.tab_widget.currentWidget().show_viewer()
 
         elif item_type == "section_tab":
             well_id = data.get("well_id")
@@ -1840,7 +1853,8 @@ class MainWindow(QMainWindow):
                     logger.warning(f"Tab '{tab_title}' not found")
                 
         else:
-            item.setExpanded(not item.isExpanded())
+            return False
+        return True
 
     def _open_section_data(self, section_id, well_id):
         """باز کردن تب Section Data برای سکشن مشخص"""
@@ -1899,6 +1913,12 @@ class MainWindow(QMainWindow):
             "border-radius: 3px; border: 1px solid #ddd;"
         )
         status_bar.addPermanentWidget(self.current_well_label)
+        # M102: the full context path (company › project › well (rig) › wellbore › section › report | period),
+        # resolved through the database relations on every selection change.
+        self.context_path_label = QLabel("No well selected")
+        self.context_path_label.setObjectName("context_path_label")
+        self.context_path_label.setToolTip("Selection context (from the database relations; rig = well attribute)")
+        status_bar.addPermanentWidget(self.context_path_label)
 
         self.time_timer = QTimer()
         self.time_timer.timeout.connect(self.update_time)
@@ -2076,6 +2096,80 @@ class MainWindow(QMainWindow):
             logger.error(f"Import dialog error: {e}")
             self.status_manager.show_error("MainWindow", str(e))
 
+
+    @require_permission("can_import")
+    def open_import_review(self):
+        """M151: persisted DDR review queue of the selected well (deferred rows, continuations)."""
+        if not self.current_well:
+            QMessageBox.information(self, "Import Review Queue", "Select a well first.")
+            return
+        well_id = self.current_well["id"] if isinstance(self.current_well, dict) else self.current_well.id
+        from dialogs.import_review_dialog import ImportReviewDialog
+        ImportReviewDialog(self.db_manager, well_id, self).exec()
+
+    def open_data_quality(self):
+        """M227: read-only list of record-level data issues of the selected well; opens each source record."""
+        if not self.current_well:
+            QMessageBox.information(self, "Data Quality Workspace", "Select a well first.")
+            return None
+        well_id = self.current_well["id"] if isinstance(self.current_well, dict) else self.current_well.id
+        name = self.current_well.get("name", "") if isinstance(self.current_well, dict) else ""
+        from dialogs.data_quality_dialog import DataQualityDialog
+        dialog = DataQualityDialog(self.db_manager, well_id, self, well_label=name,
+                                   navigate=self.open_data_quality_target)
+        self._data_quality_dialog = dialog
+        dialog.show()
+        return dialog
+
+    def open_workspace_target(self, target: str) -> bool:
+        """Open an owning top-level or nested engineering workspace from Well Info."""
+        if target == "data_quality":
+            return self.open_data_quality() is not None
+        root_name, separator, child_hint = str(target).partition("::")
+        tab = getattr(self, root_name, None)
+        if tab is None or self.tab_widget.indexOf(tab) < 0:
+            return False
+        nested = None
+        if separator:
+            from PySide6.QtWidgets import QTabWidget
+
+            widgets = ([tab] if isinstance(tab, QTabWidget) else []) + tab.findChildren(QTabWidget)
+            needle = "".join(character for character in child_hint.casefold() if character.isalnum())
+            if not needle:
+                return False
+            matches = [(tabs, index) for tabs in widgets for index in range(tabs.count())
+                       if needle in "".join(character for character in tabs.tabText(index).casefold()
+                                             if character.isalnum())]
+            exact = [(tabs, index) for tabs, index in matches
+                     if "".join(character for character in tabs.tabText(index).casefold() if character.isalnum())
+                     == needle]
+            if not matches:
+                return False
+            nested = (exact or matches)[0]
+        self.tab_widget.setCurrentWidget(tab)
+        if nested is not None:
+            nested[0].setCurrentIndex(nested[1])
+        return True
+
+    def open_data_quality_target(self, target):
+        """Resolve a data-quality navigation target to the screen that owns the record."""
+        if (target or {}).get("type") == "import_review":
+            return self._open_review_for_report(target["well_id"], target.get("report_id"))
+        return self.navigate_to(target)
+
+    @require_permission("can_import")
+    def _open_review_for_report(self, well_id, report_id):
+        """The review queue of one report - the same permission as Tools > Import Review Queue."""
+        from dialogs.import_review_dialog import ImportReviewDialog
+        dialog = ImportReviewDialog(self.db_manager, well_id, self, report_id=report_id)
+        self._data_quality_review = dialog
+        dialog.show()
+        return dialog
+
+    def open_tubular_reference(self):
+        """M159: browse the versioned tubular reference library (global reference data, no well needed)."""
+        from dialogs.tubular_reference_dialog import TubularReferenceDialog
+        TubularReferenceDialog(self.db_manager, self).exec()
 
     def _on_import_completed(self, results: list):
         """After Import - targeted refresh with IDs"""
@@ -2312,7 +2406,8 @@ class MainWindow(QMainWindow):
                          if wb["id"] == wellbore_id),
                         None,
                     )
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Wellbore details unavailable: %s", type(exc).__name__)
                     wellbore_data = None
 
             # 2. Update main state
@@ -2738,6 +2833,15 @@ class MainWindow(QMainWindow):
         layout.addWidget(btn)
         dialog.exec()
 
+    def show_method_catalogue(self):
+        """Help › Method Catalogue (M92): read-only; no approval from the application."""
+        from dialogs.method_catalogue_dialog import MethodCatalogueDialog
+        dialog = MethodCatalogueDialog(self.db_manager, self.sel_manager.current_well_id, self)
+        self._method_catalogue = dialog
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.show()
+        return dialog
+
     def show_about(self):
         QMessageBox.about(
             self, "About DrillMaster",
@@ -2980,6 +3084,133 @@ class MainWindow(QMainWindow):
     def on_section_changed(self, section_id, section_data):
         pass
 
+    def _export_follows_well(self, well_id, well_data):
+        """The Export tab follows the selected well (connected in ``create_tabs``)."""
+        if hasattr(self, 'export_widget'):
+            self.export_widget.set_current_well(well_id, well_data)
+
+    def _follow_selected_well(self, well_id, well_data):
+        """Keep ``current_well`` equal to the shared selection (no tab refresh, no selection change)."""
+        if not well_id:
+            self.current_well = None
+            return
+        if isinstance(well_data, dict) and well_data.get("id") == well_id:
+            self.current_well = well_data
+        else:
+            record = self.db_manager.get_well_by_id(well_id) if self.db_manager is not None else None
+            self.current_well = record or {"id": well_id, "name": (well_data or {}).get("name") or str(well_id)}
+
+    def _show_selected_well(self, well_id, well_data):
+        """Update only the status-bar well label (no selection state changes)."""
+        if not hasattr(self, 'current_well_label'):
+            return
+        if not well_id:
+            self._show_no_selected_well()
+            return
+        name = (well_data or {}).get('name') if isinstance(well_data, dict) else None
+        self.current_well_label.setText(f"🛢️ Well: {name or f'id {well_id}'}")
+
+    def _report_payload(self, report_id, data):
+        """M102: navigation payloads carry ids only; the context gets the report's number and date from its record."""
+        payload = dict(data or {})
+        if payload.get("report_number") is None or payload.get("report_date") is None:
+            record = self.db_manager.get_daily_report_by_id(report_id) or {}
+            for key in ("report_number", "report_date", "well_id", "section_id"):
+                if payload.get(key) is None and record.get(key) is not None:
+                    payload[key] = record[key]
+        return payload
+
+    def _show_context_path(self, snapshot):
+        """M102: status-bar context path; a resolution failure is shown, never a stale path."""
+        from core import selection_context
+        try:
+            text = selection_context.path_text(selection_context.resolve(self.db_manager, snapshot))
+        except Exception as exc:  # shown in the label and logged; the previous path is not kept
+            logger.warning("Selection context could not be resolved: %s", type(exc).__name__)
+            text = f"Context could not be resolved ({type(exc).__name__})"
+        self._context_path_text = text
+        if hasattr(self, "context_path_label"):
+            self.context_path_label.setText(text)
+        self._refresh_context_bar()
+
+    # ---- Phase 1: one well-context bar above every tab ----
+    def _build_central_area(self):
+        from ui.well_context_bar import WellContextBar
+
+        self.well_context_bar = WellContextBar(self)
+        container = QWidget(self)
+        container.setObjectName("mainCentralArea")
+        column = QVBoxLayout(container)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.well_context_bar)
+        column.addWidget(self.tab_widget, 1)
+        self.tab_widget.currentChanged.connect(self._refresh_context_bar)
+        self._refresh_context_bar()
+        return container
+
+    def _global_tab_note(self, widget):
+        """What a tab that is not well-specific applies to; None for a well-scoped tab."""
+        notes = {
+            "home_tab": "Home — portfolio overview of all wells",
+            "reference_tab": "Reference data — applies to every well",
+        }
+        for attribute, note in notes.items():
+            if widget is not None and getattr(self, attribute, None) is widget:
+                return note
+        return None
+
+    def _refresh_context_bar(self, *_args):
+        bar = getattr(self, "well_context_bar", None)
+        if bar is None:
+            return
+        well_id = getattr(getattr(self, "sel_manager", None), "current_well_id", None)
+        has_well = bool(well_id)
+        path = getattr(self, "_context_path_text", None) if has_well else None
+        if has_well and not path:
+            data = self.sel_manager.current_well_data or {}
+            path = data.get("name") or f"well id {well_id}"
+        tabs = getattr(self, "tab_widget", None)
+        current = tabs.currentWidget() if tabs is not None else None
+        bar.show_context(path, has_well=has_well, global_note=self._global_tab_note(current))
+
+    def _show_no_selected_well(self):
+        if hasattr(self, 'current_well_label'):
+            self.current_well_label.setText("🛢️ No well selected")
+
+    def _related_document_panels(self):
+        return [tab.related_documents for tab in (getattr(self, "well_info_tab", None),
+                                                  getattr(self, "daily_report_tab", None))
+                if tab is not None and hasattr(tab, "related_documents")]
+
+    def _refresh_related_document_panels(self):
+        for panel in self._related_document_panels():
+            panel.refresh()
+
+    # M265 (D74): slots that were lambdas capturing the window.  A lambda connected to a signal is kept by
+    # Shiboken where the cyclic collector cannot see it, so the window <-> lambda cycle was never freed.
+    def _expand_tree(self):
+        self.tree_widget.expandToDepth(3)
+
+    def _focus_search(self):
+        self.search_input.setFocus()
+
+    def _show_daily_report_tab(self):
+        self.tab_widget.setCurrentIndex(4)
+
+    def _show_home_tab(self):
+        self.tab_widget.setCurrentIndex(0)
+
+    def _show_well_info_tab(self):
+        self.tab_widget.setCurrentIndex(1)
+
+    def open_library_document(self, document_id, page_no=None):
+        """Show a library document (at its anchor page) in the Documents tab."""
+        if not hasattr(self, "documents_tab"):
+            return False
+        self.tab_widget.setCurrentWidget(self.documents_tab)
+        return self.documents_tab.open_document(int(document_id), page_no)
+
     def set_current_well(self, well_id, well_data):
         self.sel_manager.select_well(well_id, well_data)
         if hasattr(self, 'current_well_label') and well_data:
@@ -3029,28 +3260,6 @@ class MainWindow(QMainWindow):
         no_act.setEnabled(False)
         self.recent_menu.addAction(no_act)
 
-    # ==================== Backup ====================
-
-    def backup_database(self):
-        try:
-            if not self.db_manager or self.db_manager.db_path == ":memory:":
-                QMessageBox.warning(self, "Backup", "A file-backed database is required.")
-                return
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename, _ = QFileDialog.getSaveFileName(
-                self,
-                "Save Backup",
-                f"drillmaster_backup_{timestamp}.db",
-                "Database Files (*.db)",
-            )
-            if filename and self.db_manager.backup_to(filename):
-                self.status_manager.show_success("MainWindow", f"Backup saved: {filename}")
-            elif filename:
-                QMessageBox.warning(self, "Backup", "The database backup could not be created.")
-        except Exception:
-            logger.exception("Manual database backup failed")
-            QMessageBox.warning(self, "Backup", "The database backup could not be created.")
-
     # ==================== Cleanup ====================
 
     def cleanup(self):
@@ -3059,21 +3268,183 @@ class MainWindow(QMainWindow):
             if hasattr(tab, 'cleanup'):
                 try:
                     tab.cleanup()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Tab cleanup failed during shutdown: %s", type(exc).__name__)
 
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(50, self.ensure_menubar_visible)
 
-    def _auto_backup(self):
-        try:
-            if self.db_manager:
-                path = self.db_manager.auto_backup()
-                if path:
-                    logger.info(f"Auto-backup: {path}")
-        except Exception as e:
-            logger.error(f"Auto-backup error: {e}")
+    # ==================== Database backup / restore ====================
+
+    def _autosave_managers(self):
+        managers = [self.auto_save_manager]
+        for widget in self.findChildren(QWidget):
+            manager = getattr(widget, "autosave_timer", None)
+            if isinstance(manager, AutoSaveManager):
+                managers.append(manager)
+        return managers
+
+    def _set_maintenance_mode(self, active):
+        """Freeze the UI (and every autosave) while a maintenance call runs."""
+        if active:
+            self._stop_hierarchy_worker()
+        restart_required = getattr(self, "_restart_required", False)
+        for manager in self._autosave_managers():
+            manager.set_enabled(not active and not restart_required)
+        self.setEnabled(not active)
+        if active:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+        else:
+            QApplication.restoreOverrideCursor()
+
+    def _start_maintenance(self, call, on_finished, status_text):
+        if self._maintenance_worker is not None:
+            QMessageBox.information(self, "Database Maintenance", "Another backup or restore is running.")
+            return False
+        from dialogs.database_maintenance_dialog import MaintenanceWorker
+
+        worker = MaintenanceWorker(call, self)
+        worker.finished.connect(lambda: self._on_maintenance_finished(worker, on_finished))
+        self._maintenance_worker = worker
+        self._set_maintenance_mode(True)
+        self.statusBar().showMessage(status_text)
+        worker.start()
+        return True
+
+    def _on_maintenance_finished(self, worker, on_finished):
+        if worker is not self._maintenance_worker:
+            return
+        self._maintenance_worker = None
+        self._set_maintenance_mode(False)
+        self.statusBar().clearMessage()
+        worker.deleteLater()
+        on_finished(worker.result, worker.error)
+
+    def _create_backup_services(self):
+        """Build the backup service and scheduler from one resolved configuration.
+
+        Precedence: environment variable > saved ``database_backup/*`` setting >
+        default (core.db_maintenance.resolve_backup_settings).  Applied at
+        start-up only; see docs/DATABASE_OPERATIONS.md.
+        """
+        self.backup_settings = None
+        self.backup_service = None
+        self.backup_scheduler = None
+        if self.db_manager is None:
+            return
+        from core.db_maintenance import (BackupScheduler, BackupService,
+                                         persisted_backup_settings, resolve_backup_settings)
+
+        self.backup_settings = resolve_backup_settings(
+            persisted_backup_settings(self.settings), live_db_path=self.db_manager.db_path)
+        for message in self.backup_settings.warnings:
+            logger.warning("Backup settings: %s", message)
+        self.backup_service = BackupService(self.db_manager, backup_dir=self.backup_settings.directory,
+                                            keep=self.backup_settings.keep)
+        self.backup_scheduler = BackupScheduler(self.backup_service, self.backup_settings.schedule_seconds)
+        self.backup_scheduler.start()
+
+    def backup_database_now(self):
+        if self.backup_service is None:
+            return
+        self._start_maintenance(lambda: self.backup_service.create_backup(),
+                                self._on_backup_finished, "Creating a verified database backup…")
+
+    def _on_backup_finished(self, result, error):
+        from core.authorization import AuthorizationError
+
+        if isinstance(error, AuthorizationError):
+            QMessageBox.warning(self, "Backup Database", "You do not have permission to back up the database.")
+        elif error is not None or result is None:
+            logger.error("Manual backup raised %s", type(error).__name__)
+            QMessageBox.critical(self, "Backup Database", "The backup failed unexpectedly. See the log for details.")
+        elif not result.ok:
+            QMessageBox.critical(self, "Backup Database", f"The backup failed and was not kept:\n{result.error}")
+        else:
+            lines = [f"Verified backup created:\n{Path(result.path).name}"]
+            if result.retention_errors:
+                lines.append(f"{len(result.retention_errors)} old backup(s) could not be removed (see log).")
+            if not result.audit_recorded:
+                lines.append("Warning: the audit log entry could not be written (see log).")
+            QMessageBox.information(self, "Backup Database", "\n\n".join(lines))
+
+    def restore_database(self):
+        if self.backup_service is None or self._maintenance_worker is not None:
+            return
+        from core.db_maintenance import RestoreService
+        from dialogs.database_maintenance_dialog import RestoreDatabaseDialog
+
+        dialog = RestoreDatabaseDialog(self.backup_service.list_backups(),
+                                       self.db_manager.schema_version, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        candidate = dialog.selected_candidate()
+        if candidate is None:
+            return
+        service = RestoreService(self.db_manager, self.backup_service)
+        path = candidate[0]
+        self._start_maintenance(lambda: service.restore(path, confirmed=True),
+                                self._on_restore_finished, "Restoring the database…")
+
+    def _keep_autosave_paused(self):
+        """Keep every autosave off until restart once the live database was replaced.
+
+        _on_maintenance_finished resumes autosave before this slot shows its modal
+        message, and a timer firing while that message is open would write the
+        screens' stale contents into the restored (or unrecovered) database.
+        """
+        self._restart_required = True
+        for manager in self._autosave_managers():
+            manager.set_enabled(False)
+
+    def _on_restore_finished(self, result, error):
+        from core.authorization import AuthorizationError
+
+        title = "Restore Database"
+        if isinstance(error, AuthorizationError):
+            QMessageBox.warning(self, title, "You do not have permission to restore the database.")
+            return
+        if error is not None or result is None:
+            logger.error("Restore raised %s", type(error).__name__)
+            QMessageBox.critical(self, title, "The restore failed unexpectedly; the current database was not "
+                                 "replaced. See the log for details.")
+            return
+        notes = []
+        if result.journal_complete is False or not result.audit_recorded:
+            notes.append("Warning: the restore record could not be fully written (see log).")
+        if result.ok:
+            self._keep_autosave_paused()
+            QMessageBox.information(self, title, "\n\n".join([
+                "The database was restored and verified.",
+                f"The previous data was kept as {result.safety_copy}.",
+                "DrillMaster will now close so that no screen keeps showing or saving the old data. "
+                "Start it again to continue."] + notes))
+            self._close_confirmed = True
+            self.close()
+            return
+        if result.recovered is False or not result.original_intact:
+            self._keep_autosave_paused()
+            QMessageBox.critical(self, title, "\n\n".join([
+                f"The restore failed at '{result.stage}' and the previous database could not be put back "
+                f"automatically.",
+                f"A verified copy of the previous data is kept as {result.safety_copy}. Close DrillMaster "
+                f"and contact your administrator before using it again."] + notes))
+            return
+        detail = "The previous database was put back and verified." if result.recovered else \
+            "The current database was not changed."
+        QMessageBox.warning(self, title, "\n\n".join(
+            [f"The restore was not performed (step '{result.stage}'):\n{result.error}", detail] + notes))
+        self.refresh_all_tabs()
+
+    def _stop_backup_scheduler(self):
+        """No new backups after shutdown begins; wait for a running one."""
+        service = getattr(self, "backup_service", None)
+        scheduler = getattr(self, "backup_scheduler", None)
+        if service is not None:
+            service.shutdown()
+        if scheduler is not None and not scheduler.stop(timeout=120):
+            logger.error("Backup scheduler did not stop within 120 s; closing anyway")
 
     def apply_viewer_mode(self):
         """غیرفعال کردن edit برای viewer"""

@@ -9,14 +9,14 @@ import logging.handlers
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QApplication, QMessageBox, QDialog, QSplashScreen
+    QApplication, QMessageBox, QDialog, QSplashScreen, QWidget
 )
 from PySide6.QtGui import (
     QFont, QPixmap, QPainter, QColor,
     QLinearGradient, QBrush
 )
 
-from PySide6.QtCore import Qt, QRect, QTimer, QEventLoop
+from PySide6.QtCore import Qt, QRect, QTimer, QEventLoop, QEvent
 
 from core.database import (
     DatabaseManager,
@@ -171,6 +171,11 @@ class DrillMasterApp(QApplication):
 
     def __init__(self, argv):
         super().__init__(argv)
+        # M50: cyclic GC only on the GUI thread, before any worker can start
+        # (a collection on a worker thread destroyed GUI objects there and
+        # deadlocked; see core/qt_gc.py).
+        from core import qt_gc
+        qt_gc.install(self)
 
         self.setApplicationName(AppConfig.APP_NAME)
         self.setApplicationVersion(AppConfig.APP_VERSION)
@@ -178,6 +183,8 @@ class DrillMasterApp(QApplication):
 
         self.setFont(QFont("Segoe UI", 10))
         self.setStyle("Fusion")
+        from core.ui_scale import install_application_font_scaling
+        install_application_font_scaling(self)
 
         self.db_manager = None
         self.user = None
@@ -191,6 +198,14 @@ class DrillMasterApp(QApplication):
             os.environ["DRILLMASTER_ENV"] = "production"
 
         self.initialize()
+
+    def notify(self, receiver, event):
+        """Scale pixel-font stylesheets at the point Qt applies them across the desktop UI."""
+        delivered = super().notify(receiver, event)
+        if isinstance(receiver, QWidget) and event.type() == QEvent.Type.StyleChange:
+            from core.ui_scale import stylesheet_changed
+            stylesheet_changed(receiver)
+        return delivered
 
     @staticmethod
     def _needs_first_run_bootstrap() -> bool:
@@ -544,10 +559,15 @@ class DrillMasterApp(QApplication):
             ):
                 auto_password = bootstrap_password_for_role("admin")
                 if auto_password:
-                    self.user = self.db_manager.authenticate_user("admin", auto_password)
+                    account = self.db_manager.authenticate_user("admin", auto_password)
+                    if account:
+                        # MainWindow and permissions take the session dict, not the ORM-like object.
+                        from core.permissions import session_user
+                        self.user = session_user(account)
                 if self.user:
                     from core.permissions import permissions
                     permissions.set_user(self.user)
+                    self.db_manager.enforce_authorization(permissions)
                     logger.info("Auto-login as admin (development/test mode)")
                     return True
 
@@ -557,7 +577,10 @@ class DrillMasterApp(QApplication):
             if self.user:
                 from core.permissions import permissions
                 permissions.set_user(self.user)
-                
+                # Every later write is checked against the same principal in
+                # the data layer (core.authorization), not only in UI slots.
+                self.db_manager.enforce_authorization(permissions)
+
                 # Audit log
                 self.db_manager.log_audit(
                     action="login",
@@ -613,6 +636,11 @@ class DrillMasterApp(QApplication):
             self.main_window.show()
             self.main_window.raise_()
             self.main_window.activateWindow()
+            # M52: the start-up heap is long-lived; freeze it once the window exists
+            # so periodic collections stop re-traversing it (see core/qt_gc.py).
+            from PySide6.QtCore import QTimer
+            from core import qt_gc
+            QTimer.singleShot(0, qt_gc.freeze_startup_heap)
 
             # Apply permissions
             from core.permissions import permissions
@@ -729,6 +757,8 @@ def run_package_smoke() -> int:
 
 def main():
     """Main entry point."""
+    import multiprocessing
+    multiprocessing.freeze_support()          # M111: the isolated DDR parser uses spawn children
     if "--package-smoke" in sys.argv:
         return run_package_smoke()
     try:

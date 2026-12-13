@@ -39,6 +39,12 @@ initial salted bcrypt hashes are created. No password is embedded in the
 executable or written to an environment/configuration file by the application.
 Production starts with no demo company, project, or well.
 
+## Importing reports
+
+From the main toolbar, choose **Import** (or press **Ctrl+I**). In the import window, either choose files or drag one or more files into the drop area. Supported inputs are `.xlsx`, `.xlsm`, `.csv`, `.pdf`, `.docx`, `.pptx`, and common image formats (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.tif`, `.tiff`). Older `.xls` workbooks must be re-saved as `.xlsx` first.
+
+Each file is checked and previewed before saving. Review the suggested values and confirm the preview to write them; cancelling the preview saves nothing. Unsupported files, folders, and files that have moved are listed with a reason instead of silently entering the import queue. Some PDF, Word, PowerPoint, and image inputs require a working MinerU configuration; the import window reports failures per file.
+
 ## Build prerequisites
 
 Only the build machine needs these tools:

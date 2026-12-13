@@ -16,7 +16,7 @@ always allowed).
 import datetime
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -70,6 +70,18 @@ def build():
     )
     s.close()
     return manager, ids
+
+
+def _install_storage_guards(manager):
+    """Mirror DatabaseManager startup for this Base.metadata.create_all test database."""
+    from core.storage_guards import install
+
+    raw = manager.engine.raw_connection()
+    try:
+        install(raw)
+        raw.commit()
+    finally:
+        raw.close()
 
 
 @pytest.fixture()
@@ -362,3 +374,83 @@ class TestIdentityImmutability:
             assert row.well_id == ids["well_a"]
         finally:
             s.close()
+
+
+def test_storage_guards_block_raw_sql_hierarchy_contradictions_but_keep_null_unknown(env):
+    """ORM hooks are insufficient for SQLAlchemy bulk/raw writers; the DB must guard the ownership chain too."""
+    from sqlalchemy.exc import IntegrityError
+
+    manager, ids = env
+    _install_storage_guards(manager)
+    with manager.session_scope() as session:
+        valid_section = Section(well_id=ids["well_a"], wellbore_id=ids["bore_a"], name="SYN-valid")
+        unknown_section = Section(well_id=ids["well_a"], wellbore_id=None, name="SYN-unknown")
+        session.add_all([valid_section, unknown_section])
+        session.flush()
+        valid_section_id, unknown_section_id = valid_section.id, unknown_section.id
+
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "INSERT INTO sections (well_id, wellbore_id, name) VALUES (:well, :bore, :name)"
+            ), {"well": ids["well_a"], "bore": ids["bore_b"], "name": "SYN-raw-cross-well"})
+
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "INSERT INTO wellbores (well_id, name, wellbore_type, parent_wellbore_id) "
+                "VALUES (:well, :name, 'sidetrack', :parent)"
+            ), {"well": ids["well_a"], "name": "SYN-raw-cross-parent", "parent": ids["bore_b"]})
+
+    with pytest.raises(IntegrityError, match="well_id is immutable"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "UPDATE wellbores SET well_id=:well WHERE id=:bore"
+            ), {"well": ids["well_b"], "bore": ids["bore_a"]})
+
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "INSERT INTO daily_reports (well_id, section_id, wellbore_id, report_date) "
+                "VALUES (:well, :section, :bore, '2026-01-02')"
+            ), {"well": ids["well_a"], "section": valid_section_id, "bore": ids["bore_b"]})
+
+    other_bore_a = manager.get_or_create_wellbore(ids["well_a"], "SYN-other-bore-A")
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "INSERT INTO daily_reports (well_id, section_id, wellbore_id, report_date) "
+                "VALUES (:well, :section, :bore, '2026-01-04')"
+            ), {"well": ids["well_a"], "section": valid_section_id, "bore": other_bore_a})
+
+    with manager.session_scope() as session:
+        valid_report = DailyReport(
+            well_id=ids["well_a"], section_id=valid_section_id, wellbore_id=ids["bore_a"],
+            report_date=datetime.date(2026, 1, 5), report_number=5,
+        )
+        session.add(valid_report)
+        session.flush()
+        valid_report_id = valid_report.id
+
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "UPDATE daily_reports SET wellbore_id=:bore WHERE id=:report"
+            ), {"bore": other_bore_a, "report": valid_report_id})
+
+    with pytest.raises(IntegrityError, match="ownership conflict"):
+        with manager.session_scope() as session:
+            session.execute(text(
+                "UPDATE sections SET wellbore_id = :bore WHERE id = :section"
+            ), {"bore": ids["bore_b"], "section": valid_section_id})
+
+    # Unknown identity remains explicitly nullable; triggers must not invent a bore.
+    with manager.session_scope() as session:
+        session.execute(text(
+            "INSERT INTO daily_reports (well_id, section_id, wellbore_id, report_date) "
+            "VALUES (:well, :section, NULL, '2026-01-03')"
+        ), {"well": ids["well_a"], "section": unknown_section_id})
+        row = session.execute(text(
+            "SELECT wellbore_id FROM daily_reports WHERE section_id = :section"
+        ), {"section": unknown_section_id}).one()
+        assert row[0] is None

@@ -5,7 +5,11 @@ P1/P2 Future: NavigationManager, TabRegistry, ContextManager, MenuManager, Expor
 """
 
 import logging
+import weakref
+
 from PySide6.QtCore import QTimer
+
+from core.qt_lifetime import weak_or_strong
 
 logger = logging.getLogger(__name__)
 
@@ -16,12 +20,36 @@ class StatusBarManager:
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
-            cls._instance._main_window = None
-            cls._instance._widgets = {}
+            cls._instance._main_window_ref = None
+            # M132 (D49): weak values. A strong registry kept every disposed tab's wrapper tree alive until a tab
+            # of the same name registered again or the interpreter exited, then an arbitrary garbage-collection
+            # pass freed its Qt / Matplotlib wrappers inside unrelated Qt work (native crash, the M50 hazard).
+            cls._instance._widgets = weakref.WeakValueDictionary()
         return cls._instance
 
     def register_main_window(self, main_window):
-        self._main_window = main_window
+        # M265 (D74): weak. The process-wide singleton held the last registered window strongly, so a closed
+        # window stayed alive (with its ~9,500 widgets) until the next window registered or the process ended.
+        self._main_window_ref = weak_or_strong(main_window)
+
+    def unregister_main_window(self, main_window):
+        """Forget ``main_window`` if it is the registered one (accepted close); another window stays."""
+        if self._main_window is main_window:
+            self._main_window_ref = None
+
+    @property
+    def _main_window(self):
+        ref = self._main_window_ref
+        return ref() if ref is not None else None
+
+    def _reset_ready(self, window_ref):
+        window = window_ref()
+        label = getattr(window, "status_label", None) if window is not None else None
+        if label is not None:
+            try:
+                label.setText("✅ Ready")
+            except RuntimeError:        # the label's C++ object was already destroyed with its window
+                logger.debug("status label gone before the ready reset")
 
     def register_widget(self, name, widget):
         self._widgets[name] = widget
@@ -31,7 +59,8 @@ class StatusBarManager:
             if self._main_window and hasattr(self._main_window, 'status_label'):
                 self._main_window.status_label.setText(message)
                 if timeout:
-                    QTimer.singleShot(timeout, lambda: self._main_window.status_label.setText("✅ Ready"))
+                    window_ref = self._main_window_ref
+                    QTimer.singleShot(timeout, lambda: self._reset_ready(window_ref))
         except Exception:
             logger.info(f"{source}: {message}")
 
@@ -76,14 +105,42 @@ class AutoSaveManager:
         return timer
 
     @staticmethod
+    def hidden_clean_pending(widget) -> bool:
+        """M153: a hidden tab whose selected context is still pending and which holds no edits.
+
+        Its timer has nothing to save - the CONTEXT_BLOCKED guard would only repeat that every interval. Any
+        doubt (visible, edited, unknown dirtiness, no readiness contract) answers False, so the guard runs.
+        """
+        ready = getattr(widget, "save_context_ready", None)
+        visible = getattr(widget, "isVisible", None)
+        if not callable(ready) or not callable(visible):
+            return False
+        try:
+            return (not ready()) and (not visible()) and getattr(widget, "is_dirty", None) is False
+        except Exception:                      # an unknown state keeps the guard
+            import logging
+            logging.getLogger("core.managers").debug("Auto-save readiness unknown; guard kept", exc_info=True)
+            return False
+
+    @staticmethod
     def save_widget(name, widget):
-        from core.save_outcome import save_all
+        from core.save_outcome import SaveOutcome, save_all
+        if AutoSaveManager.hidden_clean_pending(widget):
+            import logging
+            explain = getattr(widget, "context_block_reason", None)
+            logging.getLogger("core.managers").debug(
+                "Auto-save skipped for %s: no edits; %s", name, explain() if callable(explain) else "context pending")
+            return SaveOutcome()               # nothing edited, no saver called: truthfully NO_CHANGES
         callback = getattr(widget, "save_changes", None) or getattr(widget, "save_data", None)
         result = save_all([(name, callback)] if callable(callback) else [])
         if not result:
             import logging
             logging.getLogger("core.managers").warning("Auto-save: %s", result.summary())
         return result
+
+    def active_timer_count(self) -> int:
+        """Autosave timers currently running (for status displays)."""
+        return sum(1 for timer in self._timers.values() if timer.isActive())
 
     def set_enabled(self, enabled):
         self._enabled = enabled
@@ -237,8 +294,14 @@ class ExportManager:
 
 class ShortcutManager:
     def __init__(self, main_window):
-        self.main_window = main_window
+        # M132 (D49): weak, so ``widget.shortcut_manager`` does not make a widget <-> manager reference cycle that
+        # only an arbitrary later garbage-collection pass would free (with the widget's Qt wrappers).
+        self._window = weakref.ref(main_window)
         self._shortcuts = {}
+
+    @property
+    def main_window(self):
+        return self._window()
 
     def setup_default_shortcuts(self):
         pass
@@ -246,7 +309,10 @@ class ShortcutManager:
     def add_shortcut_with_feedback(self, key, slot, desc):
         try:
             from PySide6.QtGui import QShortcut, QKeySequence
-            sc = QShortcut(QKeySequence(key), self.main_window)
+            window = self.main_window
+            if window is None:
+                return
+            sc = QShortcut(QKeySequence(key), window)
             sc.activated.connect(slot)
             self._shortcuts[key] = sc
         except Exception as e:
@@ -325,29 +391,13 @@ class ExportCoordinator:
 
     def get_export_metadata(self, well_id: int, report_id: int = None) -> dict:
         """Professional export metadata as per spec."""
-        from datetime import datetime, timezone
-        well = self.db.get_well_by_id(well_id) or {}
-        report = self.db.get_daily_report_by_id(report_id) if report_id else {}
+        # M110: one source of truth (it used to hard-code "Rev 0", "Validated" and present the well's
+        # operation manager as "approved_by")
+        from core.professional_export import ProfessionalExportMetadata
 
-        return {
-            "company": well.get("client", "") or well.get("operator", ""),
-            "project": well.get("project_name", ""),
-            "field": well.get("field_name", ""),
-            "well": well.get("name", ""),
-            "section": well.get("section_name", ""),
-            "report_number": report.get("report_number", ""),
-            "report_date": str(report.get("report_date", "")),
-            "revision": "Rev 0",
-            "status": report.get("status", "Draft"),
-            "prepared_by": well.get("supervisor_day", ""),
-            "checked_by": well.get("supervisor_night", ""),
-            "approved_by": well.get("operation_manager", ""),
-            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-            "timezone": "UTC",
-            "units": "Metric (m, ppg, psi, gpm)",
-            "data_quality": "Validated",
-            "audit_id": f"AUDIT-{well_id}-{report_id}-{datetime.now().strftime('%Y%m%d%H%M%S')}",
-        }
+        meta = ProfessionalExportMetadata.build(self.db, well_id, None, report_id)
+        return {key.lower().replace(" ", "_"): value for key, value in meta.items()
+                if not isinstance(value, (dict, list))}
 
 
 class ImportCoordinator:

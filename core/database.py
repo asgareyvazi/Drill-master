@@ -10,8 +10,10 @@ from typing import Optional, Dict, Any, List
 
 from pathlib import Path
 
+from core import sqlite_connection as _sqlite_connection  # noqa: F401 - registers the explicit date adapters (D16)
 from core.runtime_config import backup_dir as configured_backup_dir
 from core.runtime_config import database_path as configured_database_path
+from core.default_procedure_templates import default_procedure_templates
 
 
 def _now_utc() -> datetime:
@@ -34,6 +36,9 @@ from sqlalchemy import (
     Text,
     Time,
     Numeric,
+    UniqueConstraint,
+    Index,
+    text as sql_text,
 )
 from sqlalchemy.orm import sessionmaker, relationship, Session, declarative_base, backref
 from sqlalchemy.pool import StaticPool
@@ -122,7 +127,27 @@ class User(Base):
     permissions = Column(JSON, nullable=True)  # اضافه شد
     created_at = Column(DateTime, default=_now_utc)
     last_login = Column(DateTime)
-    
+
+
+class LoginThrottle(Base):
+    """Persistent failed-login state per submitted username (schema v5).
+
+    Keyed by a digest of the normalized submitted name
+    (core.login_throttle.throttle_key) whether or not such an account exists,
+    so lockouts do not reveal which usernames are real and mistyped input
+    (e.g. a password typed into the username field) is never stored. Written only
+    by DatabaseManager.authenticate_user / unlock_account (system scope).
+    """
+    __tablename__ = "login_throttle"
+
+    username_key = Column(String(255), primary_key=True)
+    failed_count = Column(Integer, nullable=False, default=0)
+    lockouts = Column(Integer, nullable=False, default=0)
+    first_failed_at = Column(DateTime)
+    last_failed_at = Column(DateTime)
+    locked_until = Column(DateTime)
+
+
 class Company(Base):
     __tablename__ = "companies"
 
@@ -597,8 +622,8 @@ def _ownership_dependents(session, obj):
 
     Ordinary FK constraints cannot enforce agreement of redundant owner IDs.
     Query only on ownership edits; identity-map values include simultaneous
-    child edits, so coherent moves remain valid. Bulk/raw SQL is not an ORM
-    flush and remains outside this guard (migrations must validate separately).
+    child edits, so coherent moves remain valid. Bulk/raw SQL does not fire this
+    hook; SQLite storage triggers mirror the owner-chain checks for those writers.
     """
     from sqlalchemy import inspect
 
@@ -640,8 +665,9 @@ def _ownership_dependents(session, obj):
 @event.listens_for(Session, "before_flush")
 def _enforce_ownership_integrity(session, flush_context, instances):
     """Reject contradictory ownership before it can be committed. Runs for every
-    ordinary ORM session flush. Raw SQL/bulk writes do not fire this hook.
-    Parent scope edits also revalidate their unchanged dependents.
+    ordinary ORM session flush; SQLite triggers mirror the hierarchy checks for
+    raw SQL and bulk writes that bypass this hook. Parent scope edits also
+    revalidate their unchanged dependents.
     """
     from sqlalchemy import inspect
 
@@ -687,6 +713,12 @@ def _validate_synchronized_ownership(session, flush_context):
 @event.listens_for(Session, "after_rollback")
 def _clear_pending_ownership(session):
     session.info.pop("_ownership_pending", None)
+
+
+# Data-layer authorization (M43): no-op unless a DatabaseManager enforces it.
+from core import authorization as _authorization  # noqa: E402
+
+_authorization.install(Session)
 
 
 class ReportRevision(Base):
@@ -752,6 +784,48 @@ class TimeLogMorning(Base):
     contractor = Column(String(100), nullable=True)
 
     report = relationship("DailyReport", back_populates="time_logs_morning")
+
+
+class ImportReviewItem(Base):
+    """M150: a DDR review proposal kept after a (partial) import - never lost, never canonical by default.
+
+    One row per proposal and report (``review_id`` is the contract identity, unique even for repeated text).
+    ``state`` is one of ``core.ddr_continuation.REVIEW_STATES``; the original text, its source location and the
+    proposal payload are kept verbatim. Decisions taken later are audited (``ddr_review_decision``).
+    """
+    __tablename__ = "import_review_items"
+    __table_args__ = (UniqueConstraint("report_id", "review_id", name="uq_import_review_item"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    report_id = Column(Integer, ForeignKey("daily_reports.id", ondelete="CASCADE"), nullable=False)
+    review_id = Column(String(80), nullable=False)
+    review_type = Column(String(40), nullable=False, default="field")
+    target_field = Column(String(160))
+    state = Column(String(40), nullable=False, default="DEFERRED_UNRESOLVED")
+    eligible = Column(Boolean, nullable=True)
+    source_file = Column(String(255))
+    source_fingerprint = Column(String(128))
+    source_sheet = Column(String(160))
+    source_page = Column(Integer, nullable=True)
+    source_row = Column(Integer, nullable=True)
+    original_text = Column(Text)
+    reason = Column(Text)
+    payload_json = Column(Text)
+    parent_time_log_id = Column(Integer, ForeignKey("time_logs_24h.id", ondelete="SET NULL"), nullable=True)
+    contract_version = Column(String(40))
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_by = Column(String(100), nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    # M173: every operator decision of this item, oldest first (JSON list); never rewritten, only appended.
+    decision_history_json = Column(Text, nullable=True)
+
+
+def _review_history(item) -> list:
+    from core.review_scalar_correction import history
+    return history(item)
+
 
 class DrillingParameters(Base):
     __tablename__ = "drilling_parameters"
@@ -1010,8 +1084,8 @@ class SurveyPoint(Base):
     )
     md = Column(Float, nullable=False)
     # Missing source angles remain NULL and are surfaced for review; the
-    # trajectory engine refuses incomplete stations. Older databases may
-    # still have NOT NULL columns and will reject such rows before execution.
+    # trajectory engine refuses incomplete stations. Older databases with
+    # NOT NULL angle columns are relaxed by _migrate_nullable_contracts.
     inc = Column(Float, nullable=True)
     azi = Column(Float, nullable=True)
     tvd = Column(Float)
@@ -1046,6 +1120,8 @@ class TrajectoryCalculation(Base):
         Integer, ForeignKey("daily_reports.id", ondelete="CASCADE"), nullable=True
     )
     method = Column(String(50), default="Minimum Curvature")
+    # M108: full method version of records saved from M108 on; NULL = unversioned legacy (never back-filled)
+    method_version = Column(String(120), nullable=True)
     calculation_date = Column(Date, nullable=False)
     parameters_json = Column(JSON, nullable=True)
     results_json = Column(JSON, nullable=True)
@@ -1895,6 +1971,251 @@ class ExportTemplate(Base):
 
     creator = relationship("User", foreign_keys=[created_by])
 
+
+class DDRReportProfile(Base):
+    """M54: one immutable version of a DDR report profile (insert-only)."""
+
+    __tablename__ = "ddr_report_profiles"
+    __table_args__ = (UniqueConstraint("profile_key", "version", name="uq_ddr_report_profile_version"),)
+
+    id = Column(Integer, primary_key=True)
+    profile_key = Column(String(100), nullable=False)
+    version = Column(Integer, nullable=False)
+    name = Column(String(200), nullable=False)
+    operator = Column(String(200))
+    report_format = Column(String(20), nullable=False, default="any")
+    payload = Column(JSON, nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"))
+
+class DirectionalPlanRevision(Base):
+    """M62: one immutable revision of a directional well plan.
+
+    Inputs and results are written once; a change is a new revision with
+    ``parent_id`` pointing at the revision it came from. Only ``status`` may
+    change afterwards (draft -> approved -> archived), never the plan content.
+    """
+
+    __tablename__ = "directional_plan_revisions"
+    __table_args__ = (UniqueConstraint("plan_key", "revision", name="uq_directional_plan_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    plan_key = Column(String(64), nullable=False)
+    name = Column(String(200), nullable=False)
+    revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("directional_plan_revisions.id", ondelete="SET NULL"))
+    status = Column(String(20), nullable=False, default="draft")
+    method = Column(String(200), nullable=False)
+    method_version = Column(String(100), nullable=False)
+    inputs = Column(JSON, nullable=False)
+    results = Column(JSON, nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"))
+
+
+class CalculationCase(Base):
+    """M63: an immutable, named engineering calculation run (insert-only).
+
+    ``inputs`` is the exact input set, ``results`` the displayed outputs, and
+    ``method``/``method_version`` the calculator that produced them. Cloning
+    or recalculating inserts a new case with ``parent_id``; nothing is edited.
+    """
+
+    __tablename__ = "calculation_cases"
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"))
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    calculator = Column(String(200), nullable=False)
+    name = Column(String(200), nullable=False)
+    method = Column(String(200), nullable=False)
+    method_version = Column(String(100), nullable=False)
+    inputs = Column(JSON, nullable=False)
+    results = Column(JSON, nullable=False)
+    parent_id = Column(Integer, ForeignKey("calculation_cases.id", ondelete="SET NULL"))
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id"))
+
+
+class CalculationSourceLink(Base):
+    """M70: structured lineage from a calculation case to the record it came from.
+
+    One row per relationship (``link_type`` = ``recalculation_of``). The
+    source is addressed by table name and primary key (history sources live in
+    several tables, so no single FK is possible); ``source_well_id`` must equal
+    the case's well, which the service checks. Insert-only (storage trigger).
+    """
+
+    __tablename__ = "calculation_source_links"
+
+    id = Column(Integer, primary_key=True)
+    case_id = Column(Integer, ForeignKey("calculation_cases.id", ondelete="CASCADE"), nullable=False)
+    link_type = Column(String(40), nullable=False)
+    source_table = Column(String(100), nullable=False)
+    source_id = Column(Integer, nullable=False)
+    source_well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"))
+    source_wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    source_method = Column(String(200))
+    source_method_version = Column(String(100))
+    recalc_method = Column(String(200))
+    recalc_method_version = Column(String(100))
+    verification_status = Column(String(40), nullable=False)
+    method_changed = Column(Boolean, nullable=False, default=False)
+    source_fingerprint = Column(String(80), nullable=True)  # M365 (D87): record_identity content fingerprint
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+
+
+class CalculationArchiveMark(Base):
+    """M286: archive / restore of a calculation-history record, as append-only events.
+
+    A record is archived while its latest mark is ``ARCHIVE``. Archiving hides a record from the default
+    workbench list. It never deletes, edits or re-runs the record, and the record stays citable and
+    comparable. The source is addressed by table name and primary key, as in ``calculation_source_links``.
+    ``source_created_at`` snapshots the source row's ``created_at``: a mark applies only while that row still
+    exists with the same timestamp, so a record that later reuses a deleted row's id never inherits its marks.
+    Every mark carries a reason and a mandatory audit record. Insert-only (storage guard
+    ``trg_calculation_archive_mark_*``).
+    """
+
+    __tablename__ = "calculation_archive_marks"
+
+    id = Column(Integer, primary_key=True)
+    source_table = Column(String(100), nullable=False)
+    source_id = Column(Integer, nullable=False)
+    source_created_at = Column(DateTime, nullable=True)    # the source row's created_at when it was marked
+    source_fingerprint = Column(String(80), nullable=True)  # M365 (D87): record_identity content fingerprint
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"))
+    action = Column(String(10), nullable=False)            # ARCHIVE | RESTORE
+    reason = Column(Text, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+
+
+
+class DdrValueState(Base):
+    """M272: the recorded state of one numeric DDR header field (``core.ddr_value_states``, append-only).
+
+    REPORTED / ZERO / CALCULATED / UNKNOWN / NOT_APPLICABLE / NOT_REPORTED. The latest event per (report, field)
+    wins, and each event carries a mandatory audit record. Insert-only (storage guard ``trg_ddr_value_state_*``).
+    The guard deletes a row only once its report is gone, so a report delete removes these after the report.
+    """
+    DELETED_AFTER_REPORT = True
+
+    __tablename__ = "ddr_value_states"
+
+    id = Column(Integer, primary_key=True)
+    report_id = Column(Integer, ForeignKey("daily_reports.id", ondelete="CASCADE"), nullable=False)
+    field = Column(String(60), nullable=False)
+    state = Column(String(20), nullable=False)
+    method = Column(Text)
+    note = Column(Text)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+
+# Nullable columns added after a table first shipped: (table, column, SQLite type).
+def report_reference_action(model) -> str:
+    """The declared ON DELETE action of ``model.report_id`` towards daily_reports ('' when none) - M116 D33."""
+    column = model.__table__.c.get("report_id")
+    actions = {str(fk.ondelete or "").upper() for fk in getattr(column, "foreign_keys", ())
+               if fk.column.table.name == "daily_reports"}
+    return actions.pop() if len(actions) == 1 else ""
+
+
+ADDITIVE_COLUMNS = (
+    # M365 (D87): content fingerprint of the source row (pre-M365 marks and links stay NULL = timestamp rule).
+    ("calculation_archive_marks", "source_fingerprint", "VARCHAR(80)"),
+    ("calculation_source_links", "source_fingerprint", "VARCHAR(80)"),
+    # M173: decision history of a queued DDR review item (legacy rows stay NULL = no recorded history).
+    ("import_review_items", "decision_history_json", "TEXT"),
+    ("survey_revisions", "results_sha256", "VARCHAR(64)"),
+    # M104: MSE lineage, recorded for new saves only (legacy rows stay NULL = unknown).
+    ("mse_calculations", "wellbore_id", "INTEGER REFERENCES wellbores(id) ON DELETE SET NULL"),
+    ("mse_calculations", "report_id", "INTEGER REFERENCES daily_reports(id) ON DELETE SET NULL"),
+    ("mse_calculations", "input_source", "VARCHAR(80)"),
+    ("mse_calculations", "lineage_version", "INTEGER"),
+    # M123: MSE lineage v2 - explicit MD only, input units (legacy rows stay NULL = not recorded).
+    ("mse_calculations", "md_m", "FLOAT"),
+    ("mse_calculations", "md_entered_value", "FLOAT"),
+    ("mse_calculations", "md_entered_unit", "VARCHAR(8)"),
+    ("mse_calculations", "input_units_json", "JSON"),
+    # M108: trajectory records carry their method version (legacy rows stay NULL = unversioned).
+    ("trajectory_calculations", "method_version", "VARCHAR(120)"),
+)
+
+
+class SurveyRevision(Base):
+    """M72: an immutable, numbered snapshot of a well's survey stations.
+
+    Stations are stored canonically (MD in metres, inclination and azimuth in
+    degrees) together with the declared source unit, azimuth reference and
+    depth datum, the provenance of the rows and the minimum-curvature result
+    and its SHA-256.  Rows are insert-only (storage trigger); a correction is
+    a new revision (``replace``/``append``/``branch``) with ``parent_id``.
+    """
+
+    __tablename__ = "survey_revisions"
+    __table_args__ = (UniqueConstraint("well_id", "revision", name="uq_survey_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("survey_revisions.id", ondelete="SET NULL"))
+    mode = Column(String(20), nullable=False)
+    source_type = Column(String(40), nullable=False)
+    source_ref = Column(Text)
+    source_unit = Column(String(10), nullable=False)
+    azimuth_reference = Column(String(20), nullable=False)
+    depth_datum = Column(String(40), nullable=False)
+    stations_json = Column(Text, nullable=False)
+    station_count = Column(Integer, nullable=False)
+    stations_sha256 = Column(String(64), nullable=False)
+    results_json = Column(Text, nullable=False)
+    # M105: SHA-256 of the stored results (``RESULTS_HASH_VERSION``); NULL for revisions
+    # saved before M105 - never backfilled (the row is immutable and the hash was not recorded).
+    results_sha256 = Column(String(64))
+    warnings_json = Column(Text)
+    method = Column(String(100), nullable=False)
+    method_version = Column(String(100), nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class WellArchitectureRevision(Base):
+    """M74: an immutable, numbered, validated well architecture.
+
+    Components (sections, casing, liners, tubing, shoes, formations, packers,
+    cement/TOC, accessories) are stored canonically (MD in metres, sizes in
+    inches) with their SHA-256 and the validation result. Tied to a wellbore
+    and, optionally, the survey revision it was drawn against. Insert-only
+    (storage trigger); a change is a new revision with ``parent_id``.
+    """
+
+    __tablename__ = "well_architecture_revisions"
+    __table_args__ = (UniqueConstraint("well_id", "revision", name="uq_well_architecture_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    survey_revision_id = Column(Integer, ForeignKey("survey_revisions.id", ondelete="SET NULL"))
+    revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("well_architecture_revisions.id", ondelete="SET NULL"))
+    components_json = Column(Text, nullable=False)
+    component_count = Column(Integer, nullable=False)
+    components_sha256 = Column(String(64), nullable=False)
+    validation_json = Column(Text, nullable=False)
+    schema_version = Column(String(100), nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
 class PlannedActivity(Base):
     """فعالیت‌های برنامه‌ریزی شده برای هر چاه و سکشن"""
     __tablename__ = "planned_activities"
@@ -2168,6 +2489,54 @@ class DrillPipeSpecRecord(Base):
     created_by = Column(Integer, ForeignKey("users.id"))
 
     creator = relationship("User", foreign_keys=[created_by])
+
+
+class TubularReferenceSet(Base):
+    """M157: one *version* of a tubular reference library (DP/HWDP/DC/tool joint/casing/tubing/liner).
+
+    Global reference data (no well FK). A set is DRAFT while items are added and becomes immutable once
+    PUBLISHED (the repository refuses any change; ``content_fingerprint`` proves it). A revision is a new row
+    with ``version + 1``; older versions stay readable so calculation snapshots that cite them remain valid.
+    """
+    __tablename__ = "tubular_reference_sets"
+    __table_args__ = (UniqueConstraint("name", "version", name="uq_tubular_reference_set_version"),)
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+    version = Column(Integer, nullable=False, default=1)
+    status = Column(String(20), nullable=False, default="DRAFT")
+    content_fingerprint = Column(String(64))
+    notes = Column(Text)
+    created_at = Column(DateTime, default=_now_utc)
+    published_at = Column(DateTime)
+    created_by = Column(Integer, ForeignKey("users.id"))
+
+    items = relationship("TubularReferenceItem", back_populates="reference_set", cascade="all, delete-orphan")
+
+
+class TubularReferenceItem(Base):
+    """M157: one typed tubular specification inside a reference set, with full provenance.
+
+    ``payload_json`` holds the lossless spec (every unknown field stays null - never a default) and its
+    provenance (origin manufacturer/user/derived, document, URL, revision, page, units, licence, file
+    fingerprint). ``fingerprint`` is the SHA-256 of that canonical payload.
+    """
+    __tablename__ = "tubular_reference_items"
+    __table_args__ = (UniqueConstraint("set_id", "fingerprint", name="uq_tubular_reference_item"),)
+
+    id = Column(Integer, primary_key=True)
+    set_id = Column(Integer, ForeignKey("tubular_reference_sets.id", ondelete="CASCADE"), nullable=False, index=True)
+    component_type = Column(String(20), nullable=False, index=True)
+    designation = Column(String(200))
+    nominal_od_in = Column(Float)
+    weight_ppf = Column(Float)
+    grade = Column(String(100))
+    connection = Column(String(100))
+    origin = Column(String(20), nullable=False)
+    payload_json = Column(Text, nullable=False)
+    fingerprint = Column(String(64), nullable=False)
+
+    reference_set = relationship("TubularReferenceSet", back_populates="items")
 
 
 class TorqueDragCalculationRecord(Base):
@@ -2447,12 +2816,155 @@ class MSECalculationRecord(Base):
     rotary_term_psi = Column(Float)
     bit_area_in2 = Column(Float)
 
+    # M104 lineage (additive, nullable): the wellbore and daily report selected when the run was saved
+    # (validated to belong to ``well_id``), where the inputs came from, and the lineage schema version.
+    # NULL ``lineage_version`` = saved before M104: lineage unknown, never backfilled.
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"), nullable=True)
+    report_id = Column(Integer, ForeignKey("daily_reports.id", ondelete="SET NULL"), nullable=True)
+    input_source = Column(String(80))
+    lineage_version = Column(Integer)
+    # M123 (D6) lineage v2, additive and nullable: the measured depth of the run ONLY when the user entered it
+    # (canonical metres plus the exact entered value and unit), and the units of the frozen inputs.  Never
+    # derived from a report, a survey or the current selection; NULL = not recorded.
+    md_m = Column(Float)
+    md_entered_value = Column(Float)
+    md_entered_unit = Column(String(8))
+    input_units_json = Column(JSON)
+
     created_at = Column(DateTime, default=_now_utc)
     updated_at = Column(DateTime, default=_now_utc, onupdate=_now_utc)
     created_by = Column(Integer, ForeignKey("users.id"))
 
     well = relationship("Well", foreign_keys=[well_id])
     creator = relationship("User", foreign_keys=[created_by])
+
+
+class MSELineageRepair(Base):
+    """M123 (D6): one audited repair of ONE unknown lineage field of a stored MSE run.
+
+    Append-only (storage guard ``trg_mse_lineage_repair_*``; insert-only policy).  The MSE record itself is
+    never rewritten: a repair is a separate, attributed annotation with the evidence, the reason, the
+    confirming user, the timestamp and the before/after values.  Only a field that is unknown on the record
+    (and not already repaired) can be repaired; the value must belong to the record's well.  ``value_label``
+    freezes the human-readable value at repair time, so the evidence stays readable after a report delete
+    unlinks ``report_id`` (D33) or a wellbore delete unlinks ``wellbore_id``.
+    """
+    __tablename__ = "mse_lineage_repairs"
+
+    id = Column(Integer, primary_key=True)
+    mse_calculation_id = Column(Integer, ForeignKey("mse_calculations.id", ondelete="CASCADE"), nullable=False)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    field = Column(String(20), nullable=False)          # 'wellbore_id' | 'report_id' | 'md_m'
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    report_id = Column(Integer, ForeignKey("daily_reports.id", ondelete="SET NULL"))
+    md_m = Column(Float)
+    md_entered_value = Column(Float)
+    md_entered_unit = Column(String(8))
+    value_label = Column(String(200), nullable=False)
+    before_value = Column(String(200), nullable=False)
+    evidence = Column(Text, nullable=False)
+    reason = Column(Text, nullable=False)
+    confirmed_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    confirmed_at = Column(DateTime, nullable=False, default=_now_utc)
+    method_version = Column(String(60), nullable=False)
+
+
+class NPTEventDecision(Base):
+    """M134: one audited user decision for an UNCERTAIN NPT group (register events ↔ DDR time-log NPT rows).
+
+    Append-only (storage guard ``trg_npt_event_decision_*``; insert-only policy). The row ids are frozen evidence,
+    not foreign keys: a later edit or delete of a register event, a time-log row or a report never rewrites the
+    decision; ``rows_sha256`` (the rows' times, durations and reports at decision time) makes it STALE instead.
+    The confirming user is the session's identified actor; a mandatory audit record is written with it.
+    """
+    __tablename__ = "npt_event_decisions"
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    register_ids_json = Column(Text, nullable=False)
+    time_log_ids_json = Column(Text, nullable=False)
+    rows_sha256 = Column(String(64), nullable=False)
+    decision = Column(String(20), nullable=False)          # 'SAME_EVENT' | 'DIFFERENT_EVENTS'
+    group_label = Column(String(300), nullable=False)
+    evidence = Column(Text, nullable=False)
+    reason = Column(Text, nullable=False)
+    confirmed_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    confirmed_at = Column(DateTime, nullable=False, default=_now_utc)
+    method_version = Column(String(60), nullable=False)
+
+
+class TrajectoryViewRevision(Base):
+    """M178: one immutable revision of a named, saved Well Trajectory Viewer view.
+
+    Replaces the legacy W6 "Trajectory Plot" save (``trajectory_plots``: report-bound, unnamed, no well, wellbore
+    or revision binding). A view is bound to its well, optionally to a wellbore and to the survey revision it
+    shows, and stores a snapshot of the composed stations (canonical metres / degrees / deg per 30 m) and the
+    SHA-256 of the input stations, so a reopened view is compared with the current data (MATCH / DIFFERENT /
+    NOT_REPRODUCIBLE / UNREADABLE) instead of being silently redrawn from changed surveys.
+
+    Insert-only (storage guard ``trg_trajectory_view_*``; insert-only policy). Revise, clone, archive and
+    restore each insert a new row; ``view_key`` groups the revisions of one view, ``parent_id`` is the lineage.
+    ``source_report_id`` is frozen evidence (a report scope), not a foreign key.
+    """
+    __tablename__ = "trajectory_view_revisions"
+    __table_args__ = (UniqueConstraint("view_key", "revision", name="uq_trajectory_view_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    wellbore_id = Column(Integer, ForeignKey("wellbores.id", ondelete="SET NULL"))
+    view_key = Column(String(36), nullable=False)
+    revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("trajectory_view_revisions.id", ondelete="SET NULL"))
+    action = Column(String(20), nullable=False)            # CREATE | REVISE | CLONE | ARCHIVE | RESTORE
+    status = Column(String(20), nullable=False)            # ACTIVE | ARCHIVED
+    name = Column(String(200), nullable=False)
+    source_kind = Column(String(30), nullable=False)       # survey_points | survey_revision
+    source_report_id = Column(Integer)
+    survey_revision_id = Column(Integer, ForeignKey("survey_revisions.id", ondelete="SET NULL"))
+    source_sha256 = Column(String(64), nullable=False)
+    settings_json = Column(Text, nullable=False)
+    stations_json = Column(Text, nullable=False)
+    station_count = Column(Integer, nullable=False)
+    stations_sha256 = Column(String(64), nullable=False)
+    trajectory_json = Column(Text, nullable=False)
+    method = Column(String(100), nullable=False)
+    method_version = Column(String(100), nullable=False)
+    note = Column(Text)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class ProcedureProgramRevision(Base):
+    """M665-M674 (W14 v2): one immutable event of an operational procedure program.
+
+    ``program_key`` groups the rows of one program; ``revision`` numbers every row (content change or workflow
+    action) and ``content_revision`` only the content changes. ``content_json`` is the canonical structured program
+    (``core.procedure_program.SCHEMA_VERSION``) and ``content_sha256`` its SHA-256. Workflow states: Draft, In
+    Review, Changes Requested, Reviewed, Approved (``core.procedure_program.TRANSITIONS``). An Approved row is a
+    DrillMaster workflow state recorded by a named user's action - not a signature and not field acceptance.
+
+    Insert-only (storage guard ``trg_procedure_program_*``; insert-only policy); only the nullable references may
+    be cleared by their FK ``SET NULL``.
+    """
+    __tablename__ = "procedure_program_revisions"
+    __table_args__ = (UniqueConstraint("program_key", "revision", name="uq_procedure_program_revision"),)
+
+    id = Column(Integer, primary_key=True)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    program_key = Column(String(36), nullable=False)
+    revision = Column(Integer, nullable=False)
+    content_revision = Column(Integer, nullable=False)
+    parent_id = Column(Integer, ForeignKey("procedure_program_revisions.id", ondelete="SET NULL"))
+    action = Column(String(30), nullable=False)          # create | revise | submit | request_changes | review | approve
+    status = Column(String(30), nullable=False)          # Draft | In Review | Changes Requested | Reviewed | Approved
+    schema_version = Column(String(40), nullable=False)
+    title = Column(String(300), nullable=False)
+    content_json = Column(Text, nullable=False)
+    content_sha256 = Column(String(64), nullable=False)
+    comment = Column(Text)
+    actor_name = Column(String(100), nullable=False)
+    created_at = Column(DateTime, default=_now_utc, nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
 
 
 class MudVolumeCalculationRecord(Base):
@@ -2568,9 +3080,86 @@ def _canonicalize_cost_record(_mapper, _connection, record):
     record.variance = canonical_variance(record.planned_cost, record.actual_cost)
 
 
+class Document(Base):
+    """An imported reference document (M44 document library).
+
+    Library-wide (not tied to a well, so well deletion is unaffected).  The
+    SHA-256 of the file bytes prevents importing the same file twice.
+    """
+    __tablename__ = "documents"
+    __table_args__ = (UniqueConstraint("sha256", name="uq_documents_sha256"),)
+
+    id = Column(Integer, primary_key=True)
+    file_name = Column(String(260), nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    kind = Column(String(20), nullable=False)            # pdf | text | image
+    page_count = Column(Integer, nullable=False)          # pages in the source file
+    status = Column(String(30), nullable=False)           # extraction outcome at import
+    imported_at = Column(DateTime, default=_now_utc, nullable=False)
+    imported_by = Column(String(100))
+    note = Column(Text)
+
+    pages = relationship("DocumentPage", backref="document", cascade="all, delete-orphan",
+                         order_by="DocumentPage.page_no")
+    # M45: user-confirmed well/report links leave with the document.
+    links = relationship("DocumentLink", cascade="all, delete-orphan", passive_deletes=True)
+
+
+class DocumentPage(Base):
+    """Reviewed text of one page/location of a document; the search unit."""
+    __tablename__ = "document_pages"
+    __table_args__ = (UniqueConstraint("document_id", "page_no", name="uq_document_pages_page"),)
+
+    id = Column(Integer, primary_key=True)
+    document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    page_no = Column(Integer, nullable=False)             # 1-based page (or section) in the source
+    location = Column(String(60), nullable=False)         # "page 3", "lines 81-160", "image"
+    text = Column(Text, nullable=False)
+    method = Column(String(20), nullable=False)           # pdf-text | text-file | ocr
+    review_status = Column(String(20), nullable=False)    # extracted | approved | edited
+    confidence = Column(Float)                            # OCR engine score (not a probability)
+
+
+class DocumentLink(Base):
+    """A user-confirmed link from a library document to a well and, optionally,
+    one of that well's daily reports (M45, see core/document_links.py).
+
+    Written only by ``DocumentLinkService`` after an explicit user action;
+    never inferred from the text.  ``report_id`` NULL means a well-level link.
+    ``page_no`` is the optional anchor page opened from the well/report page.
+    A link leaves with its document, well or report; the audit trail keeps
+    its history.  The ownership guard rejects a report of another well.
+    """
+    __tablename__ = "document_links"
+    __table_args__ = (
+        UniqueConstraint("document_id", "well_id", "report_id", name="uq_document_links_target"),
+        # SQLite treats NULLs as distinct in UNIQUE constraints, so the
+        # well-level link (report_id NULL) needs its own partial unique index.
+        Index("uq_document_links_well_level", "document_id", "well_id", unique=True,
+              sqlite_where=sql_text("report_id IS NULL")),
+    )
+
+    id = Column(Integer, primary_key=True)
+    document_id = Column(Integer, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    well_id = Column(Integer, ForeignKey("wells.id", ondelete="CASCADE"), nullable=False)
+    report_id = Column(Integer, ForeignKey("daily_reports.id", ondelete="CASCADE"), nullable=True)
+    page_no = Column(Integer)                             # optional anchor page of the document
+    note = Column(String(200))
+    linked_at = Column(DateTime, default=_now_utc, nullable=False)
+    linked_by = Column(String(100))
+
+
 # ----------------------------------------------------------------------
 # DatabaseManager class with updated save/get methods for key tables
 # ----------------------------------------------------------------------
+# Secondary indexes (schema v6) are declared in one audited module and
+# attached to the single model registry here; see core/schema_indexes.py.
+from core import schema_indexes as _schema_indexes  # noqa: E402
+
+_schema_indexes.install(Base.metadata)
+
+
 class DatabaseManager:
     def __init__(self, bootstrap_passwords=None):
         self._bootstrap_override = dict(bootstrap_passwords) if bootstrap_passwords is not None else None
@@ -2579,8 +3168,15 @@ class DatabaseManager:
         self.last_diagnostic = None
         # v3 adds wellbore attribution. v4 adds the distinct nullable DDR
         # header `mw_pcf` measurement; the non-destructive v3->v4 upgrade is
-        # applied in _apply_safe_schema_upgrades.
-        self.schema_version = 4
+        # applied in _apply_safe_schema_upgrades. v5 (M43) adds the
+        # login_throttle table (persistent lockout state); it is created by the
+        # generic missing-table step, and the version bump makes older
+        # applications - which would ignore lockouts - refuse the database.
+        # v6 (M43) adds the audited secondary indexes of core/schema_indexes.py
+        # (additive; created by name after all column upgrades).
+        self.schema_version = 6
+        from core.authorization import AuthorizationState
+        self._authorization = AuthorizationState(audit_writer=self._record_authorization_denials)
 
         # Mutable database state belongs in the OS user-data directory, not
         # beside the installed package. Tests and operators can override this
@@ -2606,33 +3202,32 @@ class DatabaseManager:
             self.last_diagnostic = None
             if self.db_path != ":memory:":
                 Path(self.db_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
-            self.engine = create_engine(
-                f"sqlite:///{self.db_path}",
-                connect_args={"check_same_thread": False, "timeout": 30},
-                poolclass=StaticPool,
-                echo=False,
-                hide_parameters=True,  # account hashes must not appear in SQL exception parameters
-                pool_pre_ping=True,
-            )
+            from core import sqlite_connection
 
-            from sqlalchemy import event
+            from core import db_maintenance
 
-            @event.listens_for(self.engine, "connect")
-            def set_sqlite_pragma(dbapi_connection, connection_record):
-                cursor = dbapi_connection.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.execute("PRAGMA cache_size=10000")
-                cursor.execute("PRAGMA foreign_keys=ON")
-                cursor.close()
+            timeout_ms = sqlite_connection.busy_timeout_ms()
+            # Restore must refuse new connections/checkouts and drain the ones
+            # in use; the gate exists before the engine so it can guard the
+            # pool's connection creator.
+            gate = db_maintenance.gate_for(self)
+            self.engine = self._create_engine(gate, timeout_ms)
+            db_maintenance.install_gate(self)
 
-            self.Session = sessionmaker(bind=self.engine, autoflush=False, autocommit=False)
+            self.Session = sessionmaker(bind=self.engine, autoflush=False, autocommit=False,
+                                        info={"authorization": self._authorization_state()})
             # Reject a future schema before create_all can create any new
             # application tables around it.
             self._reject_future_schema()
             self._apply_safe_schema_upgrades()
             self._verify_import_schema()
-            self.create_default_data()
+            if self.db_path != ":memory:":
+                # M136: owner-only (0600) on POSIX; reported, never fatal (core.file_protection).
+                from core import file_protection
+                self.file_protection = file_protection.protect_database_files(str(Path(self.db_path).expanduser()))
+            from core.authorization import system_scope
+            with system_scope():
+                self.create_default_data()
             return True
         except CredentialLifecycleError as exc:
             self.last_diagnostic = {"credential_error": True, "code": exc.code,
@@ -2656,6 +3251,83 @@ class DatabaseManager:
 
         finally:
             self._bootstrap_override = None  # first-run UI secrets are not retained on the manager
+
+    def _create_engine(self, gate, timeout_ms: int):
+        """One engine per manager: a real pool for a file, one connection for ``:memory:``.
+
+        File-backed (M47): ``QueuePool`` - each session checks out its own
+        DB-API connection, so one session's rollback, close or failed flush
+        cannot affect another's transaction, and no connection is used by two
+        threads at once. Every new connection is opened by
+        ``sqlite_connection.connect`` (settings applied and verified, fail
+        closed) inside ``gate.connecting()`` so restore can refuse it.
+
+        In-memory (tests only): every ``:memory:`` connection is a separate
+        empty database, so one shared connection (``StaticPool``) is the only
+        way the schema and data are visible to all sessions. That engine is
+        not safe for concurrent use and is never evidence of file-backed
+        concurrency behaviour.
+        """
+        from sqlalchemy import event
+        from sqlalchemy.pool import QueuePool
+
+        from core import sqlite_connection
+
+        common = {"echo": False, "pool_pre_ping": True,
+                  # account hashes must not appear in SQL exception parameters
+                  "hide_parameters": True}
+        if self.db_path == ":memory:":
+            engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False, "timeout": timeout_ms / 1000},
+                poolclass=StaticPool, **common)
+
+            @event.listens_for(engine, "connect")
+            def configure_memory(dbapi_connection, connection_record):
+                connection_record.info["sqlite_settings"] = sqlite_connection.configure(
+                    dbapi_connection, timeout_ms=timeout_ms)
+            return engine
+
+        path = self.db_path
+
+        def open_connection():
+            with gate.connecting():
+                return sqlite_connection.connect(path, timeout_ms=timeout_ms, check_same_thread=False)
+
+        engine = create_engine(f"sqlite:///{path}", creator=open_connection, poolclass=QueuePool,
+                               **sqlite_connection.pool_settings(), **common)
+
+        @event.listens_for(engine, "connect")
+        def record_settings(dbapi_connection, connection_record):
+            # Every DB-API connection (initial, after dispose, after a failed
+            # pre-ping) was configured by open_connection; keep the read-back.
+            connection_record.info["sqlite_settings"] = sqlite_connection.effective_settings(
+                dbapi_connection)
+
+        @event.listens_for(engine, "checkout")
+        def require_foreign_keys(dbapi_connection, connection_record, connection_proxy):
+            # Fail closed: a pooled connection that no longer enforces foreign
+            # keys (e.g. a migration's PRAGMA foreign_keys=OFF that could not
+            # be undone) is discarded and replaced, never reused.
+            if dbapi_connection.execute("PRAGMA foreign_keys").fetchone()[0] != 1:
+                from sqlalchemy.exc import DisconnectionError
+
+                raise DisconnectionError("pooled SQLite connection lost foreign-key enforcement")
+        return engine
+
+    def connection_diagnostics(self) -> dict:
+        """Pool and maintenance-gate counts for logs and tests (no SQL, no data)."""
+        engine = self.engine
+        pool = getattr(engine, "pool", None)
+        info = {"pool": type(pool).__name__ if pool is not None else None}
+        for name in ("checkedout", "checkedin", "overflow", "size"):
+            method = getattr(pool, name, None)
+            if callable(method):
+                info[name] = method()
+        gate = getattr(self, "_maintenance_gate", None)
+        if gate is not None:
+            info["gate"] = gate.snapshot()
+        return info
 
     @staticmethod
     def _quote_sqlite_identifier(value: str) -> str:
@@ -2834,13 +3506,8 @@ class DatabaseManager:
         )
         # External indexes and triggers are not part of CREATE TABLE. Recreate
         # their original SQL after the old table has been removed.
-        for object_type, object_name in contract["objects"]:
-            object_sql = connection.execute(
-                "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
-                (object_type, object_name),
-            ).fetchone()
-            # The query above cannot see the dropped object's SQL, so the SQL
-            # is captured before the rebuild below in _capture_live_objects.
+        # The dropped objects' SQL is captured before the rebuild in _capture_live_objects
+        # (sqlite_master no longer lists an object once its table is dropped).
         return contract
 
     def _capture_live_objects(self, connection, table_name: str) -> list[tuple[str, str, str]]:
@@ -3181,12 +3848,6 @@ class DatabaseManager:
             for model_table in Base.metadata.sorted_tables:
                 if not self._raw_table_exists(raw, model_table.name):
                     raw.execute(str(CreateTable(model_table).compile(dialect=self.engine.dialect)))
-            for model_table in Base.metadata.sorted_tables:
-                for index in model_table.indexes:
-                    if index.name and not raw.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index.name,)
-                    ).fetchone():
-                        raw.execute(str(CreateIndex(index).compile(dialect=self.engine.dialect)))
             version = self._raw_schema_version(raw)
             if version is not None and version > self.schema_version:
                 raise RuntimeError(f"Unsupported future schema version {version}")
@@ -3277,9 +3938,31 @@ class DatabaseManager:
                             f"ALTER TABLE {self._quote_sqlite_identifier(table_name)} "
                             f"ADD COLUMN {self._quote_sqlite_identifier(column_name)} FLOAT"
                         )
+            # M105+: additive nullable columns on tables that may already exist, checked on every
+            # startup (idempotent, no backfill, no version gate).
+            for table_name, column_name, ddl_type in ADDITIVE_COLUMNS:
+                if not self._raw_table_exists(raw, table_name):
+                    continue
+                columns = {row[1] for row in raw.execute(
+                    f"PRAGMA table_info({self._quote_sqlite_identifier(table_name)})").fetchall()}
+                if column_name not in columns:
+                    raw.execute(f"ALTER TABLE {self._quote_sqlite_identifier(table_name)} "
+                                f"ADD COLUMN {self._quote_sqlite_identifier(column_name)} {ddl_type}")
             # Verify and repair nullable contracts on every startup, including
             # v2 databases whose live schema was changed by an old installer.
             self._migrate_nullable_contracts(connection=raw)
+            # Model indexes (v6) are created last, by name, so every column
+            # added by the version upgrades above already exists. Same
+            # transaction: a failure rolls the whole migration back.
+            for model_table in Base.metadata.sorted_tables:
+                for index in model_table.indexes:
+                    if index.name and not raw.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (index.name,)
+                    ).fetchone():
+                        raw.execute(str(CreateIndex(index).compile(dialect=self.engine.dialect)))
+            # M70: storage-level immutability for engineering history tables.
+            from core import storage_guards
+            storage_guards.install(raw)
             raw.execute("DELETE FROM schema_version")
             raw.execute(
                 "INSERT INTO schema_version(version, applied_at) VALUES (?, ?)",
@@ -3476,8 +4159,10 @@ class DatabaseManager:
         """بستن session"""
         try:
             session.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            # Closing must not mask the caller's outcome, but a failure here can
+            # signal a broken connection: record it (type only; no SQL/params).
+            logger.warning("Session close failed: %s", type(exc).__name__)
 
     @contextmanager
     def session_scope(self):
@@ -3517,79 +4202,236 @@ class DatabaseManager:
             ).hexdigest()
             return f"sha256:{salt}:{hashed}"
 
-    def _verify_password(self, password: str, stored_hash: str) -> bool:
-        """تأیید password - سازگار با هر دو فرمت"""
-        if _BCRYPT_AVAILABLE and not stored_hash.startswith("sha256:"):
-            try:
-                return bcrypt.checkpw(
-                    password.encode('utf-8'),
-                    stored_hash.encode('utf-8')
-                )
-            except Exception:
-                pass
+    _BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
+    _timing_hash = None
 
-        # fallback برای SHA-256
-        if stored_hash.startswith("sha256:"):
-            parts = stored_hash.split(":", 2)
+    def _verify_password(self, password: str, stored_hash: str) -> bool:
+        """Verify a password; fails closed on anything but a valid known format.
+
+        * bcrypt hashes are checked with bcrypt; a malformed hash or bcrypt
+          error is refused (logged), never retried against another format;
+        * the per-password-salted ``sha256:`` format, produced only when bcrypt
+          is unavailable, verifies outside production only;
+        * the retired static-salt SHA-256 format of pre-2024 development
+          databases no longer verifies (M43); production already refused it.
+        """
+        stored = str(stored_hash or "")
+        if stored.startswith(self._BCRYPT_PREFIXES):
+            if not _BCRYPT_AVAILABLE:
+                logger.error("Stored credential is bcrypt but bcrypt is not installed; authentication refused")
+                return False
+            try:
+                return bcrypt.checkpw(password.encode("utf-8"), stored.encode("utf-8"))
+            except (ValueError, TypeError):
+                logger.warning("Malformed bcrypt credential; authentication refused")
+                return False
+        if stored.startswith("sha256:") and not is_production_environment():
+            parts = stored.split(":", 2)
             if len(parts) == 3:
                 _, salt, expected = parts
-                actual = hashlib.sha256(
-                    f"{salt}{password}".encode('utf-8')
-                ).hexdigest()
+                actual = hashlib.sha256(f"{salt}{password}".encode("utf-8")).hexdigest()
                 return secrets.compare_digest(actual, expected)
+        return False
 
-        # سازگاری با hash قدیمی (static salt)
-        old_salt = "DrillMaster_2024_Salt"
-        old_hash = hashlib.sha256(
-            f"{old_salt}{password}".encode('utf-8')
-        ).hexdigest()
-        return secrets.compare_digest(old_hash, stored_hash)
+    def _equalize_unknown_user_timing(self, password: str) -> None:
+        """Spend a bcrypt verification when no account matched."""
+        if not _BCRYPT_AVAILABLE:
+            return
+        if DatabaseManager._timing_hash is None:
+            DatabaseManager._timing_hash = bcrypt.hashpw(secrets.token_bytes(16), bcrypt.gensalt(rounds=12))
+        bcrypt.checkpw(password.encode("utf-8"), DatabaseManager._timing_hash)
 
-    def authenticate_user(self, username: str, password: str)-> Optional[Any]:
-        if is_production_environment() and is_development_password(password):
+    def authenticate_user(self, username: str, password: str) -> Optional[Any]:
+        """Return the user object or ``None`` (one outcome for every failure).
+
+        Wrong password, unknown or inactive account, a locked account and a
+        development password in production all return ``None``. Failures are
+        counted per submitted name (core.login_throttle) and audited; a locked
+        name is refused without verifying the password.
+        """
+        from core import login_throttle as throttle
+        from core.authorization import system_scope
+
+        if not isinstance(password, str) or not password or not str(username or "").strip():
             return None
-
-        session = self.create_session()
-        try:
-            user = (
-                session.query(User)
-                .filter(
-                    User.username == username,
-                    User.is_active == True,
-                )
-                .first()
-            )
-
-            if user and is_production_environment() and not str(user.password_hash).startswith(("$2a$", "$2b$", "$2y$")):
-                return None  # legacy SHA verification remains development-only
-            if user and self._verify_password(
-                password, user.password_hash
-            ):
-                user_data = {
-                    "id": user.id,
-                    "username": user.username,
-                    "full_name": getattr(user, 'full_name', user.username),
-                    "role": getattr(user, 'role', 'user'),
-                    "email": getattr(
-                        user, 'email',
-                        f'{user.username}@drillmaster.com'
-                    ),
-                    "permissions": user.permissions or {},
-                }
-                try:
-                    user.last_login = datetime.now(
-                        __import__('datetime').timezone.utc
-                    ).replace(tzinfo=None)
+        key = throttle.throttle_key(username)
+        policy = throttle.policy_from_environment()
+        with system_scope():
+            session = self.create_session()
+            try:
+                connection = session.connection()
+                if throttle.locked_until(connection, key):
+                    session.add(AuditLog(action="login_rejected_locked", entity_type="user",
+                                         details="account temporarily locked", timestamp=_now_utc()))
                     session.commit()
-                except Exception:
-                    session.rollback()
-                return type("UserObject", (), user_data)()
-            return None
+                    return None
+                user = (
+                    session.query(User)
+                    .filter(User.username == username, User.is_active == True)  # noqa: E712
+                    .first()
+                )
+                verified = False
+                if user is None:
+                    self._equalize_unknown_user_timing(password)
+                else:
+                    stored = str(user.password_hash or "")
+                    production = is_production_environment()
+                    if production and (is_development_password(password)
+                                       or not stored.startswith(self._BCRYPT_PREFIXES)):
+                        verified = False  # development secrets and legacy hashes never authenticate in production
+                    else:
+                        verified = self._verify_password(password, stored)
+                if verified:
+                    throttle.clear(connection, key)
+                    user.last_login = _now_utc()
+                    if _BCRYPT_AVAILABLE and not str(user.password_hash).startswith(self._BCRYPT_PREFIXES):
+                        user.password_hash = self._hash_password(password)  # upgrade a development sha256 hash
+                    user_data = {
+                        "id": user.id,
+                        "username": user.username,
+                        "full_name": getattr(user, "full_name", user.username),
+                        "role": getattr(user, "role", "user"),
+                        "email": getattr(user, "email", f"{user.username}@drillmaster.com"),
+                        "permissions": user.permissions or {},
+                    }
+                    session.commit()
+                    return type("UserObject", (), user_data)()
+                outcome = throttle.record_failure(connection, key, policy)
+                session.add(AuditLog(
+                    action="login_failed", entity_type="user",
+                    user_id=user.id if user is not None else None,
+                    username=user.username if user is not None else None,
+                    details=("consecutive failures: %d" % outcome.failed_count) if user is not None
+                    else "no matching active account", timestamp=_now_utc()))
+                if outcome.newly_locked:
+                    session.add(AuditLog(
+                        action="login_locked", entity_type="user",
+                        user_id=user.id if user is not None else None,
+                        username=user.username if user is not None else None,
+                        details="locked until %sZ" % outcome.locked_until.isoformat(timespec="seconds"),
+                        timestamp=_now_utc()))
+                session.commit()
+                return None
+            except Exception:
+                session.rollback()
+                logger.exception("Authentication error")
+                return None
+            finally:
+                session.close()
+
+    def _require_user_manager(self, actor) -> object:
+        from core.authorization import AuthorizationError, MANAGE_USERS
+
+        actor = actor if actor is not None else self._authorization_state().principal
+        try:
+            allowed = actor is not None and bool(actor.has_permission(MANAGE_USERS))
         except Exception:
-            logger.exception("Authentication error")
-            return None
-        finally:
-            session.close()
+            logger.exception("Permission resolution failed; access denied")
+            allowed = False
+        if not allowed:
+            try:
+                self._record_authorization_denials([{"table": "login_throttle", "operation": "admin",
+                                                     "required": [MANAGE_USERS],
+                                                     "user_id": getattr(actor, "user_id", None),
+                                                     "username": str(getattr(actor, "username", "") or "")}])
+            except Exception:
+                logger.exception("Could not record an authorization denial in the audit log")
+            raise AuthorizationError("login_throttle", "admin", (MANAGE_USERS,))
+        return actor
+
+    def unlock_account(self, username: str, actor=None) -> bool:
+        """Clear the lockout of ``username``; requires ``can_manage_users``.
+
+        ``actor`` defaults to the enforced principal; with neither, the call
+        is refused (fail closed). Returns whether any throttle state existed.
+        """
+        from core import login_throttle as throttle
+        from core.authorization import system_scope
+
+        actor = self._require_user_manager(actor)
+        with system_scope(), self.session_scope() as session:
+            cleared = throttle.clear(session.connection(), throttle.throttle_key(username))
+            target = session.query(User).filter(User.username == username).first()
+            session.add(AuditLog(action="account_unlocked", entity_type="user",
+                                 entity_id=target.id if target is not None else None,
+                                 entity_name=target.username if target is not None else None,
+                                 user_id=getattr(actor, "user_id", None),
+                                 username=str(getattr(actor, "username", "") or "")[:50] or None,
+                                 details="lockout cleared" if cleared else "no lockout state",
+                                 timestamp=_now_utc()))
+        return cleared
+
+    def get_locked_accounts(self, actor=None) -> list:
+        """Currently locked accounts (named when they match a user); admin only."""
+        from core import login_throttle as throttle
+
+        self._require_user_manager(actor)
+        with self.session_scope() as session:
+            names = [row[0] for row in session.query(User.username).all()]
+            return throttle.locked_accounts(session.connection(), names)
+
+    def enforce_authorization(self, principal) -> None:
+        """Enforce the data-layer policy (core.authorization) for ``principal``.
+
+        Called by the application after login. ``principal`` must expose
+        ``has_permission(name)``; enforcement cannot be switched off again on
+        this manager.
+        """
+        if principal is None or not callable(getattr(principal, "has_permission", None)):
+            raise ValueError("an authorization principal with has_permission() is required")
+        state = self._authorization_state()
+        factory = getattr(self, "Session", None)
+        if factory is not None:
+            # A factory created elsewhere (e.g. assigned by a test or script)
+            # must carry the state too, or enforcement would silently not apply.
+            kw = getattr(factory, "kw", None)
+            if not isinstance(kw, dict) or not callable(getattr(factory, "configure", None)):
+                raise RuntimeError("cannot enforce authorization: unsupported session factory")
+            info = dict(kw.get("info") or {})
+            if info.get("authorization") is not state:
+                info["authorization"] = state
+                factory.configure(info=info)
+        state.principal = principal
+        state.enforced = True
+
+    @property
+    def authorization_enforced(self) -> bool:
+        return bool(self._authorization_state().enforced)
+
+    def _authorization_state(self):
+        """The manager's authorization state (created lazily for managers
+        constructed without ``__init__``)."""
+        state = getattr(self, "_authorization", None)
+        if state is None:
+            from core.authorization import AuthorizationState
+            state = AuthorizationState(audit_writer=self._record_authorization_denials)
+            self._authorization = state
+        return state
+
+    def _record_authorization_denials(self, denials) -> None:
+        """Write denied mutations to audit_logs in their own transaction."""
+        from core.authorization import system_scope
+
+        if self.Session is None:
+            logger.error("Authorization denial(s) could not be audited: database not initialized")
+            return
+        with system_scope():
+            session = self.Session()
+            try:
+                for denial in denials:
+                    session.add(AuditLog(
+                        action="authorization_denied", entity_type=str(denial.get("table") or "")[:50],
+                        user_id=denial.get("user_id"),
+                        username=(str(denial.get("username") or "")[:50] or None),
+                        details=json.dumps({k: denial.get(k) for k in ("operation", "required", "scope")},
+                                           sort_keys=True)[:500],
+                        timestamp=_now_utc()))
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
 
     def generic_save(self, model, data: dict):
         """Persist a mapped model using only columns declared by its table."""
@@ -4133,7 +4975,7 @@ class DatabaseManager:
                         continue
                     try:
                         number = float(v.replace(",", "").strip())
-                    except (ValueError, TypeError):
+                    except (ValueError, TypeError):  # silent-ok: non-numeric text is unknown (None), never 0
                         out[k] = None
                     else:
                         out[k] = number if math.isfinite(number) else None
@@ -4177,16 +5019,11 @@ class DatabaseManager:
                 session.add(well)
             session.flush()
             if owns_session:
+                # Mandatory audit in the same transaction (a caller-owned
+                # session audits at its own commit boundary).
+                self._add_mandatory_audit(session, "update" if well_id else "create", "well",
+                                          well.id, filtered_data.get("name") or well.name)
                 session.commit()
-                user_info = self._get_current_user_info
-                self.log_audit(
-                    action="update" if well_id else "create",
-                    entity_type="well",
-                    entity_id=well.id,
-                    entity_name=filtered_data.get("name", ""),
-                    user_id=user_info['user_id'],
-                    username=user_info['username'],
-                )
             return True
         except Exception as e:
             if owns_session:
@@ -4198,18 +5035,126 @@ class DatabaseManager:
             if owns_session:
                 session.close()
     
-    def delete_well(self, well_id: int) -> bool:
+    # ---------- Audited hierarchy deletes ----------
+    # Audit classes used by the data layer (see docs/mission-reports, M43 closure):
+    #   mandatory   - written in the business transaction by _add_mandatory_audit;
+    #                 if the record cannot be written the mutation is rolled back.
+    #                 Used for irreversible deletes, import lineage, survey edits,
+    #                 safety reviews, account administration.
+    #   security    - authorization denials and login events; written in their own
+    #                 transaction so a refused change still leaves a trace.
+    #   best-effort - log_audit(): its own transaction after the business commit;
+    #                 a failure is logged and reported through the return value.
+    _AUDITED_DELETE_MODELS = {"company": "Company", "project": "Project", "well": "Well", "section": "Section"}
+
+    def _audit_actor(self) -> tuple:
+        """(user_id, username) of the enforced principal, else the UI session user."""
+        principal = self._authorization_state().principal
+        if principal is None:
+            info = self._get_current_user_info
+            return info.get("user_id"), info.get("username")
         try:
-            with self.session_scope() as session:
-                well = session.query(Well).filter(
-                    Well.id == well_id
-                ).first()
-                if well:
-                    session.delete(well)
-                    return True
+            return getattr(principal, "user_id", None), getattr(principal, "username", None)
+        except Exception:  # silent-ok: actor labels are context; the record is still written
+            return None, None
+
+    def _add_mandatory_audit(self, session, action: str, entity_type: str, entity_id=None,
+                             entity_name=None, details: str = "") -> None:
+        """Add an audit record to ``session``'s transaction (mandatory class).
+
+        The record is flushed immediately so a failure surfaces inside the
+        caller's transaction, which then rolls the business change back.
+        """
+        user_id, username = self._audit_actor()
+        if user_id is not None and session.get(User, user_id) is None:
+            # The session user has no row in THIS database (e.g. after a
+            # restore or a database switch). Keep the record, attributed by
+            # name only, instead of failing the business change on the FK.
+            user_id = None
+        session.add(AuditLog(
+            action=action, entity_type=entity_type, entity_id=entity_id,
+            entity_name=str(entity_name)[:200] if entity_name else None,
+            details=details[:500] if details else "",
+            user_id=user_id, username=(str(username)[:50] if username else None),
+            timestamp=_now_utc()))
+        session.flush()
+
+    def delete_hierarchy_entity(self, entity_type: str, entity_id: int) -> bool:
+        """Delete a company, project, well, section or daily report with its audit record.
+
+        One transaction: the ORM cascade (or, for reports, the explicit child
+        sweep), the authorization check and the audit record commit or roll
+        back together. Returns False when the entity does not exist; raises on
+        refusal (AuthorizationError) or any database/audit failure.
+        """
+        if entity_type == "report":
+            return self.delete_daily_report(entity_id)
+        model_name = self._AUDITED_DELETE_MODELS.get(entity_type)
+        if model_name is None:
+            raise ValueError(f"unsupported entity type for delete: {entity_type!r}")
+        model = globals()[model_name]
+        with self.session_scope() as session:
+            obj = session.get(model, entity_id)
+            if obj is None:
                 return False
+            name = getattr(obj, "name", None) or f"{entity_type} {entity_id}"
+            swept = self._sweep_unmapped_children(session, entity_type, entity_id)
+            session.delete(obj)
+            session.flush()  # cascade + authorization before the audit record
+            details = ", ".join(f"{table}: {count}" for table, count in swept.items() if count)
+            self._add_mandatory_audit(session, "delete", entity_type, entity_id, name,
+                                      details=f"also removed/unlinked {details}" if details else None)
+            return True
+
+    # M96: well-scoped tables whose well FK has no ON DELETE action and no ORM cascade (legacy W13 repository
+    # history).  Without this sweep any saved W13 calculation made its well undeletable (IntegrityError ->
+    # delete_well() == False).  They are removed with the well, like every other well-scoped history row.
+    _UNMAPPED_WELL_CHILDREN = ("casing_calculations", "cement_calculations", "mse_calculations",
+                               "mud_volume_calculations", "torque_drag_calculations",
+                               "well_control_kill_sheet_calculations")
+    # Section references with no ON DELETE action: the row belongs to the well, its section becomes unknown.
+    _UNMAPPED_SECTION_REFERENCES = (("operational_procedures", "section_id"),)
+
+    def _sweep_unmapped_children(self, session, entity_type: str, entity_id: int) -> Dict[str, int]:
+        if entity_type == "section":
+            well_ids, section_ids = [], [entity_id]
+        else:
+            column = {"company": Project.company_id, "project": Well.project_id, "well": Well.id}[entity_type]
+            query = session.query(Well.id)
+            if entity_type == "company":
+                query = query.join(Project, Well.project_id == Project.id)
+            well_ids = [row[0] for row in query.filter(column == entity_id)]
+            section_ids = [row[0] for row in session.query(Section.id).filter(Section.well_id.in_(well_ids))] \
+                if well_ids else []
+        from sqlalchemy import func, select
+        from core.authorization import HIERARCHY_DELETE_UNLINK, operation_scope
+        counts: Dict[str, int] = {}
+
+        def present(tbl, condition) -> int:
+            return session.execute(select(func.count()).select_from(tbl).where(condition)).scalar_one()
+
+        if section_ids:
+            for table, column_name in self._UNMAPPED_SECTION_REFERENCES:
+                tbl = Base.metadata.tables[table]
+                condition = tbl.c[column_name].in_(section_ids)
+                if present(tbl, condition):
+                    with operation_scope(HIERARCHY_DELETE_UNLINK):
+                        counts[table] = session.execute(tbl.update().where(condition)
+                                                        .values({column_name: None})).rowcount
+        if well_ids:
+            for table in self._UNMAPPED_WELL_CHILDREN:
+                tbl = Base.metadata.tables[table]
+                condition = tbl.c.well_id.in_(well_ids)
+                if present(tbl, condition):     # policy: DELETE_REPORTS / DELETE_WELL, checked by the ORM hook
+                    counts[table] = session.execute(tbl.delete().where(condition)).rowcount
+        return counts
+
+    def delete_well(self, well_id: int) -> bool:
+        """Delete a well (cascade) with a mandatory audit record; False on any failure."""
+        try:
+            return self.delete_hierarchy_entity("well", well_id)
         except Exception as e:
-            logger.error(f"Error deleting well: {e}")
+            logger.error("Error deleting well %s: %s", well_id, type(e).__name__)
             return False
             
     def close(self):
@@ -4229,6 +5174,7 @@ class DatabaseManager:
             return [
                 {
                     "id": r.id,
+                    "report_number": r.report_number,
                     "report_date": r.report_date,
                     "report_title": r.report_title,
                     "rig_day": r.rig_day,
@@ -4252,7 +5198,7 @@ class DatabaseManager:
             if "report_date" in data and isinstance(data["report_date"], str):
                 try:
                     data["report_date"] = datetime.strptime(data["report_date"], "%Y-%m-%d").date()
-                except ValueError:
+                except ValueError:  # silent-ok: unparseable date stays text; the Date column rejects it and the save returns None
                     pass
             report_id = data.get("id")
             if report_id:
@@ -4283,16 +5229,11 @@ class DatabaseManager:
                 session.add(report)
             session.flush()
             if owns_session:
+                # Mandatory audit in the same transaction (a caller-owned
+                # session audits at its own commit boundary).
+                self._add_mandatory_audit(session, "update" if report_id else "create", "daily_report",
+                                          report.id, f"Report #{report.report_number}")
                 session.commit()
-                from core.permissions import permissions
-                self.log_audit(
-                    action="update" if report_id else "create",
-                    entity_type="daily_report",
-                    entity_id=report.id,
-                    entity_name=f"Report #{report.report_number}",
-                    user_id=permissions.user_id,
-                    username=permissions.username,
-                )
             return {
                 "id": report.id,
                 "report_number": report.report_number,
@@ -4367,7 +5308,8 @@ class DatabaseManager:
             report = session.get(DailyReport, report_id)
             if report:
                 for key, value in snapshot["report"].items():
-                    if key != "id": setattr(report, key, value)
+                    if key != "id":
+                        setattr(report, key, value)
             for model, values in snapshot.get("children", []):
                 session.add(model(**values))
             session.commit()
@@ -4387,13 +5329,37 @@ class DatabaseManager:
                 return False
             # Do not rely solely on SQLite FK pragma: several legacy tables
             # predate cascade definitions. Delete all mapped report children.
+            removed = unlinked = 0
+            after_report = []
             for mapper in list(Base.registry.mappers):
                 model = mapper.class_
                 if model is DailyReport or not hasattr(model, "report_id"):
                     continue
+                if getattr(model, "DELETED_AFTER_REPORT", False):
+                    # M272: an insert-only record whose storage guard allows a delete only once its report is gone
+                    after_report.append(model)
+                    continue
+                if report_reference_action(model) == "SET NULL":
+                    # M116 (D33): a lineage reference becomes unknown; the referencing record is kept.
+                    from core.authorization import REPORT_DELETE_UNLINK, operation_scope
+                    table = model.__table__
+                    with operation_scope(REPORT_DELETE_UNLINK):
+                        unlinked += session.execute(table.update().where(table.c.report_id == report_id)
+                                                    .values({"report_id": None})).rowcount
+                    continue
                 column = getattr(model, "report_id")
-                session.query(model).filter(column == report_id).delete(synchronize_session=False)
+                removed += session.query(model).filter(column == report_id).delete(synchronize_session=False)
+            label = f"Report #{report.report_number}" if report.report_number is not None else f"report {report_id}"
             session.delete(report)
+            session.flush()
+            for model in after_report:                             # same transaction, now that the owner is gone
+                removed += session.query(model).filter(model.report_id == report_id).delete(synchronize_session=False)
+            # Mandatory audit: same transaction; counts only, never row content.
+            details = {"child_rows_deleted": removed}
+            if unlinked:
+                details["references_unlinked"] = unlinked
+            self._add_mandatory_audit(session, "delete", "daily_report", report_id, label,
+                                      json.dumps(details, sort_keys=True))
             return True
 
     def get_planned_total_days(self, well_id: int):
@@ -4407,7 +5373,7 @@ class DatabaseManager:
         try:
             plan = session.query(WellPlan).filter(
                 WellPlan.well_id == well_id
-                , WellPlan.is_active == True
+                , WellPlan.is_active == True  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
             ).one_or_none()
             if not plan or plan.planned_total_days is None:
                 return None
@@ -4424,11 +5390,9 @@ class DatabaseManager:
         """
         session = self.create_session()
         try:
-            from core.actual_vs_plan import ActualVsPlanEngine
-
             plan = session.query(WellPlan).filter(
                 WellPlan.well_id == well_id
-                , WellPlan.is_active == True
+                , WellPlan.is_active == True  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
             ).one_or_none()
             activities = []
             if plan:
@@ -4448,83 +5412,9 @@ class DatabaseManager:
                 CostRecord.well_id == well_id
             ).all()
 
-            from core.actual_vs_plan import activity_plan_totals
-            from core.operational_time import summarize_time_logs
-            from core.cost_semantics import summarize_costs
-            totals = activity_plan_totals(activities)
-            planned_hours = totals["hours"] if activities else (
-                plan.planned_total_days * 24 if plan and plan.planned_total_days is not None else None)
-            planned_depth = totals["depth"] if activities else (plan.planned_final_depth if plan else None)
+            from core.actual_vs_plan import summarize_actual_vs_plan
 
-            depths = [float(r.depth_2400) for r in reports if r.depth_2400 is not None]
-            actual_depth = max(depths) if depths else None
-            time_metrics = summarize_time_logs(time_logs)
-            actual_hours = time_metrics["total_hours"]
-            actual_npt_hours = time_metrics["npt_hours"]
-
-            actual_rops = [
-                float(r.rop_meter) for r in reports
-                if r.rop_meter is not None and float(r.rop_meter) >= 0
-            ]
-            if not actual_rops:
-                actual_rops = [
-                    float(p.avg_rop) for p in drilling_params
-                    if p.avg_rop is not None and float(p.avg_rop) >= 0
-                ]
-            planned_rop = (
-                planned_depth / planned_hours
-                if planned_depth is not None and planned_hours else None
-            )
-            actual_rop = (
-                sum(actual_rops) / len(actual_rops) if actual_rops else None
-            )
-            costs = summarize_costs(cost_records)
-            planned_cost, actual_cost = costs["total_planned"], costs["total_actual"]
-
-            comparison = ActualVsPlanEngine.compare_metrics(
-                {
-                    "depth_m": planned_depth,
-                    "hours": planned_hours,
-                    "rop_m_per_hr": planned_rop,
-                    "cost": planned_cost,
-                },
-                {
-                    "depth_m": actual_depth,
-                    "hours": actual_hours,
-                    "rop_m_per_hr": actual_rop,
-                    "cost": actual_cost,
-                },
-            )
-
-            def legacy_metric(key):
-                item = comparison.values.get(key) or comparison.metadata.get("unavailable_metrics", {}).get(key)
-                if item:
-                    return {
-                        "planned": item["planned"],
-                        "actual": item["actual"],
-                        "delta": item["variance"],
-                        "pct": item["variance_pct"],
-                        "status": item["status"],
-                    }
-                return {
-                    "planned": None,
-                    "actual": None,
-                    "delta": None,
-                    "pct": None,
-                    "status": "unavailable",
-                }
-
-            return {
-                "depth": legacy_metric("depth_m"),
-                "hours": legacy_metric("hours"),
-                "rop": legacy_metric("rop_m_per_hr"),
-                "cost": dict(legacy_metric("cost"), currency=costs["currency"], currency_status=costs["status"]),
-                "npt_hours": actual_npt_hours,
-                "plan_id": plan.id if plan else None,
-                "reports": len(reports),
-                "warnings": comparison.warnings,
-                "scope": comparison.scope,
-            }
+            return summarize_actual_vs_plan(plan, activities, reports, time_logs, drilling_params, cost_records)
         except Exception as exc:
             logger.error("Actual vs plan failed: %s", exc, exc_info=True)
             empty = {"planned": None, "actual": None, "delta": None, "pct": None, "status": "unavailable"}
@@ -4649,7 +5539,11 @@ class DatabaseManager:
                                    "An authenticated user is required for this action.",
                                    report_id=report_id)
         try:
-            with self.session_scope() as session:
+            # The action-specific permission is checked by decide_transition
+            # below; the data-layer guard trusts exactly this write pattern
+            # (status/updated_at, revision, approval action) - nothing else.
+            from core.authorization import REPORT_LIFECYCLE, operation_scope
+            with operation_scope(REPORT_LIFECYCLE), self.session_scope() as session:
                 report = session.get(DailyReport, report_id)
                 if report is None:
                     return LifecycleResult(False, LifecycleOutcome.NOT_FOUND,
@@ -4760,6 +5654,143 @@ class DatabaseManager:
                                                    ensure_ascii=False, default=str)))
             active.flush()
 
+    # ---- M150: persisted DDR review queue -------------------------------------------------------------------
+    def save_import_review_items(self, report_id: int, items, *, fingerprint: str = "", source: str = "",
+                                 session=None) -> int:
+        """Store review proposals of an import for ``report_id`` (one row per review identity).
+
+        ``items`` are review payloads with a final state (``state`` from ``core.ddr_continuation.REVIEW_STATES``).
+        An identity already stored for the report is left untouched (idempotent re-save).
+        """
+        from core.ddr_continuation import CONTINUATION_CONTRACT_VERSION, REVIEW_STATES
+        with (self.session_scope() if session is None else nullcontext(session)) as active:
+            report = active.get(DailyReport, report_id)
+            if report is None:
+                raise ValueError(f"Report {report_id} does not exist; review items were not stored")
+            known = {row[0] for row in active.query(ImportReviewItem.review_id)
+                     .filter(ImportReviewItem.report_id == report_id).all()}
+            stored = 0
+            for item in items or ():
+                review_id = str(item.get("review_id") or "")
+                state = str(item.get("state") or "")
+                if not review_id or review_id in known:
+                    continue
+                if state not in REVIEW_STATES:
+                    raise ValueError(f"Unknown review state {state!r}")
+                location = item.get("location") if isinstance(item.get("location"), dict) else {}
+                page, row = location.get("page", item.get("page")), location.get("row", item.get("row"))
+                row = ImportReviewItem(
+                    well_id=report.well_id, report_id=report_id, review_id=review_id[:80],
+                    review_type=str(item.get("review_type") or "field")[:40],
+                    target_field=str(item.get("target_field") or "")[:160] or None, state=state,
+                    eligible=item.get("eligible"), source_file=(source or "")[:255] or None,
+                    source_fingerprint=(fingerprint or "")[:128] or None,
+                    source_sheet=str(location.get("sheet") or item.get("sheet") or "")[:160] or None,
+                    source_page=int(page) if isinstance(page, int) else None,
+                    source_row=int(row) if isinstance(row, int) else None,
+                    original_text=None if item.get("text") is None else str(item.get("text")),
+                    reason=str(item.get("reason") or "") or None,
+                    payload_json=json.dumps(item, ensure_ascii=False, default=str),
+                    parent_time_log_id=item.get("parent_time_log_id"),
+                    contract_version=str(item.get("contract") or CONTINUATION_CONTRACT_VERSION)[:40])
+                active.add(row)
+                if row.review_type != "continuation" and row.target_field:
+                    # M173: the canonical target and its value now - the optimistic-concurrency baseline of a
+                    # later correction from the queue (or the reason the item can never be corrected there).
+                    from core.review_scalar_correction import snapshot_target
+                    active.flush()
+                    payload = dict(item)
+                    payload["target_at_creation"] = snapshot_target(active, row)
+                    row.payload_json = json.dumps(payload, ensure_ascii=False, default=str)
+                known.add(review_id)
+                stored += 1
+            active.flush()
+            return stored
+
+    def get_import_review_items(self, well_id: int, *, report_id: Optional[int] = None,
+                                states: Optional[tuple] = None) -> list:
+        """Review items of one well (optionally one report / some states), with the parent activity text."""
+        with self.session_scope() as session:
+            query = session.query(ImportReviewItem).filter(ImportReviewItem.well_id == well_id)
+            if report_id is not None:
+                query = query.filter(ImportReviewItem.report_id == report_id)
+            if states:
+                query = query.filter(ImportReviewItem.state.in_(tuple(states)))
+            out = []
+            for item in query.order_by(ImportReviewItem.report_id, ImportReviewItem.id).all():
+                parent = session.get(TimeLog24H, item.parent_time_log_id) if item.parent_time_log_id else None
+                report = session.get(DailyReport, item.report_id)
+                out.append({
+                    "id": item.id, "well_id": item.well_id, "report_id": item.report_id,
+                    "report_date": report.report_date if report else None, "review_id": item.review_id,
+                    "review_type": item.review_type, "target_field": item.target_field, "state": item.state,
+                    "eligible": item.eligible, "source_file": item.source_file, "source_sheet": item.source_sheet,
+                    "source_page": item.source_page, "source_row": item.source_row,
+                    "original_text": item.original_text, "reason": item.reason,
+                    "payload": json.loads(item.payload_json) if item.payload_json else {},
+                    "parent_time_log_id": item.parent_time_log_id,
+                    "parent": ({"id": parent.id, "time_from": parent.time_from, "time_to": parent.time_to,
+                                "description": parent.activity_description} if parent is not None else None),
+                    "contract_version": item.contract_version, "created_at": item.created_at,
+                    "resolved_at": item.resolved_at, "resolved_by": item.resolved_by,
+                    "resolution_note": item.resolution_note,
+                    "decision_history": _review_history(item),
+                })
+            return out
+
+    def resolve_import_review_item(self, item_id: int, well_id: int, decision: str, note: str = "") -> dict:
+        """Decide one queued review item of the selected well; audited; returns the new state.
+
+        ``ATTACH_CONTINUATION`` appends the full text (line break kept) to the parent 24-hour activity, only for
+        an eligible continuation whose parent row still exists in the same report and well. ``REJECT`` and
+        ``IGNORED`` close the item without changing canonical data; ``DEFER`` keeps it open. A decided item is
+        not decided again unless it is reopened (M173); every decision stays in its decision history.
+        """
+        from core.ddr_continuation import (ATTACH_CONTINUATION, DEFERRED_UNRESOLVED, SAFELY_ATTACHED_CONTINUATION,
+                                           VALIDATION_ERROR, attach_text, review_state_for)
+        decision = str(decision or "").strip().upper()
+        state = review_state_for(decision)
+        if decision in {"ACCEPT", "CONFIRMED"}:
+            raise ValueError("A queued review item cannot be accepted blindly: attach a continuation, reject or "
+                             "ignore it, or correct a scalar value (preview and confirm)")
+        from core.review_scalar_correction import claim_review_item
+        with self.session_scope() as session:
+            claim_review_item(session, item_id)          # M215 (D67): one decision at a time per database
+            item = session.get(ImportReviewItem, item_id)
+            if item is None or item.well_id != well_id:
+                raise ValueError("The review item is not an item of the selected well; nothing was changed")
+            if item.state not in (DEFERRED_UNRESOLVED, VALIDATION_ERROR):
+                raise ValueError(f"The review item is already decided ({item.state}); nothing was changed")
+            details = {"item": item.id, "review_id": item.review_id, "report_id": item.report_id,
+                       "before": item.state, "after": state}
+            if decision == ATTACH_CONTINUATION:
+                parent = session.get(TimeLog24H, item.parent_time_log_id) if item.parent_time_log_id else None
+                if item.review_type != "continuation" or not item.eligible:
+                    raise ValueError("Only an eligible continuation can be attached; nothing was changed")
+                if parent is None or parent.report_id != item.report_id:
+                    raise ValueError("The parent activity of this continuation no longer exists in its report; "
+                                     "nothing was changed")
+                before = parent.activity_description or ""
+                record = {"activity_description": before}
+                attach_text(record, item.original_text or "", {"review_id": item.review_id})
+                parent.activity_description = record["activity_description"]
+                details.update(parent=parent.id, description_before_len=len(before),
+                               description_after_len=len(parent.activity_description),
+                               description_after_sha256=hashlib.sha256(
+                                   parent.activity_description.encode("utf-8")).hexdigest()[:16])
+                state = SAFELY_ATTACHED_CONTINUATION
+            if state != DEFERRED_UNRESOLVED:
+                item.state = state
+                item.resolved_at = _now_utc()
+                item.resolved_by = (self._audit_actor()[1] or "")[:100] or None
+                item.resolution_note = note or None
+            from core.review_scalar_correction import append_history
+            append_history(item, {"action": decision, "before_state": details["before"], "after_state": item.state,
+                                  "note": note or None, "by": (self._audit_actor()[1] or "")[:100] or None})
+            self._add_mandatory_audit(session, "ddr_review_decision", "import_review_item", item.id,
+                                      item.review_id, json.dumps(details, default=str))
+            return {"id": item.id, "state": item.state}
+
     def _save_atomic(self, session, model, data: dict):
         """Internal atomic save using provided session."""
         valid = {c.name for c in model.__table__.columns}
@@ -4826,19 +5857,9 @@ class DatabaseManager:
                 if report_obj is None:
                     raise ValueError(f"Report {report_id} not found for atomic import")
                 imported_report_date = report_obj.report_date
-                # Existing installations may still have the historical
-                # NOT NULL survey-angle columns. Do not attempt a destructive
-                # schema rewrite; reject incomplete rows there and preserve
-                # NULLs on newly created schemas.
-                from sqlalchemy import inspect
-                survey_columns = {
-                    column["name"]: column.get("nullable", True)
-                    for column in inspect(session.connection()).get_columns("survey_points")
-                }
-                survey_angles_nullable = (
-                    survey_columns.get("inc", False)
-                    and survey_columns.get("azi", False)
-                )
+                # Historical NOT NULL survey-angle columns are migrated to
+                # nullable by initialize(), so an incomplete survey row is kept
+                # with NULL angles plus a review item (prepare_surveys).
 
                 # Helper to count
                 def count(key, ok, *, review=False, reason=""):
@@ -4930,7 +5951,7 @@ class DatabaseManager:
                         return None
                     try:
                         number = float(value)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError):  # silent-ok: non-numeric -> None; callers raise a validation issue for supplied values
                         return None
                     return number if math.isfinite(number) else None
 
@@ -5040,7 +6061,7 @@ class DatabaseManager:
                             continue
                         try:
                             count_v = int(float(str(val).replace(",", "")))
-                        except (ValueError, TypeError):
+                        except (ValueError, TypeError):  # silent-ok: unreachable for validated input: non-numeric pob_* values are rejected above (VALIDATION_ERROR)
                             continue
                         if count_v == 0:
                             continue
@@ -5096,11 +6117,13 @@ class DatabaseManager:
                         hours = la.get("hours")
                         if hours not in (None, ""):
                             try:
-                                hours = float(hours)
-                                hrs = f"[HRs: {hours:.0f}] " if hours == int(hours) else f"[HRs: {hours}] "
-                                remarks = hrs + remarks if remarks else hrs.strip()
-                            except (TypeError, ValueError):
-                                pass
+                                number = float(hours)
+                                hrs = f"[HRs: {number:.0f}] " if number == int(number) else f"[HRs: {number}] "
+                            except (TypeError, ValueError, OverflowError):
+                                # Non-numeric or non-finite hours (e.g. a range) are kept
+                                # verbatim in remarks: never dropped, never turned into a number.
+                                hrs = f"[HRs: {str(hours).strip()}] "
+                            remarks = hrs + remarks if remarks else hrs.strip()
 
                         def _to_dt(val):
                             if isinstance(val, datetime):
@@ -5109,7 +6132,7 @@ class DatabaseManager:
                                 for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
                                     try:
                                         return datetime.strptime(val, fmt)
-                                    except ValueError:
+                                    except ValueError:  # silent-ok: try the next accepted date format
                                         continue
                             return None
 
@@ -5418,7 +6441,7 @@ class DatabaseManager:
                             return None
                         try:
                             return float(val)
-                        except (TypeError, ValueError):
+                        except (TypeError, ValueError):  # silent-ok: non-numeric stock is unknown (None), never 0
                             return None
                     fuel_stock = _fwf("fuel_stock")
                     fuel_recv = _fwf("fuel_received")
@@ -5529,7 +6552,7 @@ class DatabaseManager:
                                 ).date()
                                 if not (1990 <= parsed_date.year <= 2100):
                                     parsed_date = None
-                            except (ValueError, TypeError):
+                            except (ValueError, TypeError):  # silent-ok: unparseable/non-Gregorian date -> None; the original is kept in remarks below
                                 parsed_date = None
                             bp["last_test_date"] = parsed_date
                             if parsed_date is None:
@@ -5550,7 +6573,7 @@ class DatabaseManager:
                             if filtered.get("working_pressure") is None:
                                 continue
                             float(filtered["working_pressure"])
-                        except (ValueError, TypeError):
+                        except (ValueError, TypeError):  # silent-ok: rows without a numeric pressure were already sent to review/validation above
                             continue
                         session.add(BOPComponent(**filtered))
                         saved += 1
@@ -5642,7 +6665,7 @@ class DatabaseManager:
                         if raw_hours not in (None, ""):
                             try:
                                 candidate = float(raw_hours)
-                            except (TypeError, ValueError):
+                            except (TypeError, ValueError):  # silent-ok: routed to review_issue just below; kept unknown
                                 candidate = None
                             if candidate is not None and math.isfinite(candidate) and candidate >= 0:
                                 hours = candidate
@@ -6616,76 +7639,55 @@ class DatabaseManager:
 
     # ========== Trajectory Calculation ==========
     def save_trajectory_calculation(self, calculation_data: dict):
+        """Insert a NEW trajectory calculation (M108 / D27: never updates an earlier record in place).
+
+        ``method_version`` is stored only when the caller supplies one; nothing is assumed.
+        """
         session = self.create_session()
         try:
-            if calculation_data.get('report_id'):
-                existing = session.query(TrajectoryCalculation).filter(
-                    TrajectoryCalculation.report_id == calculation_data['report_id']
-                ).first()
-            elif calculation_data.get('well_id') and calculation_data.get('calculation_date'):
-                existing = session.query(TrajectoryCalculation).filter(
-                    TrajectoryCalculation.well_id == calculation_data['well_id'],
-                    TrajectoryCalculation.calculation_date == calculation_data['calculation_date']
-                ).first()
-            else:
-                existing = None
+            calc = TrajectoryCalculation(
+                well_id=calculation_data['well_id'],
+                section_id=calculation_data.get('section_id'),
+                report_id=calculation_data.get('report_id'),
+                method=calculation_data.get('method', 'Minimum Curvature'),
+                method_version=calculation_data.get('method_version'),
+                calculation_date=calculation_data.get('calculation_date', date.today()),
+                parameters_json=calculation_data.get('parameters', {}),
+                results_json=calculation_data.get('results', {}),
+                target_north=calculation_data.get('target_north'),
+                target_east=calculation_data.get('target_east'),
+                target_tvd=calculation_data.get('target_tvd'),
+                total_hd=calculation_data.get('total_hd'),
+                total_tvd=calculation_data.get('total_tvd'),
+                total_md=calculation_data.get('total_md'),
+                description=calculation_data.get('description', ''),
+                calculated_by=calculation_data.get('calculated_by')
+            )
+            session.add(calc)
+            session.flush()
+            record_id = calc.id
 
-            if existing:
-                existing.method = calculation_data.get('method', existing.method)
-                existing.parameters_json = calculation_data.get('parameters', existing.parameters_json)
-                existing.results_json = calculation_data.get('results', existing.results_json)
-                existing.target_north = calculation_data.get('target_north', existing.target_north)
-                existing.target_east = calculation_data.get('target_east', existing.target_east)
-                existing.target_tvd = calculation_data.get('target_tvd', existing.target_tvd)
-                existing.total_hd = calculation_data.get('total_hd', existing.total_hd)
-                existing.total_tvd = calculation_data.get('total_tvd', existing.total_tvd)
-                existing.total_md = calculation_data.get('total_md', existing.total_md)
-                existing.description = calculation_data.get('description', existing.description)
-                existing.updated_at = _now_utc()
-                record_id = existing.id
-            else:
-                calc = TrajectoryCalculation(
-                    well_id=calculation_data['well_id'],
-                    section_id=calculation_data.get('section_id'),
+            # Save associated survey points
+            survey_points = calculation_data.get('survey_points', [])
+            for point in survey_points:
+                new_point = SurveyPoint(
+                    well_id=calc.well_id,
+                    section_id=calc.section_id,
+                    calculation_id=record_id,
                     report_id=calculation_data.get('report_id'),
-                    method=calculation_data.get('method', 'Minimum Curvature'),
-                    calculation_date=calculation_data.get('calculation_date', date.today()),
-                    parameters_json=calculation_data.get('parameters', {}),
-                    results_json=calculation_data.get('results', {}),
-                    target_north=calculation_data.get('target_north'),
-                    target_east=calculation_data.get('target_east'),
-                    target_tvd=calculation_data.get('target_tvd'),
-                    total_hd=calculation_data.get('total_hd'),
-                    total_tvd=calculation_data.get('total_tvd'),
-                    total_md=calculation_data.get('total_md'),
-                    description=calculation_data.get('description', ''),
-                    calculated_by=calculation_data.get('calculated_by')
+                    md=point['md'],
+                    inc=point['inc'],
+                    azi=point['azi'],
+                    tvd=point.get('tvd'),
+                    north=point.get('north'),
+                    east=point.get('east'),
+                    vs=point.get('vs'),
+                    hd=point.get('hd'),
+                    dls=point.get('dls'),
+                    tool=point.get('tool', 'MWD'),
+                    remarks=point.get('remarks')
                 )
-                session.add(calc)
-                session.flush()
-                record_id = calc.id
-
-                # Save associated survey points
-                survey_points = calculation_data.get('survey_points', [])
-                for point in survey_points:
-                    new_point = SurveyPoint(
-                        well_id=calc.well_id,
-                        section_id=calc.section_id,
-                        calculation_id=record_id,
-                        report_id=calculation_data.get('report_id'),
-                        md=point['md'],
-                        inc=point['inc'],
-                        azi=point['azi'],
-                        tvd=point.get('tvd'),
-                        north=point.get('north'),
-                        east=point.get('east'),
-                        vs=point.get('vs'),
-                        hd=point.get('hd'),
-                        dls=point.get('dls'),
-                        tool=point.get('tool', 'MWD'),
-                        remarks=point.get('remarks')
-                    )
-                    session.add(new_point)
+                session.add(new_point)
 
             session.commit()
             return record_id
@@ -7035,12 +8037,19 @@ class DatabaseManager:
                     return None
                 try:
                     return float(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError):  # silent-ok: non-numeric inventory value is unknown (None)
                     return None
 
-            fuel_consumed = float(inventory_data.get("fuel_consumed", 0.0) or 0.0)
+            def _movement_in(key):
+                """D75: a movement given as None / blank is UNKNOWN and stays NULL (the W7 widget sends None for
+                its "—" mark, the DDR importer stores NULL); only an omitted key keeps the legacy 0.0 default."""
+                return _stock_in(key) if key in inventory_data else 0.0
+
+            fuel_consumed = _movement_in("fuel_consumed")
+            fuel_received = _movement_in("fuel_received")
             fuel_stock = _stock_in("fuel_stock")
-            water_consumed = float(inventory_data.get("water_consumed", 0.0) or 0.0)
+            water_consumed = _movement_in("water_consumed")
+            water_received = _movement_in("water_received")
             water_stock = _stock_in("water_stock")
             # Carry the previous day's closing balance forward, but ONLY to fill
             # a MISSING opening (None). A new day with no movement must not reset
@@ -7064,15 +8073,15 @@ class DatabaseManager:
                             if previous.water_remaining is not None
                             else previous.water_stock
                         )
-            # An unknown opening yields an unknown remaining — never a value
-            # derived from a fabricated 0 stock.
+            # An unknown opening or movement yields an unknown remaining — never a
+            # value derived from a fabricated 0 stock or 0 movement.
             fuel_remaining = (
-                None if fuel_stock is None
-                else fuel_stock + float(inventory_data.get("fuel_received", 0.0) or 0.0) - fuel_consumed
+                None if None in (fuel_stock, fuel_received, fuel_consumed)
+                else fuel_stock + fuel_received - fuel_consumed
             )
             water_remaining = (
-                None if water_stock is None
-                else water_stock + float(inventory_data.get("water_received", 0.0) or 0.0) - water_consumed
+                None if None in (water_stock, water_received, water_consumed)
+                else water_stock + water_received - water_consumed
             )
 
             # Runway is UNKNOWN (None -> "N/A"), never a fabricated 0, when
@@ -7104,18 +8113,18 @@ class DatabaseManager:
                     report_id=inventory_data.get("report_id"),
                     report_date=inventory_data["report_date"],
                     fuel_type=inventory_data.get("fuel_type", "Diesel"),
-                    fuel_consumed=fuel_consumed,
+                    fuel_consumed=(_sql_null() if fuel_consumed is None else fuel_consumed),
                     fuel_stock=(_sql_null() if fuel_stock is None else fuel_stock),
-                    fuel_received=inventory_data.get("fuel_received", 0.0),
+                    fuel_received=(_sql_null() if fuel_received is None else fuel_received),
                     fuel_camp_consumed=inventory_data.get("fuel_camp_consumed"),
                     fuel_camp_stock=inventory_data.get("fuel_camp_stock"),
                     fuel_camp_received=inventory_data.get("fuel_camp_received"),
                     dw_consumed=inventory_data.get("dw_consumed"),
                     dw_stock=inventory_data.get("dw_stock"),
                     dw_received=inventory_data.get("dw_received"),
-                    water_consumed=water_consumed,
+                    water_consumed=(_sql_null() if water_consumed is None else water_consumed),
                     water_stock=(_sql_null() if water_stock is None else water_stock),
-                    water_received=inventory_data.get("water_received", 0.0),
+                    water_received=(_sql_null() if water_received is None else water_received),
                     fuel_remaining=fuel_remaining,
                     water_remaining=water_remaining,
                     days_remaining_fuel=days_remaining_fuel,
@@ -7151,16 +8160,17 @@ class DatabaseManager:
                     FuelWaterInventory.well_id == well_id,
                     FuelWaterInventory.report_date < report_date,
                 ).order_by(FuelWaterInventory.report_date.desc()).all()[:1]
-                # Mark the previous record as a carried-forward preview.
+                # Mark the previous record as a carried-forward preview. Only the closing balance is projected;
+                # the day's movements are unknown (None), never a measured 0 (M217 / D71 residual).
                 carry = []
                 for previous in inventories:
                     carry.append({
                         "id": None, "well_id": well_id, "section_id": previous.section_id,
                         "report_id": report_id, "report_date": report_date,
-                        "fuel_type": previous.fuel_type, "fuel_consumed": 0.0,
-                        "fuel_stock": previous.fuel_remaining, "fuel_received": 0.0,
-                        "fuel_remaining": previous.fuel_remaining, "water_consumed": 0.0,
-                        "water_stock": previous.water_remaining, "water_received": 0.0,
+                        "fuel_type": previous.fuel_type, "fuel_consumed": None,
+                        "fuel_stock": previous.fuel_remaining, "fuel_received": None,
+                        "fuel_remaining": previous.fuel_remaining, "water_consumed": None,
+                        "water_stock": previous.water_remaining, "water_received": None,
                         "water_remaining": previous.water_remaining,
                         "days_remaining_fuel": previous.days_remaining_fuel,
                         "days_remaining_water": previous.days_remaining_water,
@@ -7625,27 +8635,27 @@ class DatabaseManager:
             logs = query.order_by(TransportLog.log_date.desc(), TransportLog.arrival_time).all()
             return [
                 {
-                    "id": l.id,
-                    "well_id": l.well_id,
-                    "section_id": l.section_id,
-                    "report_id": l.report_id,
-                    "log_date": l.log_date,
-                    "vehicle_type": l.vehicle_type,
-                    "vehicle_name": l.vehicle_name,
-                    "vehicle_id": l.vehicle_id,
-                    "arrival_time": l.arrival_time.strftime("%H:%M") if l.arrival_time else "",
-                    "departure_time": l.departure_time.strftime("%H:%M") if l.departure_time else "",
-                    "duration": l.duration,
-                    "passengers_in": l.passengers_in,
-                    "passengers_out": l.passengers_out,
-                    "cargo_description": l.cargo_description,
-                    "status": l.status,
-                    "purpose": l.purpose,
-                    "remarks": l.remarks,
-                    "created_at": l.created_at,
-                    "updated_at": l.updated_at
+                    "id": entry.id,
+                    "well_id": entry.well_id,
+                    "section_id": entry.section_id,
+                    "report_id": entry.report_id,
+                    "log_date": entry.log_date,
+                    "vehicle_type": entry.vehicle_type,
+                    "vehicle_name": entry.vehicle_name,
+                    "vehicle_id": entry.vehicle_id,
+                    "arrival_time": entry.arrival_time.strftime("%H:%M") if entry.arrival_time else "",
+                    "departure_time": entry.departure_time.strftime("%H:%M") if entry.departure_time else "",
+                    "duration": entry.duration,
+                    "passengers_in": entry.passengers_in,
+                    "passengers_out": entry.passengers_out,
+                    "cargo_description": entry.cargo_description,
+                    "status": entry.status,
+                    "purpose": entry.purpose,
+                    "remarks": entry.remarks,
+                    "created_at": entry.created_at,
+                    "updated_at": entry.updated_at
                 }
-                for l in logs
+                for entry in logs
             ]
         except Exception as e:
             logger.error(f"Error getting transport logs: {e}")
@@ -8559,25 +9569,25 @@ class DatabaseManager:
             logs = query.order_by(EquipmentLog.service_date.desc()).all()
             return [
                 {
-                    "id": l.id,
-                    "well_id": l.well_id,
-                    "section_id": l.section_id,
-                    "report_id": l.report_id,
-                    "equipment_type": l.equipment_type,
-                    "equipment_name": l.equipment_name,
-                    "equipment_id": l.equipment_id,
-                    "manufacturer": l.manufacturer,
-                    "serial_number": l.serial_number,
-                    "service_date": l.service_date,
-                    "service_type": l.service_type,
-                    "service_provider": l.service_provider,
-                    "hours_worked": l.hours_worked,
-                    "status": l.status,
-                    "notes": l.notes,
-                    "created_at": l.created_at,
-                    "updated_at": l.updated_at
+                    "id": entry.id,
+                    "well_id": entry.well_id,
+                    "section_id": entry.section_id,
+                    "report_id": entry.report_id,
+                    "equipment_type": entry.equipment_type,
+                    "equipment_name": entry.equipment_name,
+                    "equipment_id": entry.equipment_id,
+                    "manufacturer": entry.manufacturer,
+                    "serial_number": entry.serial_number,
+                    "service_date": entry.service_date,
+                    "service_type": entry.service_type,
+                    "service_provider": entry.service_provider,
+                    "hours_worked": entry.hours_worked,
+                    "status": entry.status,
+                    "notes": entry.notes,
+                    "created_at": entry.created_at,
+                    "updated_at": entry.updated_at
                 }
-                for l in logs
+                for entry in logs
             ]
         except Exception as e:
             logger.error(f"Error getting equipment logs: {e}")
@@ -8605,33 +9615,33 @@ class DatabaseManager:
                 "hours_not_recorded": 0,
                 "by_type": {}
             }
-            for l in logs:
-                if l.status == "Operational":
+            for entry in logs:
+                if entry.status == "Operational":
                     summary["operational"] += 1
-                elif l.status == "Under Maintenance":
+                elif entry.status == "Under Maintenance":
                     summary["under_maintenance"] += 1
-                elif l.status == "Out of Service":
+                elif entry.status == "Out of Service":
                     summary["out_of_service"] += 1
                 # An unknown duration makes the aggregate unknown: it must never
                 # read as if that equipment contributed zero hours.
-                if l.hours_worked is None:
+                if entry.hours_worked is None:
                     summary["hours_not_recorded"] += 1
                     summary["total_hours"] = None
                 elif summary["total_hours"] is not None:
-                    summary["total_hours"] += l.hours_worked
-                eq_type = l.equipment_type or "Unknown"
+                    summary["total_hours"] += entry.hours_worked
+                eq_type = entry.equipment_type or "Unknown"
                 if eq_type not in summary["by_type"]:
                     summary["by_type"][eq_type] = {"count": 0, "operational": 0,
                                                    "total_hours": 0.0,
                                                    "hours_not_recorded": 0}
                 summary["by_type"][eq_type]["count"] += 1
-                if l.status == "Operational":
+                if entry.status == "Operational":
                     summary["by_type"][eq_type]["operational"] += 1
-                if l.hours_worked is None:
+                if entry.hours_worked is None:
                     summary["by_type"][eq_type]["hours_not_recorded"] += 1
                     summary["by_type"][eq_type]["total_hours"] = None
                 elif summary["by_type"][eq_type]["total_hours"] is not None:
-                    summary["by_type"][eq_type]["total_hours"] += l.hours_worked
+                    summary["by_type"][eq_type]["total_hours"] += entry.hours_worked
             return summary
         except Exception as e:
             logger.error(f"Error getting equipment summary: {e}")
@@ -8720,7 +9730,7 @@ class DatabaseManager:
                     for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y"):
                         try:
                             return datetime.strptime(val, fmt).date()
-                        except ValueError:
+                        except ValueError:  # silent-ok: try the next accepted date format
                             continue
                 return None
 
@@ -8734,7 +9744,7 @@ class DatabaseManager:
                     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
                         try:
                             return datetime.strptime(val, fmt)
-                        except ValueError:
+                        except ValueError:  # silent-ok: try the next accepted date format
                             continue
                 return None
 
@@ -9351,7 +10361,7 @@ class DatabaseManager:
             # NPT from time logs
             npt_logs = session.query(TimeLog24H).filter(
                 TimeLog24H.report_id == report_id,
-                TimeLog24H.is_npt == True
+                TimeLog24H.is_npt == True  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
             ).all()
             unrecorded_npt = 0
             for log in npt_logs:
@@ -9481,7 +10491,7 @@ class DatabaseManager:
             if created_by:
                 query = query.filter(
                     (ExportTemplate.created_by == created_by) |
-                    (ExportTemplate.is_shared == True)
+                    (ExportTemplate.is_shared == True)  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
                 )
             templates = query.order_by(ExportTemplate.is_default.desc(), ExportTemplate.updated_at.desc()).all()
             return [
@@ -9564,7 +10574,7 @@ class DatabaseManager:
         try:
             session.query(ExportTemplate).filter(
                 ExportTemplate.template_type == template_type,
-                ExportTemplate.is_default == True
+                ExportTemplate.is_default == True  # noqa: E712 - SQLAlchemy column expression (SQL `= 1`); .is_(True) would change the SQL
             ).update({"is_default": False})
             template = session.query(ExportTemplate).filter(ExportTemplate.id == template_id).first()
             if template:
@@ -9937,7 +10947,16 @@ class DatabaseManager:
             session.close()
 
     def create_default_procedure_templates(self):
-        """ایجاد قالب‌های پیش‌فرض"""
+        """Seed the built-in procedure templates once (idempotent).
+
+        Runs for every role when the procedure tab opens, so it is system
+        bookkeeping for the data-layer guard, not a user edit.
+        """
+        from core.authorization import system_scope
+        with system_scope():
+            return self._create_default_procedure_templates()
+
+    def _create_default_procedure_templates(self):
         session = self.create_session()
         try:
             if session.query(ProcedureTemplate).count() > 0:
@@ -9957,244 +10976,7 @@ class DatabaseManager:
 
     def _get_default_templates(self) -> list:
         """قالب‌های پیش‌فرض پروسیجر"""
-        return [
-            {
-                "name": "7\" Liner Running & Installation",
-                "procedure_type": "liner_running",
-                "description": "Complete procedure for 7-inch liner running and installation",
-                "is_default": True,
-                "template_hse_json": [
-                    "There is always time to rig up and operate safely: Take 'time-out', if necessary.",
-                    "Pre-plan the job ahead, don't run afterwards.",
-                    "Focus on falling objects - Avoid loose items on rig-floor and all decks below.",
-                    "All equipment used above 2m has to be secured with wire.",
-                    "No work at two levels without a barrier in between.",
-                    "Hold PJSM and make sure all personnel involved are aware of safety issues.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "Ensure all personnel involved in the job have proper PPE.", "responsible": "WSS"},
-                    {"category": "Safety", "item": "Justify everyone that HSE issues are superior to any other issues and hold PJSM before each job.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Ensure wear bushing is out.", "responsible": "Driller"},
-                    {"category": "Equipment", "item": "Check all equipment is on-site and in good condition.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Gauge the OD of the liner drift. Refer to API Spec 5CT.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Rabbit/drift all liner and strap.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Check all liner threads.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Ensure no debris is inside liner joints.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Check liner hanger assembly and accessories.", "responsible": "Baker/Weatherford"},
-                    {"category": "Equipment", "item": "Ensure the LDC, collar & shoe are PDC drillable.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Make sure power tong jaws are suitable for 7\" liner.", "responsible": "Driller"},
-                    {"category": "Materials", "item": "Ensure enough number of stop collars are available.", "responsible": "WSS"},
-                    {"category": "Materials", "item": "Centralizer types & program available & checked.", "responsible": "WSS"},
-                    {"category": "Materials", "item": "Prepare, clean, drift and dope all the joints on pipe rack.", "responsible": "WSS"},
-                    {"category": "Safety", "item": "Make sure the snub line is the correct size and length and certified.", "responsible": "Driller"},
-                    {"category": "Safety", "item": "Make sure annular preventer functioning.", "responsible": "Driller"},
-                ],
-                "template_steps_json": [
-                    {
-                        "step_number": 1,
-                        "activity": "Hold pre-job safety meeting for liner installation operations on rig floor.",
-                        "parallel": "Focus on: Falling object & heavy equipment.",
-                        "caution": ""
-                    },
-                    {
-                        "step_number": 2,
-                        "activity": "R/U liner running equipment. Use torque/turn monitoring system.",
-                        "parallel": "Ensure wear bushing is out.\nCheck elevator and lock pins.\nCheck stabbing board.",
-                        "caution": ""
-                    },
-                    {
-                        "step_number": 3,
-                        "activity": "M/U shoe & first joint. Use bakerlok for pin of 1st Joint on shoe. Run & check float with torchlight.",
-                        "parallel": "Shoe & collar float valves should be inspected and checked before making up.\nVisually inspect shoe joint for debris.",
-                        "caution": "Apply Bakerlok on pin of 1st Joint on shoe, pin of collar, pin of LDC."
-                    },
-                    {
-                        "step_number": 4,
-                        "activity": "M/U float collar. Use bakerlok for pin of float collar. Run & check float.",
-                        "parallel": "While picking up, one signal man to guide crane operator to prevent breaking the shoe.",
-                        "caution": "Clean thread of shoe and collar completely."
-                    },
-                    {
-                        "step_number": 5,
-                        "activity": "M/U LDC. Use bakerlok for pin of LDC. Break circulation and check float valve.",
-                        "parallel": "",
-                        "caution": "Liner Tally must be followed. Any changes to be noted and WSS informed immediately."
-                    },
-                    {
-                        "step_number": 6,
-                        "activity": "Run liner as per Tally. F/U all first 5 joints, then F/U every 7 joints. Install centralizers per program.",
-                        "parallel": "Mud loggers to prepare swab/surge calculations.\nRunning speed: max 8 stands/hr.",
-                        "caution": "Do not exceed 300-500 psi during circulation."
-                    },
-                    {
-                        "step_number": 7,
-                        "activity": "M/U liner hanger assembly as per job specialist instruction.",
-                        "parallel": "Ensure the tally is followed.",
-                        "caution": "Make sure of proper connection between hanger and setting tool before removing the slips."
-                    },
-                    {
-                        "step_number": 8,
-                        "activity": "Continue RIH on 5\" DPs. F/U each 10 stands. Break circulation and check free circulation.",
-                        "parallel": "Running speed: max 10 stands/hr excluding F/U time.",
-                        "caution": "Rotary table should be locked during liner job. Avoid any Left Hand Rotation."
-                    },
-                    {
-                        "step_number": 9,
-                        "activity": "Continue RIH to liner setting depth. Wash down last stand to bottom. Tag bottom (max 10klb).",
-                        "parallel": "Confirm hole bottom by tagging.\nMinimize stopping time in open hole.",
-                        "caution": "Do not jerk the string at any time."
-                    },
-                    {
-                        "step_number": 10,
-                        "activity": "Drop ball and continue circulation to land the ball on LDC ball catcher. Set liner hanger.",
-                        "parallel": "In case of failure in setting the hanger, contact office for contingency plan.",
-                        "caution": "Increase pressure to 1500 psi to set liner hanger. Then increase to 3000 psi to shear ball catcher."
-                    },
-                    {
-                        "step_number": 11,
-                        "activity": "Release setting tool by rotating string 20 turns forwards. Make sure it is free.",
-                        "parallel": "Mark DP at surface - be cautious not to pull setting tool out of POB.",
-                        "caution": "Prepare cement slurry so cementing can start ASAP after liner setting."
-                    },
-                    {
-                        "step_number": 12,
-                        "activity": "Make up cement head and prepare for cement job. Hold pre-cement safety meeting.",
-                        "parallel": "Connect cementing lines to cement manifold.",
-                        "caution": "Check number of liner joints left on racks with pipe tally."
-                    },
-                ]
-            },
-            {
-                "name": "Surface Casing Running",
-                "procedure_type": "casing_running",
-                "description": "Procedure for running and cementing surface casing",
-                "is_default": True,
-                "template_hse_json": [
-                    "Ensure all personnel have valid certifications.",
-                    "Hold PJSM before operation.",
-                    "Monitor casing weights during running.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "Hold PJSM for casing running operations.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Drift and strap all casing joints.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Check float equipment (shoe, collar).", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Prepare centralizer program.", "responsible": "Engineer"},
-                    {"category": "Equipment", "item": "Check power tong for correct dies.", "responsible": "Driller"},
-                ],
-                "template_steps_json": [
-                    {"step_number": 1, "activity": "Hold pre-job safety meeting.", "parallel": "Review hazards.", "caution": ""},
-                    {"step_number": 2, "activity": "R/U casing running equipment.", "parallel": "Check elevator.", "caution": ""},
-                    {"step_number": 3, "activity": "M/U shoe joint and float collar.", "parallel": "Test floats.", "caution": ""},
-                    {"step_number": 4, "activity": "Run casing as per tally.", "parallel": "Fill up every 5 joints.", "caution": "Monitor surge pressures."},
-                ]
-            },
-            {
-                "name": "Primary Cementing",
-                "procedure_type": "cementing",
-                "description": "Primary cementing procedure for casing strings",
-                "is_default": True,
-                "template_hse_json": [
-                    "Hold PJSM with all cementing crew.",
-                    "Ensure all pressure equipment is tested.",
-                    "Have kill line available.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "Hold PJSM for cementing operations.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Test cement head and all connections.", "responsible": "Cementer"},
-                    {"category": "Materials", "item": "Confirm cement design and additives on location.", "responsible": "Cementer"},
-                    {"category": "Equipment", "item": "Check displacement calculations.", "responsible": "Cementer"},
-                ],
-                "template_steps_json": [
-                    {"step_number": 1, "activity": "Hold pre-job safety meeting.", "parallel": "", "caution": ""},
-                    {"step_number": 2, "activity": "Mix and pump spacer.", "parallel": "Monitor returns.", "caution": ""},
-                    {"step_number": 3, "activity": "Release top plug.", "parallel": "", "caution": ""},
-                    {"step_number": 4, "activity": "Displace cement.", "parallel": "Monitor ECD.", "caution": "Do not exceed max ECD."},
-                    {"step_number": 5, "activity": "Bump top plug. Record final pressure.", "parallel": "", "caution": ""},
-                    {"step_number": 6, "activity": "WOC (Wait on Cement).", "parallel": "", "caution": ""},
-                ]
-            },
-            {
-                "name": "BOP Test Procedure",
-                "procedure_type": "bop_test",
-                "description": "Routine BOP pressure testing procedure",
-                "is_default": True,
-                "template_hse_json": [
-                    "Ensure all personnel are clear of BOP area during testing.",
-                    "Have kill line and choke manifold ready.",
-                    "Verify all gauges are calibrated.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "Hold PJSM for BOP test.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Verify all BOP components are properly installed.", "responsible": "Company Man"},
-                    {"category": "Equipment", "item": "Check accumulator pressure (min 200 psi above WHP).", "responsible": "Driller"},
-                    {"category": "Equipment", "item": "Test all pressure gauges.", "responsible": "Driller"},
-                ],
-                "template_steps_json": [
-                    {"step_number": 1, "activity": "Hold PJSM.", "parallel": "", "caution": ""},
-                    {"step_number": 2, "activity": "Function test annular preventer - open and close.", "parallel": "", "caution": ""},
-                    {"step_number": 3, "activity": "Function test pipe rams.", "parallel": "", "caution": ""},
-                    {"step_number": 4, "activity": "Pressure test annular to low test pressure (200-300 psi) for 5 min.", "parallel": "", "caution": ""},
-                    {"step_number": 5, "activity": "Pressure test pipe rams to rated WP.", "parallel": "", "caution": "Hold for 10 minutes."},
-                    {"step_number": 6, "activity": "Test choke and kill lines.", "parallel": "", "caution": ""},
-                    {"step_number": 7, "activity": "Function test shear rams.", "parallel": "", "caution": "Do NOT pressure test shear rams."},
-                    {"step_number": 8, "activity": "Record all test results and report to Company Man.", "parallel": "", "caution": ""},
-                ]
-            },
-            {
-                "name": "Well Kill - Driller's Method",
-                "procedure_type": "well_kill",
-                "description": "Well kill using Driller's Method (two circulation method)",
-                "is_default": True,
-                "template_hse_json": [
-                    "Immediately alert all personnel on rig floor.",
-                    "Close BOP - do not stop pumps abruptly.",
-                    "Record SIDPP and SICP.",
-                    "Calculate kill mud weight.",
-                    "No smoking near degasser.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "All personnel at stations.", "responsible": "Company Man"},
-                    {"category": "Equipment", "item": "BOP closed and confirmed.", "responsible": "Driller"},
-                    {"category": "Equipment", "item": "Kill sheet completed.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "SCR test recent and valid.", "responsible": "Driller"},
-                ],
-                "template_steps_json": [
-                    {"step_number": 1, "activity": "Detect kick. Stop rotation. Pick up off bottom.", "parallel": "Alert Company Man immediately.", "caution": ""},
-                    {"step_number": 2, "activity": "Flow check. If flowing, shut in well.", "parallel": "Do not shut in with string in OH if possible.", "caution": ""},
-                    {"step_number": 3, "activity": "Close pipe rams (or annular). Record SIDPP and SICP.", "parallel": "Record after pressures stabilize.", "caution": ""},
-                    {"step_number": 4, "activity": "Calculate: Kill MW = Original MW + SIDPP/(0.052×TVD)", "parallel": "Complete kill sheet.", "caution": ""},
-                    {"step_number": 5, "activity": "FIRST CIRCULATION: Circulate kick out with original mud weight.", "parallel": "Maintain constant BHP by holding SIDPP constant.", "caution": "Monitor choke pressure continuously."},
-                    {"step_number": 6, "activity": "Weight up mud to kill weight.", "parallel": "Continue circulating if needed.", "caution": ""},
-                    {"step_number": 7, "activity": "SECOND CIRCULATION: Circulate kill weight mud around.", "parallel": "Keep BHP constant.", "caution": "Reduce choke gradually as kill mud reaches bit."},
-                    {"step_number": 8, "activity": "Verify well is dead. Bleed off pressure slowly.", "parallel": "", "caution": ""},
-                    {"step_number": 9, "activity": "Open BOP. Resume normal operations.", "parallel": "Document all events.", "caution": ""},
-                ]
-            },
-            {
-                "name": "Tripping Out of Hole",
-                "procedure_type": "tripping",
-                "description": "Standard POOH procedure",
-                "is_default": True,
-                "template_hse_json": [
-                    "Flow check before and during tripping.",
-                    "Monitor pit levels continuously.",
-                    "Fill hole every 5 stands.",
-                ],
-                "template_checklist_json": [
-                    {"category": "Safety", "item": "Short trip completed and results satisfactory.", "responsible": "WSS"},
-                    {"category": "Equipment", "item": "Fill-up pump ready.", "responsible": "Driller"},
-                    {"category": "Equipment", "item": "Trip tank calibrated.", "responsible": "Mud Logger"},
-                ],
-                "template_steps_json": [
-                    {"step_number": 1, "activity": "Condition mud. Perform flow check.", "parallel": "Verify mud weight.", "caution": ""},
-                    {"step_number": 2, "activity": "Pull out slowly. Observe for swab.", "parallel": "Monitor trip tank.", "caution": ""},
-                    {"step_number": 3, "activity": "Fill hole every 5 stands. Record volumes.", "parallel": "Compare fill volume with theoretical.", "caution": "Any discrepancy: stop and investigate."},
-                    {"step_number": 4, "activity": "Pull past casing shoe. Record P/U weight.", "parallel": "", "caution": ""},
-                    {"step_number": 5, "activity": "Continue POOH to surface.", "parallel": "", "caution": ""},
-                    {"step_number": 6, "activity": "L/D BHA. Inspect bit.", "parallel": "Record bit dull grade.", "caution": ""},
-                ]
-            },
-        ]
+        return default_procedure_templates()
 
     def save_cost_record(self, data: dict):
         session = self.create_session()
@@ -10290,6 +11072,10 @@ class DatabaseManager:
 
     def log_audit(self, action, entity_type="", entity_id=None,
                   entity_name="", details="", user_id=None, username=""):
+        """Best-effort audit record in its own transaction (see the audit classes
+        above _add_mandatory_audit). Never raises; returns whether it was written.
+        Use _add_mandatory_audit inside the business transaction when the
+        mutation must not survive without its record."""
         session = self.create_session()
         try:
             log = AuditLog(
@@ -10304,9 +11090,11 @@ class DatabaseManager:
             )
             session.add(log)
             session.commit()
+            return True
         except Exception as e:
             session.rollback()
-            logger.error(f"Audit log error: {e}")
+            logger.error("Audit log error (%s %s): %s", action, entity_type, type(e).__name__)
+            return False
         finally:
             session.close()
 
@@ -10322,7 +11110,7 @@ class DatabaseManager:
             if user_id:
                 query = query.filter(AuditLog.user_id == user_id)
             logs = query.order_by(AuditLog.timestamp.desc()).limit(limit).all()
-            return [{col.name: getattr(l, col.name) for col in AuditLog.__table__.columns} for l in logs]
+            return [{col.name: getattr(entry, col.name) for col in AuditLog.__table__.columns} for entry in logs]
         except Exception as e:
             logger.error(f"Get audit logs error: {e}")
             raise  # collection query failure is not an empty dataset
@@ -10346,7 +11134,8 @@ class DatabaseManager:
             if destination.resolve() == Path(self.db_path).expanduser().resolve():
                 logger.warning("Refusing to overwrite the live database with its own backup")
                 return None
-        except OSError:
+        except OSError as exc:
+            logger.warning("Backup destination could not be resolved: %s", type(exc).__name__)
             return None
         temporary = None
         source_connection = None
@@ -10357,14 +11146,24 @@ class DatabaseManager:
                 temporary = Path(handle.name)
             # Fail if the source disappears after the existence check; plain
             # connect() would create an empty DB and publish a false backup.
-            source_connection = sqlite3.connect(
-                Path(self.db_path).resolve().as_uri() + "?mode=ro", uri=True
-            )
+            from core import sqlite_connection
+
+            source_connection = sqlite_connection.connect(self.db_path, read_only=True)
             destination_connection = sqlite3.connect(str(temporary))
             with destination_connection:
                 source_connection.backup(destination_connection)
+            # A self-contained single file (no -wal companion), verified
+            # before it may replace anything at the destination.
+            destination_connection.execute("PRAGMA journal_mode=DELETE").fetchall()
             destination_connection.close()
             destination_connection = None
+            from core.db_maintenance import VerificationError, verify_integrity
+
+            try:
+                verify_integrity(temporary)
+            except VerificationError as exc:
+                logger.error("Database backup failed verification: %s", exc)
+                return None
             os.replace(temporary, destination)
             temporary = None
             logger.info("Database backup created: %s", destination)
@@ -10384,28 +11183,17 @@ class DatabaseManager:
                     logger.warning("Could not remove incomplete temporary backup: %s", temporary)
 
     def auto_backup(self, backup_dir=None):
-        """Create a rotating automatic backup in the configured data area."""
+        """Create a verified automatic backup (scheduler identity) with retention.
+
+        Delegates to core.db_maintenance.BackupService: unique names, verified
+        before promotion, manifest, retention of verified backups only.
+        Returns the backup path, or None when no verified backup was created.
+        """
+        from core.db_maintenance import BackupService
+
         target_dir = Path(backup_dir) if backup_dir else configured_backup_dir()
-        target_dir.mkdir(parents=True, exist_ok=True)
-        if self.db_path == ":memory:" or not os.path.exists(self.db_path):
-            return None
-
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        backup_path = target_dir / f"drillmaster_backup_{timestamp}.db"
-        result = self.backup_to(backup_path)
-        if not result:
-            return None
-
-        backups = sorted(
-            path for path in target_dir.glob("drillmaster_backup_*.db")
-        )
-        while len(backups) > DBConstants.MAX_BACKUP_FILES:
-            old = backups.pop(0)
-            try:
-                old.unlink()
-            except OSError:
-                logger.warning("Could not remove old database backup: %s", old)
-        return result
+        result = BackupService(self, target_dir).create_backup(scheduled=True)
+        return result.path if result.ok else None
             
     def search_all(self, query_text: str, well_id: int = None, limit: int = 50) -> list:
         if not query_text or len(query_text) < 2:
@@ -10473,14 +11261,14 @@ class DatabaseManager:
             logs = log_query.filter(
                 TimeLog24H.activity_description.ilike(q, escape='\\')
             ).limit(10).all()
-            for l, owner_well_id in logs:
+            for entry, owner_well_id in logs:
                 results.append({
                     "type": "timelog",
                     "well_id": owner_well_id,
-                    "report_id": l.report_id,
-                    "id": l.id,
-                    "title": f"{l.main_code or ''} - {l.time_from}",
-                    "subtitle": (l.activity_description or "")[:100],
+                    "report_id": entry.report_id,
+                    "id": entry.id,
+                    "title": f"{entry.main_code or ''} - {entry.time_from}",
+                    "subtitle": (entry.activity_description or "")[:100],
                     "icon": "🕐",
                 })
 

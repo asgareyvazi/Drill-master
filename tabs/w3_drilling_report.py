@@ -7,9 +7,14 @@ import json
 import math
 from datetime import date
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QSignalBlocker, QSize, QTime, Qt
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QStatusBar,
+    QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QTimeEdit, QToolBar, QVBoxLayout,
+    QWidget,
+)
 import os
 
 from core.managers import (
@@ -95,7 +100,7 @@ try:
     _current_backend = matplotlib.get_backend()
     if _current_backend.lower() in ('agg', ''):
         matplotlib.use('Qt5Agg')
-except Exception:
+except Exception:  # silent-ok: optional backend preference; matplotlib keeps its default backend
     pass
 
 
@@ -106,7 +111,7 @@ except ImportError:
     try:
         from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
         MATPLOTLIB_QT_OK = False
-    except ImportError:
+    except ImportError:  # silent-ok: matplotlib optional; FigureCanvas None disables charts
         FigureCanvas = None
         MATPLOTLIB_QT_OK = False
         
@@ -195,6 +200,17 @@ class DrillingReportWidget(DrillTabBase):
     def on_tab_changed(self, index):
         tab_name = self.tab_widget.tabText(index)
         self.status_bar.showMessage(f"Active tab: {tab_name}")
+
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.current_well = None
+        self.current_report_id = None
+        for tab in (self.drilling_tab, self.mud_tab):
+            if hasattr(tab, "current_well"):
+                tab.current_well = None
+            if hasattr(tab, "clear_form"):
+                tab.clear_form()
+        self.reset_context_view(labels=(self.current_well_label,))
 
     def on_well_changed(self, well_id, well_data):
         well_name = (
@@ -1090,7 +1106,7 @@ class DrillingParametersTab(QWidget):
                         nozzle.get("quantity", 1),
                         text=nozzle.get("text"),
                     )
-            except (json.JSONDecodeError, TypeError):
+            except (json.JSONDecodeError, TypeError):  # silent-ok: malformed legacy nozzle JSON leaves the nozzle table empty
                 pass
 
         _set_calc(self.tfa_value, safe_opt("tfa"))

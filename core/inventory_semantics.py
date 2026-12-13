@@ -39,7 +39,7 @@ def to_float_or_none(value) -> Optional[float]:
     if isinstance(value, (int, float)):
         try:
             parsed = float(value)
-        except OverflowError:
+        except OverflowError:  # silent-ok: an out-of-range numeric cell is unknown, never zero
             return None
         return parsed if math.isfinite(parsed) else None
     text = str(value).strip()
@@ -48,7 +48,7 @@ def to_float_or_none(value) -> Optional[float]:
     try:
         parsed = float(text)
         return parsed if math.isfinite(parsed) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # silent-ok: an unparseable inventory cell is unknown, never zero
         return None
 
 

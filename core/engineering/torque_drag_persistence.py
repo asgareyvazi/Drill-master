@@ -24,6 +24,7 @@ Design rules honored (see docs/audits/2026-09-13_CALCULATION_PERSISTENCE.md):
 """
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -61,7 +62,7 @@ def _clean_number(value: Any) -> Optional[float]:
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError):  # silent-ok: non-numeric is unknown (None), never 0
         return None
     return number if math.isfinite(number) else None
 
@@ -110,6 +111,7 @@ def build_snapshot(
     wob_klbf: Any = 0.0,
     wellbore_id_in: Any = None,
     method: str,
+    survey_source: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build the deterministic historical input snapshot for one T&D run.
 
@@ -123,13 +125,18 @@ def build_snapshot(
         "wob_klbf": _clean_number(wob_klbf) or 0.0,
         "wellbore_id_in": _clean_number(wellbore_id_in),
     }
-    return {
+    snapshot = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "method": method,
         "survey": _canonical_survey(list(survey or [])),
         "components": [_canonical_component(c) for c in (components or [])],
         "parameters": scalars,
     }
+    # M127: the survey revision the stations came from (identity + station SHA-256). Provenance only:
+    # reconstruction never reads it, so the schema version is unchanged (as the M89 casing ``source``).
+    if survey_source:
+        snapshot["survey_source"] = json.loads(json.dumps(dict(survey_source), sort_keys=True, default=str))
+    return snapshot
 
 
 def reference_fingerprints(snapshot: Mapping[str, Any]) -> List[str]:
@@ -177,9 +184,17 @@ def recalculate_from_snapshot(snapshot: Mapping[str, Any]):
     so a reloaded historical run is checked against the same code path that
     produced it.
     """
-    from core.engineering.engines.torque_drag import TorqueDragEngine
+    from core.engineering.engines.torque_drag import BUCKLING_V1, TorqueDragEngine
 
     args = snapshot_to_engine_args(snapshot)
+    method = (snapshot or {}).get("method")
+    if method == TorqueDragEngine.LEGACY_METHOD:
+        # D92: a run saved before segmented integration is recalculated the way it was produced
+        args["max_segment_m"] = None
+        args["buckling_version"] = BUCKLING_V1
+    elif method == TorqueDragEngine.SEGMENTED_V1_METHOD:
+        # M367 / D93: a run saved before the vertical-aware buckling thresholds keeps its v1 buckling flags
+        args["buckling_version"] = BUCKLING_V1
     return TorqueDragEngine.calculate(**args)
 
 

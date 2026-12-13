@@ -12,11 +12,14 @@ from typing import Optional
 from core.value_normalizer import ValueNormalizer
 from core.canonical_schema import FIELD_SPECS
 from core.text_utils import wrap_text
+from core.ddr_continuation import defer_undecided_continuations, preserve_line_breaks
+from core.import_review_queue import build_review_queue, queue_summary
 from core.import_quality import (
     ImportValidator, find_duplicates, TimeLogValidator, ReviewItem,
     build_review_manifest, restore_missing_review_rows, unresolved_review_items,
 )
 from core.import_diagnostics import PersistenceIssue, ImportStatus, determine_import_status
+from core.import_coverage import summary_line as unmapped_summary_line, unmapped_content_diagnostic
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +131,14 @@ def _source_fingerprint(source_snapshot: dict) -> str:
     if isinstance(raw_ir, dict) and (raw_ir.get("cell_values") or raw_ir.get("cells")):
         identity = {"raw_ir": raw_ir}
     else:
-        # Non-document callers still receive deterministic payload idempotency.
+        # Non-document callers still receive deterministic payload idempotency. The M175 target-well
+        # decision is an operator decision, not source evidence: a retry with a fresh decision is the same source.
+        # M176: the file-level provenance record (name, SHA-256, rules versions) is evidence about the file,
+        # not report content; a renamed copy of the same payload is the same source.
         identity = source_snapshot
+        if isinstance(metadata, dict) and {"well_identity_decision", "source_provenance"} & set(metadata):
+            identity = dict(source_snapshot, metadata={k: v for k, v in metadata.items()
+                                                       if k not in ("well_identity_decision", "source_provenance")})
     encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -225,104 +234,82 @@ class DDRImportService:
         result["outcome_status"] = public_status(result["status"])
         return result
 
-    def _find_existing_import_well(self, well_info, session):
-        """Read-only well identity lookup used before source-idempotency checks."""
-        from core.database import Well
-        from core.combo_identity import ComboOption, resolve_options
-
-        name_candidates = (
-            "name", "well_name", "well", "well_number", "well_id",
-            "well_number_text", "نام چاه", "well designation", "wellname",
-        )
-        name = next((
-            str((well_info or {}).get(key)).strip()
-            for key in name_candidates
-            if (well_info or {}).get(key) and str((well_info or {}).get(key)).strip()
-        ), "")
-        code = self._safe_text((well_info or {}).get("code"), "") or self._safe_text(
-            (well_info or {}).get("well_code"), ""
-        )
-        if not name and not code:
-            return None
-
-        fallback = session.get(Well, self.well_id) if self.well_id else None
-        query = session.query(Well)
-        if fallback:
-            query = query.filter(Well.project_id == fallback.project_id)
-        local_options = [ComboOption(w.id, w.name, w.code) for w in query.all()]
-        local = resolve_options(code or name, local_options, field="well.identity")
-        if local.accepted:
-            return local.identity
-        if local.method == "ambiguous":
-            raise ValueError("Well identity is ambiguous in the selected project; select a unique well/code")
-
-        # Check global identity read-only before a create attempt. This allows
-        # a source fingerprint to find its existing report before a unique
-        # well-code constraint can turn a retry into an uncontrolled rollback.
-        global_options = [
-            ComboOption(w.id, w.name, w.code) for w in session.query(Well).all()
-        ]
-        global_match = resolve_options(code or name, global_options, field="well.identity")
-        if global_match.accepted:
-            return global_match.identity
-        if global_match.method == "ambiguous":
-            raise ValueError("Well identity is ambiguous across projects; select a unique well/code")
-        return None
-
-    def _resolve_import_well(self, well_info, session=None):
-        """Resolve workbook well with universal aliases."""
-        from core.database import Well, Project
-        # Universal alias handling
-        name_candidates = ["name", "well_name", "well", "well_number", "well_id", "well_number_text", "نام چاه", "well designation", "wellname"]
-        name = ""
-        for k in name_candidates:
-            v = (well_info or {}).get(k)
-            if v and str(v).strip():
-                name = str(v).strip()
-                break
-        code = self._safe_text((well_info or {}).get("code"), "") or self._safe_text((well_info or {}).get("well_code"), "")
-
-        if not name and not code:
-            return self.well_id
-
+    def assess_well_identity(self, well_info, session=None):
+        """M175: compare the selected well with the well the source names (read-only)."""
+        from core.database import Project, Well
+        from core.ddr_well_identity import WellRef, assess
         owns_session = session is None
         session = session or self.db.create_session()
         try:
-            fallback = session.get(Well, self.well_id) if self.well_id else None
-            existing_id = self._find_existing_import_well(well_info, session)
-            if existing_id is not None:
-                existing = session.get(Well, existing_id)
-                if fallback and existing and existing.project_id != fallback.project_id:
-                    raise ValueError(
-                        "Source well identity belongs to another project; select the matching well/project"
-                    )
-                self.well_id = existing_id
-                return self.well_id
-            project_ids = [r[0] for r in session.query(Project.id).all()]
-            if fallback:
-                project_id = fallback.project_id
-            elif len(project_ids) == 1:
-                project_id = project_ids[0]
-            else:
-                raise ValueError("Select a well/project context before importing: project identity is ambiguous")
-            if not project_id:
-                raise ValueError("Cannot create imported well: no project exists")
-            valid_keys = {c.name for c in Well.__table__.columns}
-            values = {k: v for k, v in (well_info or {}).items() if k in valid_keys and k != "id"}
-            values.update({"project_id": project_id, "name": name or code})
-            if code:
-                values["code"] = code
-            values = self.db.coerce_model_values(Well, values)
-            well = Well(**values)
-            session.add(well)
-            session.flush()
-            if owns_session:
-                session.commit()
-            self.well_id = well.id
-            return well.id
+            projects = {row[0]: row[1] for row in session.query(Project.id, Project.name).all()}
+            wells = [WellRef(w.id, self._safe_text(w.name, ""), self._safe_text(w.code, ""), w.project_id,
+                             self._safe_text(projects.get(w.project_id), ""))
+                     for w in session.query(Well).all()]
+            selected = next((w for w in wells if self.well_id and w.id == self.well_id), None)
+            return assess(selected, well_info or {}, wells, project_count=len(projects))
         finally:
             if owns_session:
                 session.close()
+
+    def _find_existing_import_well(self, well_info, session):
+        """Read-only lookup: the existing well the source identity resolves to (``None`` when there is none).
+
+        Refuses an ambiguous or self-contradictory identity (:class:`core.ddr_well_identity.WellIdentityRefused`).
+        """
+        from core.ddr_well_identity import WellIdentityRefused
+        assessment = self.assess_well_identity(well_info, session)
+        if assessment.refused and (assessment.source_name or assessment.source_code):
+            raise WellIdentityRefused(assessment.message, assessment)
+        return assessment.matches[0].id if len(assessment.matches) == 1 else None
+
+    def _resolve_import_well(self, well_info, session=None, decision=None):
+        """Resolve the import target well under ``ddr-well-identity-v1`` (M175).
+
+        The target is never switched silently: when the source names another well than the selected one, an
+        explicit operator ``decision`` (``core.ddr_well_identity.make_decision``) is required and re-validated
+        here. A new well is created only from an unambiguous identity - with no well selected and exactly one
+        project, or on the explicit ``CREATE_SOURCE_WELL`` choice.
+        """
+        from core.ddr_well_identity import validate_decision
+        owns_session = session is None
+        session = session or self.db.create_session()
+        try:
+            assessment = self.assess_well_identity(well_info, session)
+            target, create = validate_decision(assessment, decision)
+            if not create:
+                self.well_id = target
+                return self.well_id
+            well_id = self._create_import_well(well_info, assessment, session)
+            if owns_session:
+                session.commit()
+            return well_id
+        finally:
+            if owns_session:
+                session.close()
+
+    def _create_import_well(self, well_info, assessment, session):
+        from core.database import Project, Well
+        if assessment.selected is not None:
+            project_id = assessment.selected.project_id
+        else:
+            project_ids = [r[0] for r in session.query(Project.id).all()]
+            if len(project_ids) != 1:
+                raise ValueError("Select a well/project context before importing: project identity is ambiguous")
+            project_id = project_ids[0]
+        if not project_id:
+            raise ValueError("Cannot create imported well: no project exists")
+        name, code = assessment.source_name, assessment.source_code
+        valid_keys = {c.name for c in Well.__table__.columns}
+        values = {k: v for k, v in (well_info or {}).items() if k in valid_keys and k != "id"}
+        values.update({"project_id": project_id, "name": name or code})
+        if code:
+            values["code"] = code
+        values = self.db.coerce_model_values(Well, values)
+        well = Well(**values)
+        session.add(well)
+        session.flush()
+        self.well_id = well.id
+        return well.id
 
 
     def _do_import(self, extracted, refresh_ui=True):
@@ -332,6 +319,12 @@ class DDRImportService:
         return result
 
     def _execute_import(self, extracted: dict, refresh_ui: bool = True) -> dict:
+        """Run one import under the data-layer import scope (requires can_import)."""
+        from core.authorization import IMPORT_SCOPE, operation_scope
+        with operation_scope(IMPORT_SCOPE):
+            return self._execute_import_scoped(extracted, refresh_ui)
+
+    def _execute_import_scoped(self, extracted: dict, refresh_ui: bool = True) -> dict:
         """Core import logic with atomic transaction and no fake defaults."""
         from copy import deepcopy
         extracted = deepcopy(extracted)
@@ -344,6 +337,10 @@ class DDRImportService:
         # Keep the unmodified proposal set in the audit snapshot above, but
         # never let REVIEW/REJECT rows reach ORM construction as canonical facts.
         _strip_unaccepted_review_proposals(extracted)
+        # M296: the numeric header fields that reach persistence are classified (number / blank / explicit
+        # token / ambiguous); ambiguous values are removed and kept as review items, never interpreted.
+        from core import ddr_import_value_states as import_states
+        value_state_plan = import_states.prepare(extracted)
         selected_well_id = self.well_id
         results = {
             "imported": 0,
@@ -386,20 +383,51 @@ class DDRImportService:
             # Review edits can change canonical proposals, but they must not
             # turn a retry of an already-imported source into a new report or
             # a conflicting Well insert.
-            identity_well_id = self._find_existing_import_well(
-                extracted.get("well_info", {}), session
-            )
-            duplicate_scope = identity_well_id or selected_well_id
-            previous = self.db.find_import_audit(
-                source_fingerprint, session=session, well_id=duplicate_scope
-            )
+            # M175: the target well is decided before anything else and never switched silently.
+            from core.ddr_well_identity import (CHOOSE_SELECTED, SAME, WELL_IDENTITY_CONTRACT,
+                                                WellIdentityRefused, validate_decision)
+            identity_metadata = extracted.get("metadata") if isinstance(extracted.get("metadata"), dict) else {}
+            identity_decision = identity_metadata.get("well_identity_decision")
+            identity = self.assess_well_identity(extracted.get("well_info", {}), session)
+            # Idempotency first (read-only): an identical source already imported under the selected well or
+            # under the well the source identifies is returned, nothing is written.
+            scopes = [w for w in dict.fromkeys(
+                [selected_well_id, identity.matches[0].id if len(identity.matches) == 1 else None]) if w]
+            previous = None
+            for scope in scopes or [None]:
+                previous = self.db.find_import_audit(source_fingerprint, session=session, well_id=scope)
+                if previous:
+                    break
+            if not previous:
+                try:
+                    planned_well_id, create_well = validate_decision(identity, identity_decision)
+                except WellIdentityRefused as refusal:
+                    results["status"] = ImportStatus.VALIDATION_ERROR.value
+                    results["failed"] = 1
+                    results["well_identity"] = {"assessment": refusal.assessment.to_dict(),
+                                                "decision": identity_decision}
+                    results["diagnostics"].append({
+                        "stage": "import.well_identity", "entity": "well", "field": "well_info.name",
+                        "status": ImportStatus.VALIDATION_ERROR.value, "outcome_status": "INVALID_SOURCE",
+                        "message": str(refusal), "contract": WELL_IDENTITY_CONTRACT,
+                        "well_identity_status": refusal.assessment.status})
+                    results["details"].append(f"❌ {refusal}")
+                    return results
+                results["well_identity"] = {"assessment": identity.to_dict(), "decision": identity_decision}
+            # Overriding the source's well keeps its identity as evidence only: its header values are not
+            # written onto the selected well's master data.
+            keep_selected_master = bool(isinstance(identity_decision, dict)
+                                        and identity_decision.get("choice") == CHOOSE_SELECTED
+                                        and identity.status != SAME)
             if previous:
                 prior_result = dict(previous["result"])
                 prior_result.update(imported=0, reimport=True)
                 prior_result["details"] = [
-                    "Identical source already imported for the selected well; existing report retained without duplicate records"
+                    "Identical source already imported for well id "
+                    f"{prior_result.get('well_id')}; existing report retained without duplicate records - "
+                    "nothing saved"
                 ]
-                self.well_id = prior_result.get("well_id", duplicate_scope)
+                self.well_id = prior_result.get("well_id", scopes[0] if scopes else selected_well_id)
                 return prior_result
 
             from core.database import Section
@@ -408,7 +436,10 @@ class DDRImportService:
             time_logs = extracted.get("time_logs_24h", []) or []
 
             # Professional time log validation
-            time_validation = TimeLogValidator.validate_logs(time_logs, sheet="Time Logs 24H")
+            metadata = extracted.get("metadata") if isinstance(extracted.get("metadata"), dict) else {}
+            time_validation = TimeLogValidator.validate_logs(
+                time_logs, sheet="Time Logs 24H",
+                continuation_allowed=bool(metadata.get("continuation_allowed", True)))
             quality.issues.extend(time_validation.issues)
 
             # Keep every source row through the persistence boundary. Invalid
@@ -431,6 +462,13 @@ class DDRImportService:
                 unresolved_review_items(results["import_report"].get("review", []))
             )
             results["review_items"].extend(results["import_report"].get("review", []))
+            unmapped = (extracted.get("metadata") or {}).get("unmapped_content")
+            if unmapped:
+                # Informational lineage: never changes status or values.
+                results["unmapped_content"] = unmapped
+                line = unmapped_summary_line(unmapped)
+                if line:
+                    results["details"].append(line)
 
             # Every collected validation error participates in final status.
             # Validation is completed before any destructive/write operation.
@@ -476,9 +514,24 @@ class DDRImportService:
                     and _wkey not in wi
                 ):
                     wi[_wkey] = _dr_header[_wkey]
-            if not self.well_id or wi.get("name") or wi.get("code"):
-                self._resolve_import_well(wi, session=session)
-                results["well_id"] = self.well_id
+            if create_well:
+                self._create_import_well(wi, identity, session)
+            elif planned_well_id is not None:
+                self.well_id = planned_well_id
+            results["well_id"] = self.well_id
+            if identity.requires_decision:
+                self.db._add_mandatory_audit(
+                    session, "ddr_well_identity_decision", "well", self.well_id, identity.status,
+                    # Compact (the audit detail column holds 500 characters); the full assessment and decision
+                    # are part of the ddr_import audit result of the same transaction.
+                    json.dumps({"contract": WELL_IDENTITY_CONTRACT, "status": identity.status,
+                                "selected": selected_well_id,
+                                "source": {"name": identity.source_name[:60], "code": identity.source_code[:40]},
+                                "matches": [m.id for m in identity.matches][:5],
+                                "choice": identity_decision.get("choice"), "target": self.well_id,
+                                "reason": str(identity_decision.get("reason") or "")[:120],
+                                "by": str(identity_decision.get("decided_by") or "")[:40],
+                                "fingerprint": source_fingerprint[:16]}, ensure_ascii=False, default=str))
             previous = self.db.find_import_audit(source_fingerprint, session=session, well_id=self.well_id)
             if previous:
                 prior_result = dict(previous["result"])
@@ -487,7 +540,10 @@ class DDRImportService:
                 self.well_id = prior_result["well_id"]
                 return prior_result
 
-            if wi:
+            if wi and keep_selected_master:
+                results["details"].append("ℹ️ Well Info: source well header kept as evidence only "
+                                          "(imported into the selected well by operator decision)")
+            elif wi:
                 wi_save = dict(wi)
                 wi_save["id"] = self.well_id
                 if self.db.save_well(wi_save, session=session):
@@ -704,6 +760,18 @@ class DDRImportService:
 
             results["report_id"] = report_id
 
+            # M296: explicit header tokens (N/A, ?, NR ...) become recorded value states in this transaction;
+            # an existing state is never superseded and a contradiction is reported, not repaired.
+            stage = "value_states"
+            value_state_outcomes = import_states.record_import_states(
+                self.db, session, report_id, value_state_plan, fingerprint=source_fingerprint)
+            results["value_states"] = {"contract": import_states.CONTRACT, "fields": value_state_plan["fields"],
+                                       "outcomes": value_state_outcomes,
+                                       "ambiguous": list(value_state_plan["ambiguous"])}
+            line = import_states.summary(value_state_plan, value_state_outcomes)
+            if line:
+                results["details"].append(line)
+
             # Mud with unit preservation
             stage = "mud_report"
             mud_data = extracted.get("mud_report", {}) or {}
@@ -758,9 +826,16 @@ class DDRImportService:
                 session=session,
             )
 
+            # M148/M150: continuation rows nobody decided are kept as deferred review items (never a time log,
+            # never dropped, never attached silently) - the same result for every import route.
+            stage = "continuation_review"
+            defer_undecided_continuations(
+                extracted, continuation_allowed=bool(metadata.get("continuation_allowed", True)))
+            persistence_reviews = []
             if extracted.get("time_logs_24h"):
                 stage = "time_logs_24h"
                 time_result = self._save_time_logs(report_id, extracted["time_logs_24h"], session=session)
+                persistence_reviews.extend(time_result.get("review", []))
                 results.setdefault("review_items", []).extend(
                     _canonical_review_row(item) for item in time_result.get("review", [])
                 )
@@ -773,6 +848,7 @@ class DDRImportService:
             if extracted.get("time_logs_morning"):
                 stage = "time_logs_morning"
                 morning_result = self._save_morning_logs(report_id, extracted["time_logs_morning"], session=session)
+                persistence_reviews.extend(morning_result.get("review", []))
                 results.setdefault("review_items", []).extend(
                     _canonical_review_row(item) for item in morning_result.get("review", [])
                 )
@@ -838,6 +914,21 @@ class DDRImportService:
                 results["imported"] = 0
                 return results
 
+            # M150: the review queue is stored in the same transaction as the report it belongs to.
+            stage = "review_queue"
+            queue = build_review_queue(
+                extracted, persistence_reviews=persistence_reviews,
+                counted_reviews=(results.get("import_report") or {}).get("review", []))
+            queued = self.db.save_import_review_items(
+                report_id, queue, fingerprint=source_fingerprint,
+                source=str((extracted.get("metadata") or {}).get("source_file") or ""), session=session)
+            summary = queue_summary(queue)
+            results["review_queue"] = summary
+            results["review"] = results.get("review", 0) + summary["pending_not_counted"]
+            if queued:
+                results["details"].append(
+                    f"🗂 Review queue: {summary['pending']} item(s) kept for review, "
+                    f"{summary['attached']} continuation(s) attached, {summary['closed']} decided")
             results["status"] = determine_import_status(
                 persistence_error=False,
                 validation_error=bool(results.get("validation_errors", 0)),
@@ -878,8 +969,8 @@ class DDRImportService:
             if session:
                 try:
                     session.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Session close failed: %s", type(exc).__name__)
 
 
     def _ensure_report_number(self, dr: dict, section_id: int, session=None) -> int:
@@ -1030,7 +1121,7 @@ class DDRImportService:
             if len(parts) == 1:
                 return float(parts[0]) * 32.0
             return float(parts[0]) / float(parts[1]) * 32.0
-        except (ValueError, ZeroDivisionError):
+        except (ValueError, ZeroDivisionError):  # silent-ok: unparseable nozzle size is unknown (None), never 0
             return None
 
 
@@ -1154,6 +1245,7 @@ class DDRImportService:
         owns_session = session is None
         session = session or self.db.create_session()
         review_items = []
+        saved_rows = []
         saved = 0
         try:
             from core.database import TimeLog24H
@@ -1181,7 +1273,7 @@ class DDRImportService:
                 raw_duration = log.get("duration")
                 try:
                     duration = None if raw_duration in (None, "") else float(raw_duration)
-                except (TypeError, ValueError, OverflowError):
+                except (TypeError, ValueError, OverflowError):  # silent-ok: reported by the check just below
                     duration = None
                 if raw_duration not in (None, "") and duration is None:
                     review_items.append({
@@ -1223,18 +1315,26 @@ class DDRImportService:
                             "status": "REVIEW_REQUIRED",
                         })
                     continue
-                session.add(TimeLog24H(
+                description = str(log.get("activity_description", ""))
+                row = TimeLog24H(
                     report_id=report_id, time_from=time_from, time_to=time_to,
                     duration=duration, main_phase=str(log.get("main_phase", ""))[:100],
                     main_code=str(log.get("main_code", ""))[:100],
                     sub_code=str(log.get("sub_code", ""))[:100],
                     status=str(log.get("status", ""))[:50], is_npt=bool(log.get("is_npt", False)),
                     npt_category=str(log.get("npt_category", ""))[:100],
-                    activity_description=wrap_text(str(log.get("activity_description", ""))),
+                    # An attached continuation keeps its line break (M148); other text is cleaned as before.
+                    activity_description=(preserve_line_breaks(description) if log.get("_continuations")
+                                          else wrap_text(description)),
                     contractor=str(log.get("contractor") or "")[:100],
-                ))
+                )
+                session.add(row)
+                saved_rows.append((logs[index], row))
                 saved += 1
             session.flush()
+            for source_log, row in saved_rows:
+                if isinstance(source_log, dict):
+                    source_log["_saved_id"] = row.id
             if owns_session:
                 session.commit()
             return {"valid": saved, "review": _enrich_record_reviews(review_items, logs, "time_log")}
@@ -1289,7 +1389,7 @@ class DDRImportService:
                 raw_duration = log.get("duration")
                 try:
                     duration = None if raw_duration in (None, "") else float(raw_duration)
-                except (TypeError, ValueError, OverflowError):
+                except (TypeError, ValueError, OverflowError):  # silent-ok: reported by the check just below
                     duration = None
                 if raw_duration not in (None, "") and duration is None:
                     review_items.append({
@@ -1338,7 +1438,9 @@ class DDRImportService:
                     sub_code=str(log.get("sub_code", ""))[:100],
                     status=str(log.get("status", ""))[:50], is_npt=bool(log.get("is_npt", False)),
                     npt_category=str(log.get("npt_category", ""))[:100],
-                    activity_description=wrap_text(description),
+                    # An attached continuation keeps its line break (M148), as in the 24-hour table.
+                    activity_description=(preserve_line_breaks(description) if log.get("_continuations")
+                                          else wrap_text(description)),
                     contractor=str(log.get("contractor") or "")[:100],
                 ))
                 saved += 1
@@ -1394,7 +1496,10 @@ class DDRImportService:
             try:
                 with open(path, encoding="utf-8") as fh:
                     tmpl = json.load(fh)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                # An unreadable template is skipped, but visibly: matching may
+                # otherwise fall back to a less specific layout without notice.
+                logger.warning("Skipping unreadable DDR template %s: %s", filename, type(exc).__name__)
                 continue
             if not isinstance(tmpl, dict):
                 continue
@@ -1421,18 +1526,34 @@ class DDRImportService:
             raise ValueError("Ambiguous workbook templates; select explicitly: " + ", ".join(candidates))
         return best
 
-    def extract_file(self, path, template=None):
-        """Actual desktop Excel pipeline without presentation or persistence."""
-        from openpyxl import load_workbook
+    def extract_file(self, path, template=None, limits=None, source_file=None):
+        """Actual desktop Excel pipeline without presentation or persistence.
+
+        M213: the file is refused before it is read when it exceeds the generic workbook limits
+        (``core.workbook_io.WorkbookLimits``; a report profile can only tighten them).
+        """
+        from core.workbook_io import HARD_LIMITS, check_workbook_file, check_workbook_shape
+        from core.workbook_io import load_workbook_readonly_safe as load_workbook
         from core.excel_intelligence import ExcelIntelligence
+        limits = limits or HARD_LIMITS
+        identity_source = str(source_file or path)
+        source_name = Path(identity_source).name
+        check_workbook_file(path, limits)
+        # The declared dimensions first (read-only mode reads no cells), then the real used range below.
+        declared = load_workbook(path, read_only=True)
+        try:
+            check_workbook_shape(declared, limits)
+        finally:
+            declared.close()
         workbook = load_workbook(path, data_only=False, read_only=False)
+        check_workbook_shape(workbook, limits)
         cached_workbook = load_workbook(path, data_only=True, read_only=False)
         try:
             template = template if template is not None else self._auto_match_template([ws.title for ws in workbook.worksheets])
             excel_engine = ExcelIntelligence(
                 workbook,
                 template or {},
-                source_file=path,
+                source_file=identity_source,
                 cached_workbook=cached_workbook,
             )
             rep = (
@@ -1440,15 +1561,16 @@ class DDRImportService:
                 if template
                 else excel_engine.extract_generic()
             )
+            rep.file_name = identity_source
             extracted = dict(rep.canonical_json)
             review_rows = [
                 {
-                    "file": Path(path).name,
+                    "file": source_name,
                     "sheet": r.sheet,
                     "row": r.row,
                     "column": r.col,
                     "source_location": {
-                        "file": Path(path).name,
+                        "file": source_name,
                         "sheet": r.sheet,
                         "row": r.row,
                         "column": r.col,
@@ -1501,7 +1623,7 @@ class DDRImportService:
                             source_cell = str(source_cells.get(field_path) or "")
                             try:
                                 source_column = int(source_cell.split("C", 1)[1])
-                            except (IndexError, ValueError):
+                            except (IndexError, ValueError):  # silent-ok: no R1C1 column in the source reference; 0 means unknown column
                                 source_column = 0
                             try:
                                 row_number = int(source_cell.split("R", 1)[1].split("C", 1)[0])
@@ -1510,12 +1632,12 @@ class DDRImportService:
                             spec = FIELD_SPECS.get(field_path)
                             proposed = canonical_row.get(key)
                             review_rows.append({
-                                "file": Path(path).name,
+                                "file": source_name,
                                 "sheet": table.sheet,
                                 "row": row_number,
                                 "column": source_column,
                                 "source_location": {
-                                    "file": Path(path).name,
+                                    "file": source_name,
                                     "sheet": table.sheet,
                                     "row": row_number,
                                     "column": source_column,
@@ -1550,6 +1672,9 @@ class DDRImportService:
                 "field_provenance": rep.field_provenance,
                 "duplicate_mappings": rep.duplicate_mappings,
                 "raw_ir": rep.raw_document.to_dict(include_cells=True) if rep.raw_document is not None else None,
+                # Locations/counts of populated cells no extraction step used
+                # (informational; no values, no proposed mapping).
+                "unmapped_content": unmapped_content_diagnostic(rep),
             }
         finally:
             workbook.close()

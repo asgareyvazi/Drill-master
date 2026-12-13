@@ -8,9 +8,14 @@ import os
 import logging
 from datetime import datetime, date
 
-from PySide6.QtCore import *
-from PySide6.QtWidgets import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QDate, QTime, Qt
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import (
+    QAbstractItemView, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+    QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTableWidget,
+    QTableWidgetItem, QTextEdit, QTimeEdit, QVBoxLayout, QWidget,
+)
 
 from core.managers import StatusBarManager, TableManager, ExportManager, setup_widget_with_managers
 from core.domain_records import optional_date
@@ -588,6 +593,25 @@ def _make_stock_spinbox(suffix=" L"):
     return box
 
 
+def _balance(stock, received, consumed):
+    """stock + received - consumed, or None when ANY part is unknown (D75: never a figure from a guessed 0)."""
+    if stock is None or received is None or consumed is None:
+        return None
+    return stock + received - consumed
+
+
+def _make_movement_spinbox(suffix=" L"):
+    """A daily movement (consumed / received) box. A fresh or cleared form starts at 0.0 (no movement while the
+    operator authors the day), but its minimum position is the unknown mark "—" too: D75 - a movement stored as
+    NULL (the DDR importer, the carry-forward preview) loads as "—" and saves back as NULL, never as 0.0."""
+    box = QDoubleSpinBox()
+    box.setRange(_STOCK_UNKNOWN_SENTINEL, 1000000)
+    box.setSpecialValueText("—")
+    box.setSuffix(suffix)
+    box.setValue(0.0)
+    return box
+
+
 def _stock_value(box):
     """Return the stock as float, or None when the box is at the unknown mark."""
     v = box.value()
@@ -664,10 +688,7 @@ class FuelWaterTab(QWidget):
         self.fuel_type.addItems(["Diesel", "Gasoline", "Kerosene", "Other"])
         consumption_layout.addRow("Fuel Type:", self.fuel_type)
         
-        self.fuel_consumed = QDoubleSpinBox()
-        self.fuel_consumed.setRange(0, 1000000)
-        self.fuel_consumed.setSuffix(" L")
-        self.fuel_consumed.setValue(0)
+        self.fuel_consumed = _make_movement_spinbox()
         self.fuel_consumed.valueChanged.connect(self.calculate_remaining)
         consumption_layout.addRow("Daily Consumption:", self.fuel_consumed)
         
@@ -675,17 +696,11 @@ class FuelWaterTab(QWidget):
         self.fuel_stock.valueChanged.connect(self.calculate_remaining)
         consumption_layout.addRow("Current Stock:", self.fuel_stock)
         
-        self.fuel_received = QDoubleSpinBox()
-        self.fuel_received.setRange(0, 1000000)
-        self.fuel_received.setSuffix(" L")
-        self.fuel_received.setValue(0)
+        self.fuel_received = _make_movement_spinbox()
         consumption_layout.addRow("Today's Received:", self.fuel_received)
         
         consumption_layout.addRow(QLabel("<b>Water (Liters)</b>"))
-        self.water_consumed = QDoubleSpinBox()
-        self.water_consumed.setRange(0, 1000000)
-        self.water_consumed.setSuffix(" L")
-        self.water_consumed.setValue(0)
+        self.water_consumed = _make_movement_spinbox()
         self.water_consumed.valueChanged.connect(self.calculate_remaining)
         consumption_layout.addRow("Daily Consumption:", self.water_consumed)
         
@@ -693,38 +708,23 @@ class FuelWaterTab(QWidget):
         self.water_stock.valueChanged.connect(self.calculate_remaining)
         consumption_layout.addRow("Current Stock:", self.water_stock)
         
-        self.water_received = QDoubleSpinBox()
-        self.water_received.setRange(0, 1000000)
-        self.water_received.setSuffix(" L")
-        self.water_received.setValue(0)
+        self.water_received = _make_movement_spinbox()
         consumption_layout.addRow("Today's Received:", self.water_received)
         
         consumption_layout.addRow(QLabel("<b>Drinking Water (Liters)</b>"))
-        self.dw_consumed = QDoubleSpinBox()
-        self.dw_consumed.setRange(0, 1000000)
-        self.dw_consumed.setSuffix(" L")
-        self.dw_consumed.setValue(0)
+        self.dw_consumed = _make_movement_spinbox()
         consumption_layout.addRow("Daily Consumption:", self.dw_consumed)
         self.dw_stock = _make_stock_spinbox()
         consumption_layout.addRow("Current Stock:", self.dw_stock)
-        self.dw_received = QDoubleSpinBox()
-        self.dw_received.setRange(0, 1000000)
-        self.dw_received.setSuffix(" L")
-        self.dw_received.setValue(0)
+        self.dw_received = _make_movement_spinbox()
         consumption_layout.addRow("Today's Received:", self.dw_received)
         
         consumption_layout.addRow(QLabel("<b>Camp Fuel (Liters)</b>"))
-        self.fuel_camp_consumed = QDoubleSpinBox()
-        self.fuel_camp_consumed.setRange(0, 1000000)
-        self.fuel_camp_consumed.setSuffix(" L")
-        self.fuel_camp_consumed.setValue(0)
+        self.fuel_camp_consumed = _make_movement_spinbox()
         consumption_layout.addRow("Daily Consumption:", self.fuel_camp_consumed)
         self.fuel_camp_stock = _make_stock_spinbox()
         consumption_layout.addRow("Current Stock:", self.fuel_camp_stock)
-        self.fuel_camp_received = QDoubleSpinBox()
-        self.fuel_camp_received.setRange(0, 1000000)
-        self.fuel_camp_received.setSuffix(" L")
-        self.fuel_camp_received.setValue(0)
+        self.fuel_camp_received = _make_movement_spinbox()
         consumption_layout.addRow("Today's Received:", self.fuel_camp_received)
         
         self.results_label = QLabel("")
@@ -868,15 +868,17 @@ class FuelWaterTab(QWidget):
 
     def calculate_remaining(self):
         try:
-            fuel_consumed = self.fuel_consumed.value()
+            fuel_consumed = _stock_value(self.fuel_consumed)
             fuel_stock = _stock_value(self.fuel_stock)
-            water_consumed = self.water_consumed.value()
+            water_consumed = _stock_value(self.water_consumed)
             water_stock = _stock_value(self.water_stock)
 
             def _line(label, stock, consumed):
-                # An unknown stock cannot yield a known remaining/runway.
+                # An unknown stock or consumption cannot yield a known remaining/runway.
                 if stock is None:
                     return f"<b>{label}:</b> stock unknown (—)"
+                if consumed is None:
+                    return f"<b>{label}:</b> remaining unknown (consumption not recorded)"
                 remaining = max(0, stock - consumed)
                 return (
                     f"<b>{label}:</b> {remaining:,.1f} L remaining "
@@ -895,15 +897,15 @@ class FuelWaterTab(QWidget):
     def calculate_fuel_water(self):
         self.calculate_remaining()
         from core.fuel_water_semantics import is_low_stock
-        fuel_consumed = self.fuel_consumed.value()
+        fuel_consumed = _stock_value(self.fuel_consumed)
         fuel_stock = _stock_value(self.fuel_stock)
-        water_consumed = self.water_consumed.value()
+        water_consumed = _stock_value(self.water_consumed)
         water_stock = _stock_value(self.water_stock)
-        # An unknown stock cannot produce a runway, so it cannot trigger a
-        # low-stock alarm. Only warn on a KNOWN runway below threshold — a
+        # An unknown stock (or consumption) cannot produce a runway, so it cannot
+        # trigger a low-stock alarm. Only warn on a KNOWN runway below threshold — a
         # zero/unknown burn rate must not fire a false "low stock" alarm.
-        fuel_remaining = None if fuel_stock is None else fuel_stock - fuel_consumed
-        water_remaining = None if water_stock is None else water_stock - water_consumed
+        fuel_remaining = _balance(fuel_stock, 0.0, fuel_consumed)
+        water_remaining = _balance(water_stock, 0.0, water_consumed)
         if fuel_remaining is not None and is_low_stock(fuel_remaining, fuel_consumed):
             self.status_manager.show_warning(
                 "FuelWaterTab",
@@ -923,21 +925,15 @@ class FuelWaterTab(QWidget):
             return False
 
         try:
-            fuel_consumed = self.fuel_consumed.value()
-            # A stock at the "—" mark is UNKNOWN, not 0: persist NULL and do not
-            # derive a remaining/runway figure from a value we do not have.
+            # A stock or a movement at the "—" mark is UNKNOWN, not 0: persist NULL
+            # and do not derive a remaining/runway figure from a value we do not have.
+            fuel_consumed = _stock_value(self.fuel_consumed)
             fuel_stock = _stock_value(self.fuel_stock)
-            water_consumed = self.water_consumed.value()
+            water_consumed = _stock_value(self.water_consumed)
             water_stock = _stock_value(self.water_stock)
 
-            fuel_remaining = (
-                None if fuel_stock is None
-                else fuel_stock + self.fuel_received.value() - fuel_consumed
-            )
-            water_remaining = (
-                None if water_stock is None
-                else water_stock + self.water_received.value() - water_consumed
-            )
+            fuel_remaining = _balance(fuel_stock, _stock_value(self.fuel_received), fuel_consumed)
+            water_remaining = _balance(water_stock, _stock_value(self.water_received), water_consumed)
 
             inventory_data = {
                 "well_id": self.current_well_id,
@@ -947,18 +943,18 @@ class FuelWaterTab(QWidget):
                 "fuel_type": self.fuel_type.currentText(),
                 "fuel_consumed": fuel_consumed,
                 "fuel_stock": fuel_stock,
-                "fuel_received": self.fuel_received.value(),
+                "fuel_received": _stock_value(self.fuel_received),
                 "fuel_remaining": fuel_remaining,
                 "water_consumed": water_consumed,
                 "water_stock": water_stock,
-                "water_received": self.water_received.value(),
+                "water_received": _stock_value(self.water_received),
                 "water_remaining": water_remaining,
-                "dw_consumed": self.dw_consumed.value(),
+                "dw_consumed": _stock_value(self.dw_consumed),
                 "dw_stock": _stock_value(self.dw_stock),
-                "dw_received": self.dw_received.value(),
-                "fuel_camp_consumed": self.fuel_camp_consumed.value(),
+                "dw_received": _stock_value(self.dw_received),
+                "fuel_camp_consumed": _stock_value(self.fuel_camp_consumed),
                 "fuel_camp_stock": _stock_value(self.fuel_camp_stock),
-                "fuel_camp_received": self.fuel_camp_received.value(),
+                "fuel_camp_received": _stock_value(self.fuel_camp_received),
             }
 
             # Only supply a runway when it is truthfully computable (known stock
@@ -1008,15 +1004,6 @@ class FuelWaterTab(QWidget):
             if inventory_data and len(inventory_data) > 0:
                 data = inventory_data[0]
 
-                def _val(key, default=0.0):
-                    v = data.get(key)
-                    if v in (None, ""):
-                        return default
-                    try:
-                        return float(v)
-                    except (TypeError, ValueError):
-                        return default
-
                 def _stock(key):
                     """Preserve NULL as UNKNOWN; only real numbers become values."""
                     v = data.get(key)
@@ -1024,22 +1011,22 @@ class FuelWaterTab(QWidget):
                         return None
                     try:
                         return float(v)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError):  # silent-ok: non-numeric cell parsed as missing
                         return None
 
                 self.fuel_type.setCurrentText(data.get("fuel_type", "Diesel"))
-                self.fuel_consumed.setValue(_val("fuel_consumed"))
+                _set_stock_value(self.fuel_consumed, _stock("fuel_consumed"))
                 _set_stock_value(self.fuel_stock, _stock("fuel_stock"))
-                self.fuel_received.setValue(_val("fuel_received"))
-                self.water_consumed.setValue(_val("water_consumed"))
+                _set_stock_value(self.fuel_received, _stock("fuel_received"))
+                _set_stock_value(self.water_consumed, _stock("water_consumed"))
                 _set_stock_value(self.water_stock, _stock("water_stock"))
-                self.water_received.setValue(_val("water_received"))
-                self.dw_consumed.setValue(_val("dw_consumed"))
+                _set_stock_value(self.water_received, _stock("water_received"))
+                _set_stock_value(self.dw_consumed, _stock("dw_consumed"))
                 _set_stock_value(self.dw_stock, _stock("dw_stock"))
-                self.dw_received.setValue(_val("dw_received"))
-                self.fuel_camp_consumed.setValue(_val("fuel_camp_consumed"))
+                _set_stock_value(self.dw_received, _stock("dw_received"))
+                _set_stock_value(self.fuel_camp_consumed, _stock("fuel_camp_consumed"))
                 _set_stock_value(self.fuel_camp_stock, _stock("fuel_camp_stock"))
-                self.fuel_camp_received.setValue(_val("fuel_camp_received"))
+                _set_stock_value(self.fuel_camp_received, _stock("fuel_camp_received"))
                 self.update_fuel_remaining()
                 self.update_water_remaining()
                 # A carry-forward projection is NOT a persisted fact for this
@@ -1206,7 +1193,7 @@ class FuelWaterTab(QWidget):
                 if id_item and id_item.text().strip():
                     try:
                         material_data["id"] = int(id_item.text())
-                    except ValueError:
+                    except ValueError:  # silent-ok: non-integer id cell saves as a new row
                         pass
                 
                 result = self.db.save_bulk_material(material_data)
@@ -1287,35 +1274,31 @@ class FuelWaterTab(QWidget):
 
     def update_fuel_remaining(self):
         """محاسبه خودکار موجودی نهایی سوخت"""
-        stock = _stock_value(self.fuel_stock)
-        received = self.fuel_received.value()
-        consumed = self.fuel_consumed.value()
-        # Unknown opening stock -> unknown remaining (never a fabricated figure).
-        self._fuel_remaining = None if stock is None else stock + received - consumed
+        # Unknown opening stock or movement -> unknown remaining (never a fabricated figure).
+        self._fuel_remaining = _balance(_stock_value(self.fuel_stock), _stock_value(self.fuel_received),
+                                        _stock_value(self.fuel_consumed))
         # به‌روزرسانی نمایش
         self.update_results_display()
 
     def update_water_remaining(self):
         """محاسبه خودکار موجودی نهایی آب"""
-        stock = _stock_value(self.water_stock)
-        received = self.water_received.value()
-        consumed = self.water_consumed.value()
-        self._water_remaining = None if stock is None else stock + received - consumed
+        self._water_remaining = _balance(_stock_value(self.water_stock), _stock_value(self.water_received),
+                                         _stock_value(self.water_consumed))
         self.update_results_display()
 
     def update_results_display(self):
         def _line(label, remaining, consumed):
             if remaining is None:
-                return f"<b>{label}:</b> stock unknown (—)"
+                return f"<b>{label}:</b> remaining unknown (—)"
             return (
                 f"<b>{label}:</b> {remaining:,.1f} L remaining "
                 f"({self._days_text(remaining, consumed)})"
             )
 
         self.results_label.setText(
-            _line("Fuel", getattr(self, "_fuel_remaining", None), self.fuel_consumed.value())
+            _line("Fuel", getattr(self, "_fuel_remaining", None), _stock_value(self.fuel_consumed))
             + "<br>"
-            + _line("Water", getattr(self, "_water_remaining", None), self.water_consumed.value())
+            + _line("Water", getattr(self, "_water_remaining", None), _stock_value(self.water_consumed))
         )
 
 
@@ -1732,12 +1715,17 @@ class TransportLogTab(QWidget):
             type_item = self.transport_table.item(row, 1)
             status_item = self.transport_table.item(row, 11)
             if type_item:
-                if type_item.text() == "Boat": boats += 1
-                elif type_item.text() == "Chopper": choppers += 1
+                if type_item.text() == "Boat":
+                    boats += 1
+                elif type_item.text() == "Chopper":
+                    choppers += 1
             if status_item:
-                if status_item.text() == "In Progress": active += 1
-                elif status_item.text() == "Completed": completed += 1
-                elif status_item.text() == "Scheduled": scheduled += 1
+                if status_item.text() == "In Progress":
+                    active += 1
+                elif status_item.text() == "Completed":
+                    completed += 1
+                elif status_item.text() == "Scheduled":
+                    scheduled += 1
         self.stats_labels['total_logs'].setText(str(total))
         self.stats_labels['boats'].setText(str(boats))
         self.stats_labels['choppers'].setText(str(choppers))
@@ -1877,6 +1865,18 @@ class LogisticsWidget(DrillTabBase):
             self.well_label.setText(well_list.currentItem().text())
             self.update_tabs_well()
     
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.current_well_id = self.current_section_id = self.current_report_id = None
+        self.update_tabs_well()
+        for tab, method in ((self.personnel_tab, "clear_transport_notes"), (self.fuel_water_tab, "clear_fields"),
+                            (self.transport_tab, "clear_summary")):
+            if tab is not None:
+                getattr(tab, method)()
+        self.well_label.setStyleSheet("")
+        self.reset_context_view(labels=(self.well_label,), table_roots=tuple(
+            tab for tab in (self.personnel_tab, self.fuel_water_tab, self.transport_tab) if tab is not None))
+
     def on_well_changed(self, well_id, well_data):
         """Override DrillTabBase"""
         self.current_well_id = well_id

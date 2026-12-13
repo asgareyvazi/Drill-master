@@ -15,6 +15,36 @@ def invoke(subject, method, *args, **kwargs):
     return detail if isinstance(detail, SaveOutcome) else value
 
 
+EDITOR_SNAPSHOT_EXCLUDE = "editor_snapshot_exclude"
+
+
+def exclude_from_editor_snapshot(widget):
+    """Mark a display-only widget so unsaved-change tracking ignores it."""
+    widget.setProperty(EDITOR_SNAPSHOT_EXCLUDE, True)
+    return widget
+
+
+def _spin_display(widget):
+    """The text a spin box shows, also before Qt first paints it.
+
+    Qt fills a spin box's line edit lazily: one whose value was never set
+    explicitly reads '' until first shown and '0.00' afterwards, which made
+    merely opening a tab look like an edit (M83). Raw text the user typed is
+    kept verbatim (including invalid text).
+    """
+    from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit, QSpinBox
+
+    text = widget.text()
+    if text or not isinstance(widget, (QSpinBox, QDoubleSpinBox)):
+        return text
+    edit = widget.findChild(QLineEdit)
+    if edit is not None and edit.isModified():
+        return text
+    if widget.specialValueText() and widget.value() == widget.minimum():
+        return widget.specialValueText()
+    return widget.prefix() + widget.textFromValue(widget.value()) + widget.suffix()
+
+
 def editor_snapshot(*roots):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import (
@@ -29,6 +59,10 @@ def editor_snapshot(*roots):
     )
 
     def read(widget):
+        # Display-only panels (document links, navigation timelines) refresh on their
+        # own when other tabs change data; they are not user edits of this record.
+        if widget.property(EDITOR_SNAPSHOT_EXCLUDE):
+            return None
         if isinstance(widget, QTableWidget):
             return tuple(
                 tuple(
@@ -40,7 +74,7 @@ def editor_snapshot(*roots):
                 for r in range(widget.rowCount())
             )
         if isinstance(widget, QAbstractSpinBox):
-            return (widget.text(), widget.property("explicitly_edited"))
+            return (_spin_display(widget), widget.property("explicitly_edited"))
         if isinstance(widget, QLineEdit):
             return widget.text() if not widget.isReadOnly() else None
         if isinstance(widget, QComboBox):

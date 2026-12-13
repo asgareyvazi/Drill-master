@@ -54,3 +54,39 @@ def test_csv_and_legacy_xls_preserve_existing_rules(tmp_path):
     xls_path = tmp_path / "input.xls"
     xls_path.write_bytes(b"legacy")
     assert route_file(str(xls_path)).engine == "unsupported"
+
+
+def test_selection_validation_accepts_supported_files_and_explains_skipped_ones(tmp_path):
+    from core.import_router import validate_import_files
+
+    workbook = tmp_path / "daily.xlsx"
+    workbook.write_bytes(b"synthetic workbook")
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"synthetic pdf")
+    legacy = tmp_path / "old.xls"
+    legacy.write_bytes(b"legacy workbook")
+    unsupported = tmp_path / "notes.txt"
+    unsupported.write_text("not an import type", encoding="utf-8")
+    folder = tmp_path / "folder.pdf"
+    folder.mkdir()
+    missing = tmp_path / "gone.csv"
+
+    accepted, issues = validate_import_files([workbook, pdf, legacy, unsupported, folder, missing])
+
+    assert [Path(path).name for path in accepted] == ["daily.xlsx", "scan.pdf"]
+    reasons = {Path(issue.path).name: issue.reason for issue in issues}
+    assert "save this file as .xlsx" in reasons["old.xls"]
+    assert "unsupported import format" in reasons["notes.txt"]
+    assert reasons["folder.pdf"] == "Choose a file, not a folder."
+    assert reasons["gone.csv"] == "File not found; it may have been moved."
+
+
+def test_picker_filter_matches_importable_routes_and_offers_all_files():
+    from core.import_router import IMPORT_FILE_FILTER, IMPORT_FILE_SUFFIXES
+
+    for suffix in IMPORT_FILE_SUFFIXES:
+        assert f"*{suffix}" in IMPORT_FILE_FILTER
+        assert route_file(f"report{suffix}").engine != "unsupported"
+    assert "*.gif" in IMPORT_FILE_FILTER and "*.bmp" in IMPORT_FILE_FILTER
+    assert "All files (*)" in IMPORT_FILE_FILTER
+    assert "*.xls " not in IMPORT_FILE_FILTER

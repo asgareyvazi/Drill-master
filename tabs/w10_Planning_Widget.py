@@ -6,12 +6,15 @@ from datetime import datetime, date, timezone
 import logging
 import numpy as np
 
-from PySide6.QtWidgets import *
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame,
+    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox, QPushButton,
+    QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 from PySide6.QtWidgets import QLabel
-from PySide6.QtCore import *
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtGui import *
-from PySide6.QtCharts import *
 
 from core.permissions import require_permission
 from core.text_utils import fmt_num
@@ -34,7 +37,7 @@ try:
     _current_backend = matplotlib.get_backend()
     if _current_backend.lower() in ('agg', ''):
         matplotlib.use('Qt5Agg')
-except Exception:
+except Exception:  # silent-ok: optional backend preference; matplotlib keeps its default backend
     pass
 
 import matplotlib.pyplot as plt
@@ -48,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 # Try to import QtCharts for charts
 try:
-    from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis, QDateTimeAxis
+    from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis, QDateTimeAxis  # noqa: F401 - availability probe; the import itself is the check
     CHARTS_AVAILABLE = True
 except ImportError:
     CHARTS_AVAILABLE = False
@@ -134,6 +137,7 @@ class SevenDaysLookaheadTab(QWidget):
     def setup_connections(self):
         self.report_combo.currentIndexChanged.connect(self.on_report_changed)
 
+    @editor_loaded()   # M83: the reset is a load, not a user edit
     def set_current_well(self, well_id):
         # Switching wells invalidates the previously selected report and its
         # loaded rows. Clear them so Well A's lookahead never leaks into the
@@ -913,7 +917,6 @@ class CodeManagementTab(QWidget):
 
                 total_code_hours = data['hours']
                 productive_hours = data['productive_hours']
-                npt_hours = data['npt_hours']
 
                 if total_code_hours and productive_hours is not None:
                     productive_percent = (productive_hours / total_code_hours) * 100
@@ -1895,7 +1898,7 @@ class DrillingParamsTab(QWidget):
                     rop = float(rec.get("ROP (m/hr)"))
                     if np.isfinite(depth) and np.isfinite(rop) and depth >= 0 and rop >= 0:
                         rop_points.append({'depth': depth, 'rop': rop})
-                except (TypeError, ValueError):
+                except (TypeError, ValueError):  # silent-ok: non-numeric point skipped from the ROP curve
                     continue
 
             if rop_points:
@@ -1927,7 +1930,7 @@ class DrillingParamsTab(QWidget):
                                 try:
                                     number = float(val)
                                     return number if np.isfinite(number) else None
-                                except (TypeError, ValueError):
+                                except (TypeError, ValueError):  # silent-ok: try the next candidate column
                                     continue
                         return default
 
@@ -2207,8 +2210,8 @@ class MudParamsTab(QWidget):
                 "Mud Sample MW (PCF)": ('mw', 'Mud Sample MW (PCF)', '#3498db'),
                 "PV (cp)": ('pv', 'PV (cp)', '#e74c3c'),
                 "YP": ('yp', 'YP (lb/100ft²)', '#2ecc71'),
-                "Gel 10s": ('gel_10s', 'Gel 10s', '#f39c12'),
-                "Gel 10m": ('gel_10m', 'Gel 10m', '#9b59b6'),
+                "Gel 10s": ('gel_10s', 'Gel 10s (lb/100ft²)', '#f39c12'),     # M115: canonical unit lb/100ft2
+                "Gel 10m": ('gel_10m', 'Gel 10m (lb/100ft²)', '#9b59b6'),
                 "pH": ('ph', 'pH', '#1abc9c'),
                 "Temperature": ('temp', 'Temperature (°C)', '#e67e22'),
             }
@@ -2581,7 +2584,7 @@ class MaterialInventoryTab(QWidget):
         colors = plt.cm.viridis(range(len(materials)))
         bars = ax.bar(materials, used_vals, color=colors, edgecolor='white')
         ax.set_xlabel("Material", color='white')
-        ax.set_ylabel("Consumed (unit)", color='white')
+        ax.set_ylabel("Consumed (each bar in its material's own unit)", color='white')   # M115: was "(unit)"
         ax.set_title("Material Consumption", color='white', fontsize=12)
         ax.tick_params(axis='x', colors='white', rotation=45)
         ax.tick_params(axis='y', colors='white')
@@ -2611,6 +2614,28 @@ class MaterialInventoryTab(QWidget):
         self.load_data()
 
 # ==================== Main Planning Widget ====================
+def _clear_child_context(tab) -> None:
+    """Drop a sub-tab's section/report so a re-selected well is not still filtered by the old section."""
+    tab = getattr(tab, "_inner", tab)
+    for name in ("current_section_id", "current_report_id"):
+        if hasattr(tab, name):
+            setattr(tab, name, None)
+
+
+def _await_section(tab, well_id, tables) -> None:
+    """Point a section-filtered sub-tab at a new well without loading it; its section load follows.
+
+    Sub-tabs are ``ui.utils.make_scrollable`` wrappers that forward reads and calls to ``_inner``: state must
+    be written on the inner widget, or its section load would run against the previous well.
+    """
+    tab = getattr(tab, "_inner", tab)
+    tab.current_well_id = well_id
+    tab.current_report_id = None
+    tab.current_section_id = None
+    for name in tables:
+        getattr(tab, name).setRowCount(0)
+
+
 class PlanningWidget(DrillTabBase):
     def __init__(self, db_manager=None, parent=None):
         super().__init__("PlanningWidget", db_manager, parent)
@@ -2654,6 +2679,8 @@ class PlanningWidget(DrillTabBase):
         self.drilling_params_tab = DrillingParamsTab(self.db, self)
         self.mud_params_tab = MudParamsTab(self.db, self)
         self.material_inventory_tab = MaterialInventoryTab(self.db, self)
+        from tabs.wellbore_stability_panel import WellboreStabilityPanel     # Phase 9: mud-weight window workspace
+        self.wellbore_stability_tab = WellboreStabilityPanel(self.db, self)
 
 
         self.tab_widget.addTab(self.lookahead_tab, "📅 7 Days Lookahead")
@@ -2664,6 +2691,7 @@ class PlanningWidget(DrillTabBase):
         self.tab_widget.addTab(self.drilling_params_tab, "⚙️ Drilling Params")
         self.tab_widget.addTab(self.mud_params_tab, "🧪 Mud Params")
         self.tab_widget.addTab(self.material_inventory_tab, "📦 Material Inventory")
+        self.tab_widget.addTab(self.wellbore_stability_tab, "🪨 Wellbore Stability")
 
         main_layout.addWidget(self.tab_widget)
 
@@ -2717,6 +2745,8 @@ class PlanningWidget(DrillTabBase):
 
     def on_well_combo_changed(self, index):
         well_id = self.well_combo.currentData()
+        if well_id and well_id != self.current_well_id and self.select_well_from_picker(well_id):
+            return                                          # M124: one well for the whole application
         if well_id:
             self.current_well_id = well_id
             self.load_sections(well_id)
@@ -2760,6 +2790,18 @@ class PlanningWidget(DrillTabBase):
             if self.current_well_id:
                 self.load_mud_data()
 
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.section_combo.blockSignals(True)
+        self.section_combo.clear()
+        self.section_combo.blockSignals(False)
+        # M102: every sub-tab shows its own empty state (cards, labels) and no table keeps a row of the old well.
+        for sub in (self.lookahead_tab, self.npt_tab, self.code_tab, self.milestones_tab):
+            sub.set_current_well(None)
+        self.well_plan_tab.clear_chart()
+        self.wellbore_stability_tab.set_current_well(None)
+        self.reset_context_view(pickers=(self.well_combo,), table_roots=(self,))
+
     def on_well_changed(self, well_id, well_data):
         """Override - sync combo + load data"""
         self.current_well_id = well_id
@@ -2767,26 +2809,35 @@ class PlanningWidget(DrillTabBase):
         self.current_section_id = None
         name = well_data.get("name", str(well_id)) if well_data else str(well_id)
         
-        # Sync combo
-        self.well_combo.blockSignals(True)
-        for i in range(self.well_combo.count()):
-            if self.well_combo.itemData(i) == well_id:
-                self.well_combo.setCurrentIndex(i)
-                break
-        self.well_combo.blockSignals(False)
+        # Sync combo (Phase 1: reloads once for a well created after the picker was filled)
+        self.sync_well_picker(self.well_combo, well_id, self.populate_wells)
         
         # Load sections
         self.load_sections(well_id)
         
-        # Update all sub-tabs
+        # Update all sub-tabs.  M95: during a deferred context apply (first visit after a selection) a pending
+        # section follows immediately and reloads the section-filtered code and plan views, so their
+        # whole-well load (measured ~0.25 s of chart layout + code statistics) is skipped; they are cleared so
+        # the previous well's rows can never be shown if the section step fails.
+        section_follows = self._pending_section is not None and self._pending_section[0] is not None
+        for sub in (self.lookahead_tab, self.npt_tab, self.code_tab, self.milestones_tab, self.well_plan_tab,
+                    self.drilling_params_tab, self.mud_params_tab, self.material_inventory_tab):
+            _clear_child_context(sub)    # a well selection clears section/report (re-selecting the same well too)
         self.lookahead_tab.set_current_well(well_id)
         self.npt_tab.set_current_well(well_id)
-        self.code_tab.set_current_well(well_id)
+        if section_follows:
+            _await_section(self.code_tab, well_id, ("code_table", "status_summary_table"))
+            _await_section(self.well_plan_tab, well_id, ("fact_table", "plan_table"))
+            self.well_plan_tab.clear_chart()
+        else:
+            self.code_tab.set_current_well(well_id)
         self.milestones_tab.set_current_well(well_id)
-        self.well_plan_tab.set_current_well(well_id)
+        if not section_follows:
+            self.well_plan_tab.set_current_well(well_id)
         self.drilling_params_tab.set_current_well(well_id)
         self.mud_params_tab.set_current_well(well_id)
         self.material_inventory_tab.set_current_well(well_id)
+        self.wellbore_stability_tab.set_current_well(well_id, name)
         
         self.status_bar.showMessage(f"Well: {name}", 3000)
         self.current_report_id = None

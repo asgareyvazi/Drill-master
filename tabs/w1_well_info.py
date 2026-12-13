@@ -4,13 +4,16 @@ Well Information Tab - UI and Database (Final Improved Version)
 import logging
 from datetime import datetime
 
-from PySide6.QtWidgets import *
-from PySide6.QtCore import *
-from PySide6.QtGui import *
+from PySide6.QtCore import QDate, QTimer, Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+    QPushButton, QRadioButton, QScrollArea, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+)
 
 # Import utilities
 try:
-    from ui.utils import create_styled_button, show_success_message, show_error_message
+    from ui.utils import create_styled_button, show_success_message, show_error_message, show_warning_message
 except ImportError:
     def create_styled_button(text, color="#0078d4", icon=None, tooltip=""):
         btn = QPushButton(text)
@@ -23,6 +26,9 @@ except ImportError:
 
     def show_error_message(parent, message):
         QMessageBox.critical(parent, "Error", message)
+
+    def show_warning_message(parent, message):
+        QMessageBox.warning(parent, "Warning", message)
 
 from core.editor_state import editor_loaded, editor_saved
 from core.base_tab import DrillTabBase
@@ -57,6 +63,12 @@ class WellInfoTab(DrillTabBase):
         scroll.setWidgetResizable(True)
         container = QWidget()
         layout = QVBoxLayout(container)
+
+        # Phase 2: read-only overview of everything the selected well holds, with status and navigation.
+        from tabs.well_workspace_panel import WellWorkspacePanel
+        navigate = getattr(self.main_window, "open_workspace_target", None)
+        self.workspace_panel = WellWorkspacePanel(self.db, navigate, container)
+        layout.addWidget(self.workspace_panel)
 
         # Well Type
         well_type_group = QGroupBox("Well Type")
@@ -374,6 +386,11 @@ class WellInfoTab(DrillTabBase):
         button_layout.addStretch()
         layout.addLayout(button_layout)
 
+        # M45: documents linked to this well (read-only; links are edited in Documents).
+        from tabs.related_documents import RelatedDocumentsPanel
+        self.related_documents = RelatedDocumentsPanel(self.db, "well", container)
+        layout.addWidget(self.related_documents)
+
         container.setLayout(layout)
         scroll.setWidget(container)
         main_layout.addWidget(scroll)
@@ -631,6 +648,8 @@ class WellInfoTab(DrillTabBase):
             fields = [(key, getattr(self, key)) for key in ("gle_msl", "rte_msl", "gle_rte", "water_depth", "derrick_height", "lta_day", "actual_rig_days", "rig_heading", "kop1", "kop2", "latitude", "longitude", "northing", "easting", "spud_date", "start_hole_date", "rig_move_date", "report_date")]
             fields.extend([(key, self.estimated_depth) for key in ("target_depth", "estimated_final_depth")])
             reset_form_edit_tracking(self, fields)
+            self.related_documents.set_well(well_id)
+            self.workspace_panel.set_well(well_id)
             logger.info(f"Well data loaded successfully for well ID: {well_id}")
             
         except Exception as e:
@@ -803,6 +822,12 @@ class WellInfoTab(DrillTabBase):
                 show_error_message(self, f"Error: {str(e)}")
             return False
         
+    def on_selection_cleared(self):
+        """M83: the selected record no longer exists; show the empty state."""
+        self.current_well = None
+        self.clear_form_fields()
+        self.reset_context_view()
+
     def on_well_changed(self, well_id, well_data):
         """Called externally when well selection changes."""
         if well_id and well_id != (self.current_well.get('id') if self.current_well else None):
@@ -890,6 +915,8 @@ class WellInfoTab(DrillTabBase):
 
     def clear_form_fields(self):
         self.is_loading = True
+        self.related_documents.set_well(None)
+        self.workspace_panel.set_well(None)
         self.well_type_onshore.setChecked(True)
         self.well_name.clear()
         self.well_code.clear()

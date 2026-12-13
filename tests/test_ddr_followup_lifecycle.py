@@ -176,7 +176,8 @@ def test_untouched_widgets_preserve_missingness_and_explicit_zero():
 def test_semantic_scalar_label_does_not_become_measurement():
     from core.excel_intelligence import FieldExtractor, LabelDetector, MergeCellAnalyzer
     from openpyxl import Workbook
-    w = Workbook(); sheet = w.active
+    w = Workbook()
+    sheet = w.active
     sheet.append(["Wind Speed (km/h)", None, "Material Type", 999])
     cells = {(1, c): sheet.cell(1, c).value for c in range(1, 5)}
     extractor = FieldExtractor(cells, MergeCellAnalyzer(sheet), LabelDetector(cells))
@@ -185,7 +186,7 @@ def test_semantic_scalar_label_does_not_become_measurement():
 
 
 def test_real_golden_source_reviews_and_domain_roundtrip(db):
-    path = Path(__file__).resolve().parents[1] / "08-DDR OEOC-208 AZNS-207 2024-Oct-22.xlsx"
+    path = Path(__file__).resolve().parent / "fixtures" / "synthetic_ddr_golden_a.xlsx"
     service = DDRImportService(db, 1)
     extraction, payload = service.extract_file(str(path))
     # Known source density is not discarded by the ReviewItem boundary.
@@ -200,6 +201,9 @@ def test_real_golden_source_reviews_and_domain_roundtrip(db):
     assert header_provenance["source_unit"] == "pcf"
     assert header_provenance["normalized_unit"] == "pcf"
     assert not any(r["canonical_field"] == "mud_report.mw" for r in payload["metadata"]["review_matrix"])
+    from core.ddr_well_identity import CHOOSE_CREATE, make_decision      # M175: explicit target decision
+    payload["metadata"]["well_identity_decision"] = make_decision(
+        service.assess_well_identity(payload["well_info"]), CHOOSE_CREATE, "synthetic workbook of a new well")
     result = service.import_records(payload)
     assert result["failed"] == 0
     rid, wid = result["report_id"], result["well_id"]
@@ -300,7 +304,8 @@ def test_actual_main_window_save_all_method_no_false_success():
 def test_whitespace_does_not_defeat_formula_only_classification():
     from openpyxl import Workbook
     from core.excel_intelligence import DynamicTableExtractor, MergeCellAnalyzer
-    workbook = Workbook(); sheet = workbook.active
+    workbook = Workbook()
+    sheet = workbook.active
     sheet.append(["=1+1", "\n"])
     cells = {(1, 1): "=1+1", (1, 2): "\n"}
     extractor = DynamicTableExtractor(cells, MergeCellAnalyzer(sheet))
@@ -351,7 +356,7 @@ def test_validator_dictionary_issues_propagate_through_save_all():
 @pytest.mark.integration
 def test_actual_golden_lifecycle_save_all_and_clean_replay(tmp_path):
     from tools.certify_ddr_lifecycle import certify_lifecycle
-    workbook = Path(__file__).resolve().parents[1] / "08-DDR OEOC-208 AZNS-207 2024-Oct-22.xlsx"
+    workbook = Path(__file__).resolve().parent / "fixtures" / "synthetic_ddr_golden_a.xlsx"
     if not workbook.is_file():
         pytest.skip("Actual Golden A workbook is unavailable")
     evidence = certify_lifecycle(workbook, tmp_path / "real-a-lifecycle")

@@ -10,7 +10,6 @@ Professional Features:
 - Atomic transaction ready
 """
 
-from pathlib import Path
 import csv
 import re
 import logging
@@ -39,7 +38,12 @@ def csv_to_xlsx(csv_path, output_path):
                 reader = csv.reader(stream)
                 rows = list(reader)
                 if rows:
-                    result = _write_rows(rows, output_path, Path(csv_path).stem)
+                    # A CSV's basename is provenance, not content. Reusing it as
+                    # the workbook sheet title lets generic field mapping treat
+                    # filenames such as "ddr.csv" as semantic report-section
+                    # labels. Keep the worksheet context neutral; the caller
+                    # preserves the original filename separately in source IR.
+                    result = _write_rows(rows, output_path, "Imported")
                     result["encoding"] = encoding
                     result["engine"] = "csv"
                     return result
@@ -138,7 +142,7 @@ def pdf_to_xlsx(pdf_path, output_path):
     try:
         import pytesseract
         from pdf2image import convert_from_path
-        from PIL import Image
+        from PIL import Image  # noqa: F401 - availability probe; the import itself is the check
 
         # Convert PDF pages to images
         images = convert_from_path(str(pdf_path), first_page=1, last_page=5)  # limit to 5 pages for performance
