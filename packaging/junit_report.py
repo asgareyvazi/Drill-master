@@ -14,14 +14,16 @@ quotes the tail of the captured log.
 at most ten ``::error::`` annotations, so a suite with more failures than that
 silently loses detail; this parser keeps one annotation per failure up to the cap
 and always adds a single aggregate annotation plus a Markdown step summary that
-lists every failed test identity.
+lists every failed test identity. Skipped tests are not treated as failures; their
+identities and redacted reasons are emitted as ``::notice::`` annotations, with
+the full list retained in the Markdown summary.
 
 ``--annotate`` reports a build-stage failure, where no machine-readable report
 exists yet: the exception text plus the tail of the build log(s) named on the
 command line, so a packaging failure is identifiable from the check run alone.
 
-Only test identities, exception class names, assertion text, ``file:line``
-locations and build-log text are emitted.  Values that look like credentials are
+Only test identities, skipped-test reasons, exception class names, assertion text,
+``file:line`` locations and build-log text are emitted.  Values that look like credentials are
 redacted so a failing assertion can never publish a password, token or API key
 into the run log, an annotation or the summary artifact.
 """
@@ -208,7 +210,13 @@ def _annotation_file_property(location: str) -> str:
 
 
 def render_annotations(result: dict, limit: int = MAX_ANNOTATIONS) -> list[str]:
-    """One annotation per failure up to the cap, plus an uncapped aggregate."""
+    """Report failures and skipped identities in workflow annotations.
+
+    Failures receive one error annotation each up to the cap, plus an aggregate.
+    Skips are not failures, but their identities and reasons receive notice
+    annotations so a reviewer can distinguish optional/unavailable coverage
+    from tests that actually ran.
+    """
     failures = result.get("failures", [])
     annotations = []
     for item in failures[:limit]:
@@ -235,6 +243,14 @@ def render_annotations(result: dict, limit: int = MAX_ANNOTATIONS) -> list[str]:
         annotations.append("::error " + _escape_data(
             f"Windows regression suite recorded {result['failed']} failure(s) and {result['errors']} error(s) "
             f"across {result['collected']} test(s). Full list: {listed}"))
+    skipped = result.get("skipped_tests", [])
+    for item in skipped[:limit]:
+        identity = redact(item.get("test") or "<unknown test>")
+        reason = redact(item.get("reason") or "no reason recorded")
+        annotations.append(f"::notice title=Skipped test::{_escape_data(f'{identity} — {reason}')}")
+    if len(skipped) > limit:
+        annotations.append("::notice title=Skipped test summary::"
+                           + _escape_data(f"{len(skipped) - limit} additional skipped test(s) are listed in the step summary"))
     return annotations
 
 
@@ -514,7 +530,7 @@ def describe_abort(result: dict, pytest_exit: int | None, pytest_log: Path | Non
     # separate crash annotation carries the marker in full, while the exit code and the verdict are what this
     # note exists to carry.
     for cap in (None, 140, 100, 64, 40):
-        rest = ([f"the crash-marker notice did not fit beside the headline; the crash annotation carries it"]
+        rest = (["the crash-marker notice did not fit beside the headline; the crash annotation carries it"]
                 if trailer[:-1] else [])
         fitted = note_of(headline, state if cap is None else _clipped(state, cap), dropped, *rest, trailer[-1])
         if fitted:

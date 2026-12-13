@@ -156,8 +156,27 @@ def test_skips_are_distinguished_from_failures(tmp_path):
     result = module.parse_report(report)
     assert (result["passed"], result["skipped"], result["failed"], result["errors"]) == (1, 1, 0, 0)
     assert result["skipped_tests"][0]["reason"] == "Qt runtime unavailable: libGL.so.1"
-    assert module.render_annotations(result) == []
+    annotations = module.render_annotations(result)
+    assert annotations == ["::notice title=Skipped test::tests.test_p.test_skip — Qt runtime unavailable: libGL.so.1"]
+    assert "::error" not in annotations[0]
     assert "Skipped: 1" in module.render_summary(result)
+
+
+def test_skip_notices_redact_credentials_and_escape_workflow_syntax(tmp_path):
+    module = _parser()
+    secret = "SkippedCaseCredentialValue"
+    report = _write(tmp_path, (
+        '<testcase classname="tests.test_p" name="test_optional_skip">'
+        f'<skipped message="DRILLMASTER_API_KEY={secret}; unsupported%extension"/>'
+        '</testcase>'
+    ))
+    annotations = module.render_annotations(module.parse_report(report))
+    assert len(annotations) == 1
+    assert annotations[0].startswith("::notice title=Skipped test::")
+    assert secret not in annotations[0]
+    assert "DRILLMASTER_API_KEY=<redacted>" in annotations[0]
+    assert "%25" in annotations[0]
+    assert "\\n" not in annotations[0] and "\\r" not in annotations[0]
 
 
 def test_unreadable_report_is_a_diagnostics_error_not_a_crash(tmp_path):
