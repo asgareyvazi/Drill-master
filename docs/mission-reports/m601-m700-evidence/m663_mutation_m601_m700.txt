@@ -1,0 +1,43 @@
+baseline exit=0 116 passed in 27.27s
+WS-redirect-followed     KILLED    a 301/302/303 is followed and the Basic credentials are sent to the redirect target
+WS-redirect-retried      KILLED    a refused redirect is retried
+WS-default-opener        KILLED    the default urllib opener (redirect follower) is used again
+WS-tls-unverified        KILLED    certificate verification is switched off
+WS-prescan-off           KILLED    the encoding-independent DOCTYPE / ENTITY / depth pass is skipped
+WS-depth-unbounded       KILLED    element nesting is not bounded
+WS-namespace-skipped     KILLED    a data element in a foreign namespace is skipped instead of refused
+WS-integrity-off         KILLED    an impossible inclination reaches the preview
+WS-replay-allowed        KILLED    the same payload can be imported again
+WS-ssrf-literals         KILLED    link-local / unspecified / multicast IP literals are accepted
+OE-closed-end-balance    KILLED    the open-ended balance uses the closed-end displacement
+OE-bore-wall-sign        KILLED    the bore wall moves the wrong way
+OE-by-parts-sign         KILLED    sign error in the integration-by-parts flow rate
+OE-plug-radius           KILLED    bore plug radius tau0 / G instead of 2 tau0 / G
+OE-yield-ignored         KILLED    the annular yield stress is ignored
+OE-no-breakpoints        KILLED    quadrature not split at the plug edges and the zero-stress radius
+OE-bore-exponent         KILLED    bore shear rate exponent n instead of 1/n
+OE-clinging-factor       KILLED    clinging factor missing the factor 2
+OE-gate-annulus-only     KILLED    the laminar gate ignores the bore Reynolds number
+OE-kd-gate               KILLED    the K_d > 0.3 validity of the source's Reynolds number is not enforced
+OE-swab-sign             KILLED    swab reported with the surge sign
+OE-swab-emw              KILLED    swab EMW above the mud weight
+OE-replay-unchecked      KILLED    the replay skips the SHA-256 check
+OE-closed-string-accepted KILLED    a solid (closed) string is evaluated as open-ended
+EC-bipolar-focus         KILLED    wrong bipolar focus position
+EC-scale-factor-rhs      KILLED    source term G h instead of G h^2 (conformal scale factor)
+EC-half-domain-flow      KILLED    the symmetric half of the annulus is not counted in Q
+EC-shear-cross-term      KILLED    the circumferential velocity gradient is left out of the shear rate
+EC-shear-unscaled        KILLED    shear rate not divided by the scale factor
+EC-yield-halved          KILLED    the yield-stress term is halved
+EC-no-richardson         KILLED    the fine-grid value is shown without extrapolation
+EC-error-understated     KILLED    the numerical error estimate is understated
+EC-error-gate-off        KILLED    values are shown whatever the numerical error estimate
+EC-bingham-gate          KILLED    plug-dominated flow beyond the qualified Bingham number is evaluated
+EC-laminar-concentric-shear KILLED    the laminar check uses the concentric wall shear instead of the eccentric gradient
+EC-concentric-accepted   KILLED    E = 0 is not sent to the exact concentric method
+EC-nonconvergence-silent KILLED    an unconverged iteration is returned as a result
+EC-loss-per-length       KILLED    the loss is not multiplied by the declared length
+EC-replay-unchecked      KILLED    the replay skips the SHA-256 check
+
+mutants=39 killed=39 survived_non_equivalent=0 declared_equivalent=0 invalid=0 complete=True seconds=114
+exit 0

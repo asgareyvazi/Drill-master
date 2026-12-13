@@ -1,0 +1,21 @@
+baseline exit=0 53 passed in 10.71s
+WS-redirect-followed     KILLED    a 301/302/303 is followed and the Basic credentials are sent to the redirect target
+WS-redirect-retried      KILLED    a refused redirect is retried
+WS-default-opener        KILLED    the default urllib opener (redirect follower) is used again
+WS-tls-unverified        KILLED    certificate verification is switched off
+OE-closed-end-balance    KILLED    the open-ended balance uses the closed-end displacement
+OE-bore-wall-sign        KILLED    the bore wall moves the wrong way
+OE-by-parts-sign         KILLED    sign error in the integration-by-parts flow rate
+OE-plug-radius           KILLED    bore plug radius tau0 / G instead of 2 tau0 / G
+OE-yield-ignored         KILLED    the annular yield stress is ignored
+OE-no-breakpoints        KILLED    quadrature not split at the plug edges and the zero-stress radius
+OE-bore-exponent         KILLED    bore shear rate exponent n instead of 1/n
+OE-clinging-factor       KILLED    clinging factor missing the factor 2
+OE-gate-annulus-only     KILLED    the laminar gate ignores the bore Reynolds number
+OE-kd-gate               KILLED    the K_d > 0.3 validity of the source's Reynolds number is not enforced
+OE-swab-sign             KILLED    swab reported with the surge sign
+OE-swab-emw              KILLED    swab EMW above the mud weight
+OE-replay-unchecked      KILLED    the replay skips the SHA-256 check
+OE-closed-string-accepted KILLED    a solid (closed) string is evaluated as open-ended
+
+mutants=18 killed=18 survived_non_equivalent=0 declared_equivalent=0 invalid=0 complete=True seconds=35

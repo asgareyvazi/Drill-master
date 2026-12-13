@@ -281,6 +281,28 @@ class UnitManager:
         return u
 
     @classmethod
+    def _resolve_unit_key(cls, units: Dict[str, Tuple[float, float]], unit: str) -> Optional[str]:
+        """Return the real key of ``units`` that ``unit`` refers to, or ``None``.
+
+        The table is keyed by human-written unit strings (``ft_lbf``, ``kPa``,
+        ``kg_m3``).  ``normalize`` strips underscores and case, so the
+        normalised form of such a key is *not* itself a key.  Resolving must
+        therefore keep the original key, never the normalised text, otherwise
+        indexing the table raises KeyError.  Torque is the clearest case: its
+        canonical unit ``ft_lbf`` normalises to ``ftlbf``, which no table
+        contains.
+        """
+        if unit in units:
+            return unit
+        target = cls.normalize(unit)
+        if target in units:
+            return target
+        for key in units:
+            if cls.normalize(key) == target:
+                return key
+        return None
+
+    @classmethod
     def _lookup_units(cls, quantity: str):
         q = cls.normalize(quantity)
         # Try exact, then aliases
@@ -348,30 +370,23 @@ class UnitManager:
             if from_norm == "" and to_norm == "":
                 return float(value)
 
-            # For empty from/to, try to find original
-            if from_norm not in units:
-                # Try to find with original case-insensitive search
-                for k in units.keys():
-                    if cls.normalize(k) == from_norm:
-                        from_norm = cls.normalize(k)
-                        break
-                else:
-                    raise ValueError(f"Unsupported from_unit: {from_unit} for {quantity}")
+            # Resolve both sides to the *real* table key.  Keeping the
+            # normalised text here used to raise KeyError for every key with an
+            # underscore, which escaped the documented ValueError contract.
+            from_key = cls._resolve_unit_key(units, from_unit)
+            if from_key is None:
+                raise ValueError(f"Unsupported from_unit: {from_unit} for {quantity}")
 
-            if to_norm not in units:
-                for k in units.keys():
-                    if cls.normalize(k) == to_norm:
-                        to_norm = cls.normalize(k)
-                        break
-                else:
-                    raise ValueError(f"Unsupported to_unit: {to_unit} for {quantity}")
+            to_key = cls._resolve_unit_key(units, to_unit)
+            if to_key is None:
+                raise ValueError(f"Unsupported to_unit: {to_unit} for {quantity}")
 
-            factor_from, offset_from = units[from_norm]
+            factor_from, offset_from = units[from_key]
             base = float(value) * factor_from + offset_from
-            factor_to, offset_to = units[to_norm]
+            factor_to, offset_to = units[to_key]
             return (base - offset_to) / factor_to
 
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, KeyError) as exc:
             # Do not invent - propagate as unsupported
             raise ValueError(f"Unit conversion failed: {quantity} {from_unit}->{to_unit}: {exc}") from exc
 

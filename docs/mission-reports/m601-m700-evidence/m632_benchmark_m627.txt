@@ -1,0 +1,15 @@
+M632 benchmark — tools/quality/benchmark_m627_hb_eccentric.py (SYNTHETIC; expected values independent of the engine)
+Command: PYTHONPATH=. python tools/quality/benchmark_m627_hb_eccentric.py --json <out>  (Linux sandbox, 2 CPUs; timings reported, not compared)
+
+PASS  N1 Newtonian 5 / 8.5 in, E 0.3         rel 6.15e-07 (tol 1e-05)  28 ms
+PASS  N2 Newtonian 5 / 8.5 in, E 0.9         rel 8.58e-07 (tol 1e-05)  31 ms
+PASS  N3 Newtonian 3.5 / 6 in, E 0.6         rel 7.44e-07 (tol 1e-05)  29 ms
+PASS  N4 Newtonian 7 / 12.5 in, E 0.95       rel 9.35e-07 (tol 1e-05)  30 ms
+PASS  X1 E 0.01 HB vs M538                   rel 6.16e-05 (tol 5e-04)  693 ms
+PASS  X2 E 0.01 PL vs M538                   rel 9.39e-05 (tol 5e-04)  298 ms
+PASS  X3 E 0.01 Bingham vs M538              rel 2.58e-04 (tol 5e-04)  2741 ms
+PASS  P1 power-law scale law, E 0.5          rel 4.88e-15 (tol 1e-08)  373 ms
+PASS  L1 narrow-gap HB lubrication, E 0.5    rel 3.95e-04 (tol 1e-02)  239 ms
+PASS  R1 regularisation M_REG 1e2/1e3/1e4: G = 377.882, 378.11, 378.124 Pa/m; declared vs 1e4 3.58e-05 (tol 5e-03), 1.7 s
+PASS  G1 three-grid check (HB n 0.2, E 0.95): shown vs 3-grid 4.99e-05 < estimate 2.48e-03; observed order 2.05, 4.2 s
+M627 HB eccentric annulus benchmark: 11/11 passed

@@ -742,3 +742,4 @@ class DocumentLibrary:
         if self._index is not None:
             self._index.close()
             self._index = None
+

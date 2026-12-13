@@ -1435,3 +1435,4 @@ Report: `docs/mission-reports/M361_M400_INTEGRATED_ENGINEERING_COMPLETION_REPORT
 | M1–M400 traceability ledger (M403) | DOCUMENTED ONLY (generated) | `M403_TRACEABILITY_LEDGER_M1_M400.md`; directives UNAVAILABLE IN REPOSITORY |
 | Mutant audit: first killing test per mutant (M411) | IMPLEMENTED — NOT UI-INTEGRATED (developer tooling) | `tools/quality/mutant_audit_m411.py`; `m411_mutant_audit.md` |
 | Independent benchmarks M412 (30 cases + 6 status checks) | IMPLEMENTED — NOT UI-INTEGRATED (developer tooling) | `tools/quality/benchmark_m412.py`, `m412_benchmarks.txt` |
+

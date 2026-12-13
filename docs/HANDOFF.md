@@ -1,8 +1,18 @@
-# Sprint Handoff — Qt Runtime Blocker
+# Sprint Handoff — Qt Runtime Blocker and Remote Reconciliation
 
-## Stop reason
+## Current state
 
-The full-product sprint stopped at Step 0 after documented unblock attempts. PySide6 cannot import `QtGui` because the sandbox lacks `libGL.so.1`; `ldd` also reports missing `libEGL.so.1`, `libxkbcommon.so.0`, and `libdbus-1.so.3`. A full `pytest` invocation exits during plugin configuration before collection. This is an environment blocker; no GUI or product gate is claimed passed.
+The local full-suite run remains blocked at Step 0: PySide6 cannot import `QtGui` because the sandbox lacks `libGL.so.1`; `ldd` also reports missing `libEGL.so.1`, `libxkbcommon.so.0`, and `libdbus-1.so.3`. A full `pytest` invocation exits during plugin configuration before collection. No GUI acceptance or screenshot review is claimed.
+
+The branch histories have now been reconciled in an in-progress, conflict-resolved merge of local checkpoint `1d9075b` and remote `e7e7343` (the latter is the merge's second parent). The integration commit is not yet created or pushed. The 16 merge-conflict paths were reviewed, all 79 audit evidence files that the older local snapshot had deleted were restored, and the resulting working tree has zero deletions relative to the fetched remote. `AGENTS.md` and `PRODUCT_SCOPE.md` are now present in the merge result. No branch switch, force-push, or PR merge occurred.
+
+Available non-Qt evidence on the current merge result:
+
+- `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -o addopts='' -q tests/test_import_router.py tests/test_ddr_import_pipeline.py tests/test_database_migration_acceptance.py tests/test_wellbore_ownership_integrity.py tests/test_professional_export_nested_report_info.py` — **37 passed in 10.92s**. This is a targeted, non-Qt subset only; it is not the full suite or G0 acceptance.
+- `.venv/bin/ruff check` over the changed Python modules/tests — **All checks passed**.
+- `git diff --check` and `git diff origin/arena/72010272-drill-master --check` — clean; zero new dependency/requirements changes and zero file deletions relative to fetched remote. `git diff --cached --check` reports whitespace only in historical audit/log artifacts that exist unchanged on fetched `origin` (captured terminal output/CSV evidence); they were preserved rather than reformatted.
+
+A remote Linux CI workflow (`.github/workflows/ci.yml`) installs actual Qt system libraries and can run the full source release suite after the integration commit is pushed. That is an alternate verification route for tests, but it will not itself satisfy the requested visual screenshot inspection unless screenshot artifacts are produced and reviewed.
 
 ## Exact baseline
 
@@ -24,6 +34,13 @@ Result: exit code 3; **0 collected, 0 passed, 0 failed, 0 skipped**. Pytest's `p
 6. A venv was recreated from the locked runtime requirements and test-only packages; it is ignored and not part of the product diff. Offscreen Qt import still fails.
 
 Do not create a fake `libGL.so.1`, symlink an unrelated renderer, disable Qt tests, or treat screenshots as verified. Provide a Linux runner/container with the actual shared libraries and Xvfb (or working offscreen support), or make a supported apt mirror reachable. Then verify `ldconfig -p` resolves the needed libraries and that a real QWidget can be created, grabbed, and visually inspected before restarting the sprint.
+
+## Immediate safe continuation
+
+1. Finish the already-resolved merge by reviewing `git diff origin/arena/72010272-drill-master`, stage the two updated reports, and commit a reconciliation checkpoint on the current Arena branch. Confirm `git merge-base --is-ancestor origin/arena/72010272-drill-master HEAD` before a normal `git push origin arena/72010272-drill-master`; never force-push.
+2. After push, inspect the exact-SHA Linux Source release-gate run. Its workflow installs real Qt libraries, runs the complete source suite on Python 3.11–3.13 and checks the wheel. Record each exact status/result; do not treat this as screenshot inspection.
+3. If the remote run fails, inspect the failing test/log and repair only the highest-impact product defect, add a regression, rerun locally where possible and in CI, then commit. If it succeeds, still arrange a real headless GUI screenshot artifact and visually inspect it before claiming G0.
+4. Do not open a PR or claim a gate checkpoint until G0 is actually satisfied. Do not merge any PR.
 
 ## Next steps after Qt is available
 

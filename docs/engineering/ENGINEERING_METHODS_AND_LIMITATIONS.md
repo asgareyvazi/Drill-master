@@ -314,3 +314,4 @@ Four calculation-case services were added. The method catalogue now has 66 entri
   - **Validation.** The eight fields are checked against the stored IADC code set, with bit-type gating.
   - **Trend.** Saved grades of a well, ordered by depth out.
   - **Not implemented.** Remaining-life or wear prediction (`BIT_DULL_GRADE_RECORD_NOTE_M427.md`).
+

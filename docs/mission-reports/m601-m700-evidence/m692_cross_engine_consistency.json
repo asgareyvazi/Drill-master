@@ -1,0 +1,69 @@
+{
+  "all_pass": true,
+  "case": {
+    "a_m": 0.0635,
+    "b_m": 0.108,
+    "k_pa_sn": 0.287,
+    "n": 0.6,
+    "q_m3_s": 0.02,
+    "tau0_pa": 3.83
+  },
+  "checks": [
+    {
+      "id": "R-1",
+      "m538_pa_m": 471.16704835789056,
+      "m627_pa_m": 471.1363293644917,
+      "pass": true,
+      "rel_diff": 6.519766928936299e-05,
+      "relation": "M627 (e -> 0) equals M538",
+      "tolerance": 0.0003
+    },
+    {
+      "eccentricity_fraction": [
+        0.25,
+        0.5,
+        0.75
+      ],
+      "id": "R-2",
+      "m627_pa_m": [
+        443.28989217398174,
+        378.11042541798787,
+        317.21100882736187
+      ],
+      "pass": true,
+      "ratio_to_m538": [
+        0.9408338161994432,
+        0.8024975998125861,
+        0.6732453169908726
+      ],
+      "relation": "M627 gradient falls with eccentricity, below M538"
+    },
+    {
+      "id": "R-3",
+      "m416_psi_ft": 0.11054333250379923,
+      "m538_psi_ft": 0.11052640893768736,
+      "pass": true,
+      "rel_diff": 0.00015309440857758094,
+      "relation": "M538 = M416 in the narrow laminar range (kappa 0.9)",
+      "tolerance": 0.001
+    },
+    {
+      "id": "R-4",
+      "m538_m3_s": 0.30627228907458576,
+      "m617_m3_s": 0.3062722890744594,
+      "pass": true,
+      "rel_diff": 4.1255887595070817e-13,
+      "relation": "M617 stationary-wall annulus = M538 flow at the same gradient",
+      "tolerance": 1e-09
+    },
+    {
+      "closed_pa_m": 390.36353745379733,
+      "id": "R-5",
+      "open_pa_m": 297.0229584902868,
+      "pass": true,
+      "relation": "M617 open-ended gradient < closed-ended gradient"
+    }
+  ],
+  "note": "Model-internal limits and orderings on SYNTHETIC inputs; not field or experimental validation.",
+  "version": "M692 cross-engine consistency v1"
+}

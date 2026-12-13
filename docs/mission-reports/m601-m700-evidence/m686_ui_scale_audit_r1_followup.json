@@ -1,0 +1,51 @@
+{
+  "base_font_pt": 9.0,
+  "family": "Sans Serif",
+  "note": "Linux offscreen font metrics; Windows Segoe UI is wider. Audit only - no budget enforced.",
+  "reference_screen_px": 1920,
+  "version": "M686 UI scale audit v1",
+  "widths": {
+    "m352:calculation_history": {
+      "1.0x_px": 888,
+      "1.8x_px": 1466,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.651
+    },
+    "m352:knowledge_assistant": {
+      "1.0x_px": 883,
+      "1.8x_px": 1275,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.444
+    },
+    "m352:well_architecture_panel": {
+      "1.0x_px": 805,
+      "1.8x_px": 1333,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.656
+    },
+    "w13_case_bar_toolbar": {
+      "1.0x_px": 866,
+      "1.8x_px": 1178,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.36
+    },
+    "w13_finder_toolbar": {
+      "1.0x_px": 224,
+      "1.8x_px": 378,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.688
+    },
+    "w13_tab": {
+      "1.0x_px": 992,
+      "1.8x_px": 1685,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.699
+    },
+    "w14_program_dialog": {
+      "1.0x_px": 1044,
+      "1.8x_px": 1769,
+      "exceeds_reference_at_1.8x": false,
+      "growth": 1.694
+    }
+  }
+}

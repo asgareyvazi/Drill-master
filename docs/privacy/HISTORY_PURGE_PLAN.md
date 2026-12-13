@@ -263,3 +263,4 @@ Operator checklist (owner, in this order):
        drop cached views and the `refs/pull/2-4/head` objects.
 9. [ ] Fresh clone re-verified; collaborators re-clone; CI re-run on the new
        tips; dated note that pre-rewrite SHAs in `docs/audits/` no longer resolve.
+

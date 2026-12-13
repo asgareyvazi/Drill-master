@@ -1,0 +1,11 @@
+PASS  N1 Newtonian 5 in DP / 8.5 in      rel 9.33e-15 (tol 1e-10)  2 ms
+PASS  N2 Newtonian 3.5 in / 6 in         rel 6.66e-15 (tol 1e-10)  4 ms
+PASS  N3 Newtonian thick wall            rel 8.10e-14 (tol 1e-10)  3 ms
+PASS  N4 Newtonian 7 in / 12.5 in        rel 1.46e-13 (tol 1e-10)  8 ms
+PASS  C1 Newtonian closed-end limit      rel 1.62e-14 (tol 1e-10)  6 ms
+PASS  C2 Newtonian closed-end limit      rel 1.24e-14 (tol 1e-10)  4 ms
+PASS  X1 stationary wall vs M538 (HB)    rel 1.40e-12 (tol 1e-10)  3 ms
+PASS  X2 stationary wall vs M538 (PL)    rel 6.66e-15 (tol 1e-10)  3 ms
+PASS  X3 stationary wall vs M538 (BP)    rel 2.97e-13 (tol 1e-10)  3 ms
+PASS  H  He 2016 input grid invariants: 32 cases, 0 with the bore locked by the yield stress (= closed-end), 2.6 s
+M617 open-ended surge benchmark: 10/10 passed

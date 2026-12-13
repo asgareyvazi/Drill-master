@@ -1,0 +1,10 @@
+M649 Erge transcription audit — tools/quality/erge_correlation_audit_m649.py (not a primary-paper verification)
+Command: PYTHONPATH=. python tools/quality/erge_correlation_audit_m649.py
+
+grid 90000 points (0.1 < n' < 1, 0.3 <= kappa <= 0.99)
+retyped vs M416 transition_band: max relative difference 0.0e+00
+inside the fitted Re2 range 0.15 < n' < 0.4: Re2/Re1 in [1.839, 3.883], inverted cells 0
+outside it: 6841 inverted cells (Re2 <= Re1), lowest n' 0.8998; M416 refuses Re_G >= Re1 there (necessary, not only conservative)
+Re1 monotone in n': True; kappa factor min 1.3327 (> 0)
+n' = 1, kappa = 0.5: Re1 3059.2, Re2 2900.0 (inverted; outside the fitted range)
+M649 Erge transcription audit: PASS

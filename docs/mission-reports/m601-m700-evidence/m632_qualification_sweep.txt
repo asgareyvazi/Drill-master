@@ -1,0 +1,16 @@
+M632 qualification sweep — m627.hb_annulus_eccentric (SYNTHETIC inputs; Linux sandbox, 2 CPUs)
+Script: scratch sweep (not committed); every case is a call of core.hydraulics_hb_eccentric.evaluate().
+Grid: (hole, OD) in {(8.5, 5.0), (12.25, 2.45), (6.0, 5.4)} in x E {0.01, 0.5, 0.95} x n {0.2, 0.5, 1.0}
+      x tau0 {0, 3, 15} lbf/100ft2 x K {0.05, 0.3, 1.5} lbf.s^n/100ft2 x Q {100, 600} gpm; 10 ppg; 1000 ft = 486 cases.
+Counted refusals: 'Bingham number' (Bn > 30) and 'numerical solution' (no convergence in 800 Picard steps).
+All other cases: COMPUTED, or NOT ASSESSED as turbulent (Re_G >= Re1); the split was not recorded.
+Measured after the final gates (N_RANGE 0.2-1, BN_MAX 30, ERROR_LIMIT 2e-2, PICARD_TOL 1e-7, Anderson depth 5).
+
+total 363.1 slowest 8.82 {'hole_id_in': 8.5, 'pipe_od_in': 5.0, 'eccentricity_ratio': 0.01, 'length_ft': 1000, 'flow_rate_gpm': 600.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 3.0, 'k_lbf_sn_100ft2': 0.05, 'n_index': 0.2}
+worst err (0.017968784011416352, {'hole_id_in': 12.25, 'pipe_od_in': 2.45, 'eccentricity_ratio': 0.95, 'length_ft': 1000, 'flow_rate_gpm': 600.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 15.0, 'k_lbf_sn_100ft2': 0.3, 'n_index': 0.2})
+bad 53 Counter({'Bingham number': 48, 'numerical solution': 5})
+({'hole_id_in': 8.5, 'pipe_od_in': 5.0, 'eccentricity_ratio': 0.01, 'length_ft': 1000, 'flow_rate_gpm': 600.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 3.0, 'k_lbf_sn_100ft2': 0.05, 'n_index': 0.2}, 'numerical solution failed: the Picard iteration did not converge in 800 steps')
+({'hole_id_in': 12.25, 'pipe_od_in': 2.45, 'eccentricity_ratio': 0.5, 'length_ft': 1000, 'flow_rate_gpm': 600.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 15.0, 'k_lbf_sn_100ft2': 0.3, 'n_index': 0.2}, 'numerical solution failed: the Picard iteration did not converge in 800 steps')
+({'hole_id_in': 6.0, 'pipe_od_in': 5.4, 'eccentricity_ratio': 0.01, 'length_ft': 1000, 'flow_rate_gpm': 600.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 15.0, 'k_lbf_sn_100ft2': 0.3, 'n_index': 0.2}, 'numerical solution failed: the Picard iteration did not converge in 800 steps')
+({'hole_id_in': 6.0, 'pipe_od_in': 5.4, 'eccentricity_ratio': 0.01, 'length_ft': 1000, 'flow_rate_gpm': 100.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 15.0, 'k_lbf_sn_100ft2': 1.5, 'n_index': 0.2}, 'numerical solution failed: the Picard iteration did not converge in 800 steps')
+({'hole_id_in': 6.0, 'pipe_od_in': 5.4, 'eccentricity_ratio': 0.01, 'length_ft': 1000, 'flow_rate_gpm': 100.0, 'density_ppg': 10, 'tau0_lbf_100ft2': 15.0, 'k_lbf_sn_100ft2': 0.05, 'n_index': 0.5}, 'numerical solution failed: the Picard iteration did not converge in 800 steps')
