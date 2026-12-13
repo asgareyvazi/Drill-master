@@ -82,24 +82,30 @@ class ProcedureProgramDialog(QDialog):
             b.clicked.connect(slot)
             steps.addWidget(b)
         right.addLayout(steps)
-        refs = QHBoxLayout()
         self.case_combo = QComboBox()
         self.add_ref_btn = QPushButton("Link case to step")
         self.add_ref_btn.clicked.connect(self.link_case)
-        self.guided_draft_btn = QPushButton("Guided draft from selected case…")
+        self.guided_draft_btn = QPushButton("Guided draft…")
         self.guided_draft_btn.setToolTip(
-            "Create a review-only draft for this well from a CURRENT saved engineering case. No setpoints or "
-            "operational sequence are generated.")
+            "Create a review-only screening draft for this well from the selected CURRENT saved engineering case. "
+            "No setpoints or operational sequence are generated.")
         self.guided_draft_btn.clicked.connect(self.draft_from_selected_case)
-        refs.addWidget(QLabel("Calculation case of this well:"))
-        refs.addWidget(self.case_combo, 1)
-        refs.addWidget(self.add_ref_btn)
-        refs.addWidget(self.guided_draft_btn)
-        self.update_refs_btn = QPushButton("Update stale references...")
+        self.update_refs_btn = QPushButton("Update stale refs…")
         self.update_refs_btn.setToolTip("Replace references to superseded calculations with the current case of this "
                                         "well (you confirm each change; save a revision to keep it)")
         self.update_refs_btn.clicked.connect(self.update_stale_references)
-        refs.addWidget(self.update_refs_btn)
+        self.add_ref_btn.setText("Link case")
+        self.add_ref_btn.setToolTip("Link the selected saved engineering case to the current step.")
+
+        # Keep the selection and actions responsive at large font scales: the old single-row toolbar made the
+        # minimum dialog width the sum of several long labels and buttons. Full explanations remain in tooltips.
+        refs = QGridLayout()
+        refs.addWidget(QLabel("Saved case:"), 0, 0)
+        refs.addWidget(self.case_combo, 0, 1, 1, 2)
+        refs.addWidget(self.add_ref_btn, 1, 0)
+        refs.addWidget(self.guided_draft_btn, 1, 1)
+        refs.addWidget(self.update_refs_btn, 1, 2)
+        refs.setColumnStretch(1, 1)
         right.addLayout(refs)
         flow = QHBoxLayout()
         self.save_btn = QPushButton("Save revision")

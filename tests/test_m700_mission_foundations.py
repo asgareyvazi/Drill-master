@@ -179,6 +179,8 @@ def test_w14_guided_draft_links_only_current_case_and_never_generates_setpoints(
                              content["steps"][0]["caution"], *content["hse"],
                              *(item["item"] for item in content["checklist"])])
         assert "no operating value was copied or inferred" in all_text.casefold()
+        caution = content["steps"][0]["caution"].casefold()
+        assert "review-only screening" in caution and "source freshness" in caution
         assert f"{result['base']['spp_psi']:.1f}" not in all_text
         ready = pp.readiness(db, well_id, content)
         assert any("review-only, not an operational sequence" in issue for issue in ready["blocking"])

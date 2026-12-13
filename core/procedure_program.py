@@ -328,8 +328,8 @@ def content_from_engineering_cases(db, well_id: int, case_ids, *, title: Optiona
                  "well-level scope; no wellbore is recorded")
         label = assessment.get("label") or "method label not declared"
         freshness = assessment.get("source_freshness") or "NOT ASSESSED"
-        caution = (f"Review only. {label}; source freshness {freshness}. No operating value was copied or inferred. "
-                   "Confirm this case's applicability and limits before use.")
+        caution = (f"Review-only screening. {label}; source freshness {freshness}. No operating value was copied or "
+                   "inferred. Confirm this case's applicability and limits before use.")
         activity = (f"Review saved engineering case #{case['id']}: {case['name']} "
                     f"({case['method']} {case['method_version']}) — {scope}.")
         content["steps"].append(new_step(activity, phase=GUIDED_DRAFT_PHASE, caution=caution,

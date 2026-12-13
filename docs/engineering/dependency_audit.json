@@ -1807,7 +1807,7 @@
    "file": "core/document_import.py",
    "guarded": true,
    "lines": [
-    141
+    145
    ],
    "module": "PIL"
   },
@@ -1944,9 +1944,9 @@
    "file": "core/professional_export.py",
    "guarded": true,
    "lines": [
-    587,
-    588,
-    589
+    589,
+    590,
+    591
    ],
    "module": "PySide6"
   },
@@ -2939,8 +2939,8 @@
    "file": "core/document_import.py",
    "guarded": true,
    "lines": [
-    68,
-    226
+    72,
+    230
    ],
    "module": "camelot"
   },
@@ -2965,8 +2965,8 @@
    "file": "core/document_import.py",
    "guarded": true,
    "lines": [
-    94,
-    240
+    98,
+    244
    ],
    "module": "fitz"
   },
@@ -3178,7 +3178,7 @@
    "file": "core/document_import.py",
    "guarded": false,
    "lines": [
-    23
+    22
    ],
    "module": "openpyxl"
   },
@@ -3186,7 +3186,7 @@
    "file": "core/import_ir.py",
    "guarded": true,
    "lines": [
-    485
+    486
    ],
    "module": "openpyxl"
   },
@@ -3320,7 +3320,7 @@
    "file": "core/document_import.py",
    "guarded": true,
    "lines": [
-    140
+    144
    ],
    "module": "pdf2image"
   },
@@ -3369,7 +3369,7 @@
    "file": "core/document_import.py",
    "guarded": true,
    "lines": [
-    139
+    143
    ],
    "module": "pytesseract"
   },
@@ -3461,18 +3461,18 @@
     43,
     44,
     628,
-    671,
-    3270,
+    672,
     3271,
-    4001,
-    4514,
-    5128,
-    3846,
-    3312,
-    8108,
-    6466,
-    6513,
-    6695
+    3272,
+    4002,
+    4515,
+    5129,
+    3847,
+    3313,
+    8109,
+    6467,
+    6514,
+    6696
    ],
    "module": "sqlalchemy"
   },

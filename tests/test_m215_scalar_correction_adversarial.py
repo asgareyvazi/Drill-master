@@ -68,10 +68,20 @@ def test_target_record_deleted_after_the_preview_is_refused(imported):  # noqa: 
 
 
 def _move_report(db, report_id, well_id):
-    """A raw writer moves the report (the ORM ownership listener would refuse it - this is the adversarial case)."""
+    """Simulate a legacy/tampered DB move so the correction service's defense-in-depth is exercised.
+
+    Normal raw SQL is stopped by the SQLite ownership trigger. This adversarial fixture deliberately removes that
+    trigger for the single update, then restores its exact current definition before the service is called.
+    """
     import sqlite3
+    from core.storage_guards import trigger_statements
+
+    triggers = trigger_statements()
+    name = next(name for name in triggers if name.startswith("trg_daily_report_ownership_update_v"))
     with sqlite3.connect(db.db_path) as connection:
+        connection.execute(f'DROP TRIGGER IF EXISTS "{name}"')
         connection.execute("UPDATE daily_reports SET well_id = ? WHERE id = ?", (well_id, report_id))
+        connection.execute(triggers[name])
 
 
 def test_a_report_moved_to_another_well_after_the_preview_is_refused(imported):  # noqa: F811

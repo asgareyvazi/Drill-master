@@ -23,7 +23,10 @@ def test_audit_measures_every_target_at_both_scales_and_restores_the_font():
                                      "m352:calculation_history"}
     for name, row in report["widths"].items():
         assert 0 < row["1.0x_px"] <= row["1.8x_px"], name
-    assert report["widths"]["w14_program_dialog"]["exceeds_reference_at_1.8x"] is False
+    dialog = report["widths"]["w14_program_dialog"]
+    assert dialog["exceeds_reference_at_1.8x"] is False, (
+        f"W14 dialog is {dialog['1.8x_px']} px at 1.8x; reference is {report['reference_screen_px']} px"
+    )
     assert "no budget enforced" in report["note"]
 
 

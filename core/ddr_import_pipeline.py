@@ -284,7 +284,7 @@ def _extract_workbook(extract_file, workbook_path, *, limits, source_file=None):
                 parameter.name == "source_file" or parameter.kind == inspect.Parameter.VAR_KEYWORD
                 for parameter in parameters
             )
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # silent-ok: uninspectable extractors use the legacy call signature
             accepts_source_file = False
         if accepts_source_file:
             kwargs["source_file"] = str(source_file)

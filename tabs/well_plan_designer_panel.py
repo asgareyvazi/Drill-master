@@ -276,7 +276,7 @@ class WellPlanDesignerPanel(QWidget):
             return False
         try:
             return self.current_inputs() == plan.get("inputs")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # silent-ok: invalid editor values cannot authorize interpolation
             return False
 
     def _refresh_interpolation_action(self) -> None:

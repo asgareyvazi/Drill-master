@@ -51,6 +51,7 @@
      "core/engineering/core.py": 7,
      "core/engineering/engines/trajectory.py": 6,
      "core/hydraulics_engine.py": 1,
+     "core/hydraulics_workflow.py": 1,
      "core/professional_export.py": 1,
      "core/report_engine.py": 2,
      "core/survey_revisions.py": 1,
@@ -68,7 +69,7 @@
      "tabs/w6_Trajectory_Widget.py": 1,
      "tabs/well_plan_designer_panel.py": 7
     },
-    "uses": 73
+    "uses": 74
    }
   },
   "temperature unit": {
