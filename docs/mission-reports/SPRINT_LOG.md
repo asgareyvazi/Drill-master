@@ -102,3 +102,8 @@ Full-suite baseline run: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -
   - Job `windows-release`: success (30m55s)
   - Annotation evidence: `tests=1897/1901 lifecycle=PASS signing=UNSIGNED` (4 expected skips: POSIX descriptor-count, non-Windows lifecycle refusal test, POSIX log-object-type test, Windows bundle not available in this environment). M52 stress: 5/5 fresh interpreters PASS, 0 new dumps. Installer + portable zip produced and byte-verified.
   - Still UNSIGNED; no operator acceptance; no published release.
+
+### External reference repos reviewed (user-provided list, 2026-12-14)
+License-checked (API): welltrajconvert=MIT, kill-sheet=MIT, cement-calc=MIT, npt-cost=MIT, wellpath=MIT, Directional-Well-Planner=MIT, wellArchitectureDesign=MIT, geoharkat/welltraj=MIT, welleng=Apache-2.0, wellbrief=Apache-2.0, torque_drag=LGPL-3.0 (package-only, no copy), pwptemp=LGPL-3.0 (package-only, no copy). Several others in the list showed NOASSERTION/unknown license (not copyable).
+
+Decision: no code copied. DrillMaster already has in-house canonical implementations for trajectory, kill sheet, cement, torque/drag, mud, NPT, well architecture. The MIT/Apache references were reviewed for ideas only; no safe high-confidence engine change was identified that justified regression risk without GUI/real-data validation. Any future adoption must preserve license/copyright and respect AGENTS scope/dependency rules.
