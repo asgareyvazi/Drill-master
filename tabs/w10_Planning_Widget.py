@@ -453,11 +453,9 @@ class NPTReportTab(QWidget):
             return
         session = self.db.create_session()
         try:
-            data = self.get_npt_data(
-                session,
-                report_id=self.current_report_id,
-                section_id=self.current_section_id 
-            )
+            # Cumulative well-level view (matches the "Whole-Well Aggregate" label and
+            # avoids duplicating per-section/per-report NPT entry workflows).
+            data = self.get_npt_data(session)
             # بررسی کنیم که ویجت‌ها هنوز وجود دارند
             if not self.isVisible():
                 return

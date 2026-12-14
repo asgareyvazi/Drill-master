@@ -1546,15 +1546,18 @@ class DDRImportService:
         """
         import re
         from datetime import date
-        name = Path(str(source_name or "")).name
-        # Prefer an unambiguous ISO date.
-        m = re.search(r"(?<!\d)(20\d{2})[-_](\d{2})[-_](\d{2})(?!\d)", name)
-        if not m:
-            return None
-        try:
-            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
-        except ValueError:
-            return None
+        raw = str(source_name or "")
+        # Prefer the basename; fall back to full path if basename has no date.
+        candidates = [Path(raw).name, raw]
+        for name in candidates:
+            m = re.search(r"(?<!\d)(20\d{2})[-_](\d{2})[-_](\d{2})(?!\d)", name)
+            if not m:
+                continue
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+            except ValueError:
+                continue
+        return None
 
     def _apply_filename_report_date_fallback(self, extracted: dict, review_rows: list, *, source_name: str) -> None:
         """Fill missing daily_report.report_date from filename as explicit fallback.

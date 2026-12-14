@@ -1654,10 +1654,12 @@ class ExcelImportDialog(QDialog, DDRImportService):
                 if parse_result is not None and parse_result.success:
                     parse_result.cleanup()
 
+        failed_block = "\n".join(f"  - {x}" for x in failed_files[:10]) or "  - none"
+        success_block = "\n".join(f"  - {x}" for x in successful_files[:10]) or "  - none"
         summary_text = (
             f"Batch completed: {len(files)} files\n"
-            f"✅ Successful: {len(successful_files)} - {', '.join(successful_files[:5])}\n"
-            f"❌ Failed: {len(failed_files)} - {'; '.join(failed_files[:5])}"
+            f"✅ Successful: {len(successful_files)}\n{success_block}\n"
+            f"❌ Failed: {len(failed_files)}\n{failed_block}"
         )
         summary_text += "\n" + self._queue().summary_text()
         selection_summary = self._selection_issue_summary()
