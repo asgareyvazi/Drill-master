@@ -91,3 +91,14 @@ Full-suite baseline run: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -
 - G4 PARTIAL.
 - G5 INCOMPLETE (full pytest blocked by G0; 3.12 CI cause unknown).
 - G6 PARTIAL/BLOCKED (prior Windows run same SHA PASS-in-scope but UNSIGNED; no signing/operator acceptance; no push/PR).
+
+### CI results for pushed SHA 2ae0b6142ac4380e1ce022c818b92244374b0c12
+- Source release gate `49245528167` (branch `arena/b5ce3e1e-drill-master`): **success**.
+  - `source (3.11)`: success
+  - `source (3.12)`: success (coverage leg) — annotation: `product coverage (branch+line) 75.03% over 345 tracked files (94025/125313); floor 45.50%`
+  - `source (3.13)`: success
+  - Prior 3.12 nonzero-exit/0-junit-failure/EOF-log case (run 49095896101 on 55f93bc) did **not reproduce**. Root cause remains unproven; diagnostic patch is now in place for future occurrences.
+- Windows release validation `49245528126`: **success**.
+  - Job `windows-release`: success (30m55s)
+  - Annotation evidence: `tests=1897/1901 lifecycle=PASS signing=UNSIGNED` (4 expected skips: POSIX descriptor-count, non-Windows lifecycle refusal test, POSIX log-object-type test, Windows bundle not available in this environment). M52 stress: 5/5 fresh interpreters PASS, 0 new dumps. Installer + portable zip produced and byte-verified.
+  - Still UNSIGNED; no operator acceptance; no published release.

@@ -7,9 +7,9 @@
 - Do not fake Qt (no libGL symlink/stub), do not skip Qt tests, do not claim GUI/screenshot acceptance without real evidence.
 - Do not push, open PR, switch/rename branch, or run Windows CI from this session.
 
-## Baseline (this worktree, verified 2026-12-13 UTC)
+## Baseline (this worktree, verified 2026-12-13/14 UTC)
 - Branch: `arena/b5ce3e1e-drill-master` (branched from `55f93bc4820f7ece89f7d80cc24ca250252c9281` of `arena/72010272-drill-master`).
-- HEAD: `55f93bc4820f7ece89f7d80cc24ca250252c9281` (`chore: improve phase-one CI diagnostics`). Working tree was clean before this session's doc/test/code edits.
+- Pushed HEAD: `2ae0b6142ac4380e1ce022c818b92244374b0c12` (`chore: annotate nonzero pytest exit without junit failures`). Base was `55f93bc`.
 - User handoff described local uncommitted changes (HANDOFF/SPRINT_LOG/test_golden_ddr/test_release_gate_annotations/verify_release/tests/fixtures/README.md) from a prior context; in this fresh worktree only committed state existed at baseline. `tests/fixtures/README.md` was absent at baseline; a small factual synthetic-fixtures README was added this session.
 
 ## G0 — Qt/runtime (BLOCKED)
@@ -19,9 +19,8 @@
 - Full `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q` fails before collection during `pytestqt.plugin.pytest_configure` (same libGL import). No real GUI run, no current screenshot.
 
 ## Source CI evidence (read-only, gh)
-- Run `49095896101` (SHA `55f93bc`, Source release gate): `source (3.13)` success, `source (3.11)` success, `source (3.12)` failure.
-- 3.12 annotations show: `Pytest release counts: collected=6914, passed=6910, skipped=4, failed=0, errors=0, xfailed=0, xpassed=0, deselected=0`; `pytest stage failed`; process exit code 1.
-- `gh run view 49095896101 --log-failed` cannot retrieve the log archive (EOF from results-receiver). Internal cause of the 3.12 nonzero exit remains unknown from available evidence.
+- Prior run `49095896101` (SHA `55f93bc`, Source release gate): `source (3.13)` success, `source (3.11)` success, `source (3.12)` failure. 3.12 annotations: `collected=6914, passed=6910, skipped=4, failed=0, errors=0, xfailed=0, xpassed=0, deselected=0`; pytest stage failed / exit code 1. Log archive retrieval via `gh run view --log-failed` failed with EOF. Root cause was not provable from available evidence.
+- New run `49245528167` (SHA `2ae0b61`, Source release gate): **all green** — `source (3.11)` success, `source (3.12)` success, `source (3.13)` success. 3.12 (coverage leg) annotation: `product coverage (branch+line) 75.03% over 345 tracked files (94025/125313); floor 45.50%`. Warning inventory matches prior pattern (33 occurrences / 9 groups). The previous 3.12 nonzero-exit-without-junit-failure did **not reproduce** on this run; root cause remains unproven (my patch adds diagnostics only; it does not change pass/fail logic).
 
 ## Locally doable changes made this session (uncommitted)
 - `verify_release.py`: when pytest/coverage exits nonzero but JUnit reports no failures/errors and no watchdog hang is detected, emit CI diagnostic annotations with `exit_code`, `report_valid`, JUnit summary, and a bounded/redacted tail of captured output; verdict remains failure. Added conservative secret redaction helper for the tail.
@@ -50,16 +49,20 @@
 - `git diff --check` — clean.
 
 ## Gate status (honest)
-- G0 Qt/runtime/screenshot: **BLOCKED** (missing system GL/X11 libs; no real GUI evidence).
+- G0 Qt/runtime/screenshot: **BLOCKED** (missing system GL/X11 libs in this sandbox; no real GUI evidence, no current screenshot).
 - G1 DDR import/review/batching/real docs: **PARTIAL / BLOCKED for real-data acceptance** (synthetic/golden + pipeline tests pass in subsets; `tests/fixtures/real_samples/` absent; opt-in real XLSX/PDF not run).
 - G2 Hierarchy/identity/ownership/SQLite integrity: **PARTIAL** (targeted non-Qt subsets pass; no GUI smoke, no claim of full acceptance).
 - G3 Reports/operations/lineage/units/revisions/export-reconciliation: **PARTIAL** (targeted non-Qt subsets pass; no GUI/end-to-end release claim).
 - G4 Daily use/stability/settings/recovery: **PARTIAL** (not fully exercised in this session beyond existing non-Qt evidence; no GUI).
-- G5 Engineering correctness / local assistant boundaries / full test quality: **INCOMPLETE** (full pytest cannot run here due to G0; source CI 3.12 failure cause unknown; targeted subsets pass).
-- G6 Windows readiness/installer/upgrade/signing/operator acceptance: **PARTIAL / BLOCKED** (prior Windows run 49095896042 on same SHA reported PASS in its scope with UNSIGNED installer; not current-session evidence; no signing/operator acceptance; no release).
+- G5 Engineering correctness / local assistant boundaries / full test quality: **INCOMPLETE** (local full pytest cannot run due to G0; source CI is now green on 2ae0b61 including 3.12 coverage leg, but this does not equal GUI/real-data/operator acceptance; previous 3.12 failure root cause remains unproven).
+- G6 Windows readiness/installer/upgrade/signing/operator acceptance: **PARTIAL / BLOCKED** (Windows release validation run `49245528126` on SHA `2ae0b61` passed: 1897/1901 tests, lifecycle=PASS, 5x M52 stress PASS, installer+portable zip produced/byte-verified; but **signing=UNSIGNED** and no operator acceptance / no published release).
 
 ## Not claimed
 - No real GUI acceptance, no current screenshot.
 - No real DDR acceptance (no real samples provided).
-- No Windows signing, no operator acceptance, no release readiness.
-- No push / no PR / no Windows CI trigger.
+- No Windows signing, no operator acceptance, no release readiness / no published release.
+- No PR opened.
+
+## CI runs (SHA 2ae0b61)
+- Source release gate `49245528167`: success (3.11/3.12/3.13 all green; 3.12 coverage 75.03% >= 45.50% floor).
+- Windows release validation `49245528126`: success (windows-release job; 1897/1901, lifecycle PASS, signing UNSIGNED).
