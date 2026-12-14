@@ -427,11 +427,16 @@ class NPTReportTab(QWidget):
         if self.current_well_id:
             self.update_npt_data()
             
-    # ----- Data Fetching (بدون تغییر) -----
+    # ----- Data Fetching (shared core metrics; single source = time logs) -----
     def get_npt_data(self, session, report_id=None, section_id=None):
         well_id = self.current_well_id
         if not well_id:
-            return {'entries': [], 'categories': {}, 'total_npt': None, 'npt_percentage': None, 'total_hours': None}
+            return {
+                'entries': [], 'categories': {}, 'total_npt': None, 'npt_percentage': None,
+                'total_hours': None, 'unknown_npt_count': 0, 'daily_average': None,
+            }
+        from core.npt_metrics import summarize_npt_rows
+
         query = session.query(TimeLog24H, DailyReport).join(
             DailyReport, TimeLog24H.report_id == DailyReport.id).filter(DailyReport.well_id == well_id)
         if report_id:
@@ -439,19 +444,8 @@ class NPTReportTab(QWidget):
         if section_id:
             query = query.filter(DailyReport.section_id == section_id)
         rows = query.order_by(DailyReport.report_date, TimeLog24H.time_from).all()
-        metrics = summarize_time_logs(log for log, _ in rows)
-        entries, categories = [], {}
-        for log, report in rows:
-            if log.is_npt is not True:
-                continue
-            category = log.main_code or "Unknown"
-            categories.setdefault(category, []).append(log.duration)
-            entries.append(dict(date=report.report_date, **{'from': log.time_from, 'to': log.time_to},
-                                hours=log.duration, category=category,
-                                description=log.activity_description or "", sub_category=log.sub_code or "",
-                                contractor=log.contractor or "Unknown", main_phase=log.main_phase or "Unknown"))
-        return dict(entries=entries, categories={k: complete_total(v) for k,v in categories.items()},
-                    total_npt=metrics['npt_hours'], total_hours=metrics['total_hours'], npt_percentage=metrics['npt_percent'])
+        all_logs = [log for log, _ in rows]
+        return summarize_npt_rows(all_logs, rows)
 
     def update_npt_data(self):
         if not self.current_well_id or not self.db:
