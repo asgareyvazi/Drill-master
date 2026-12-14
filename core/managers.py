@@ -135,7 +135,19 @@ class AutoSaveManager:
         result = save_all([(name, callback)] if callable(callback) else [])
         if not result:
             import logging
-            logging.getLogger("core.managers").warning("Auto-save: %s", result.summary())
+            log = logging.getLogger("core.managers")
+            # CONTEXT_BLOCKED means the tab has no loaded context — the guard is
+            # working as intended; warning every autosave interval is noisy (the
+            # user sees it repeatedly). Real save failures remain warnings.
+            disposition = ""
+            try:
+                disposition = str(getattr(result, "disposition", "") or "")
+            except Exception:
+                disposition = ""
+            if disposition == "CONTEXT_BLOCKED":
+                log.debug("Auto-save skipped for %s: %s", name, result.summary())
+            else:
+                log.warning("Auto-save: %s", result.summary())
         return result
 
     def active_timer_count(self) -> int:

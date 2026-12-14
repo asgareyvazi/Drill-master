@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Dict, Optional
 
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QRadioButton, QVBoxLayout,
+    QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QLabel, QLineEdit, QRadioButton, QVBoxLayout,
 )
 
 from core.ddr_well_identity import (
@@ -25,11 +25,13 @@ CHOICE_LABELS = {
 
 
 class WellIdentityDialog(QDialog):
-    def __init__(self, assessment: Assessment, parent=None, *, decided_by: str = ""):
+    def __init__(self, assessment: Assessment, parent=None, *, decided_by: str = "", batch_remaining: int = 0):
         super().__init__(parent)
         self.assessment = assessment
         self.decided_by = decided_by
         self.decision: Optional[Dict] = None
+        self.batch_remaining = int(batch_remaining or 0)
+        self.apply_to_remaining = False
         self.setWindowTitle("DDR well identity - decision required")
         layout = QVBoxLayout(self)
 
@@ -73,6 +75,14 @@ class WellIdentityDialog(QDialog):
         self.reason.textChanged.connect(self._refresh)
         layout.addWidget(self.reason)
 
+        self.apply_batch_cb = None
+        if self.batch_remaining > 0:
+            self.apply_batch_cb = QCheckBox(
+                f"Apply this decision to the remaining {self.batch_remaining} file(s) in this batch "
+                "(only when the same well-identity situation repeats)")
+            self.apply_batch_cb.setChecked(False)
+            layout.addWidget(self.apply_batch_cb)
+
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.button_box.accepted.connect(self._accept)
         self.button_box.rejected.connect(self.reject)
@@ -90,4 +100,5 @@ class WellIdentityDialog(QDialog):
         if not choice or not self.reason.text().strip():
             return
         self.decision = make_decision(self.assessment, choice, self.reason.text(), decided_by=self.decided_by)
+        self.apply_to_remaining = bool(self.apply_batch_cb and self.apply_batch_cb.isChecked())
         self.accept()

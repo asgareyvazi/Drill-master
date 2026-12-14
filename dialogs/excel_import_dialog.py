@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel, QFrame,
     QPushButton, QFileDialog, QComboBox, QMessageBox,
     QTextEdit, QTableWidget, QTableWidgetItem, QApplication,
-    QInputDialog,
+    QInputDialog, QCheckBox,
 )
 from PySide6.QtCore import QEventLoop, Signal, Qt
 from PySide6.QtGui import QColor
@@ -188,6 +188,8 @@ class ImportPreviewDialog(QDialog):
         self.import_report = import_report
         self.confirmed = False
         self.deferred_count = 0                 # M150: rows explicitly kept for review by a partial import
+        self.batch_remaining = 0                # >0 when this preview is part of a batch import
+        self.apply_to_remaining = False         # user chose to apply this decision to remaining batch files
         # M61: the report profile's confidence threshold decides acceptance
         # eligibility; without a profile the historical 95%/70% bands apply.
         self.accept_threshold, self.low_threshold = review_thresholds(
@@ -389,6 +391,19 @@ class ImportPreviewDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         confirm_layout.addWidget(cancel_btn)
 
+        if getattr(self, "batch_remaining", 0) > 0:
+            self.confirm_all_btn = QPushButton(f"✅ Confirm This + Remaining ({self.batch_remaining})")
+            self.confirm_all_btn.setStyleSheet(
+                "QPushButton { background: #1e8449; color: white; padding: 10px 16px; font-weight: bold; "
+                "border-radius: 4px; font-size: 12px; } "
+                "QPushButton:disabled { background: #bdc3c7; color: #6c7a89; }")
+            self.confirm_all_btn.setToolTip(
+                "Confirm this file and reuse this decision for the remaining files in this batch (you can still review failures in the summary).")
+            self.confirm_all_btn.clicked.connect(self._confirm_all_remaining)
+            confirm_layout.addWidget(self.confirm_all_btn)
+        else:
+            self.confirm_all_btn = None
+
         self.confirm_btn = QPushButton("✅ Confirm Import")
         self.confirm_btn.setStyleSheet(
             "QPushButton { background: #27ae60; color: white; padding: 10px 20px; font-weight: bold; "
@@ -399,6 +414,8 @@ class ImportPreviewDialog(QDialog):
         if self._multi_report_block():
             self.confirm_btn.setEnabled(False)
             self.confirm_btn.setToolTip(self._multi_report_block())
+            if self.confirm_all_btn is not None:
+                self.confirm_all_btn.setEnabled(False)
 
         layout.addLayout(confirm_layout)
 
@@ -651,10 +668,15 @@ class ImportPreviewDialog(QDialog):
         box.setInformativeText(
             "Import the verified records and keep the undecided rows for review? Undecided values are not "
             "saved as report data; they stay in the review queue of this report until you decide them.")
+        if getattr(self, "batch_remaining", 0) > 0:
+            cb = QCheckBox(f"Apply this choice to the remaining {self.batch_remaining} file(s) in this batch")
+            cb.setChecked(False)
+            box.setCheckBox(cb)
         partial = box.addButton(f"Import verified records and retain {len(pending)} unresolved item(s) for review",
                                 QMessageBox.AcceptRole)
         box.addButton("Cancel", QMessageBox.RejectRole)
         box.exec()
+        self.apply_to_remaining = bool(box.checkBox() and box.checkBox().isChecked())
         return box.clickedButton() is partial
 
     def _filter_medium(self):
@@ -767,6 +789,14 @@ class ImportPreviewDialog(QDialog):
             return
         self._set_decision(row, "IGNORED")
 
+    def _confirm_all_remaining(self):
+        """Confirm this file and reuse the same preview decision for the rest of the batch."""
+        self.apply_to_remaining = True
+        self._confirm()
+        # If confirmation was cancelled/rejected, do not carry the batch flag forward.
+        if not self.confirmed:
+            self.apply_to_remaining = False
+
     def _confirm(self):
         blocked = self._multi_report_block()
         if blocked:
@@ -835,21 +865,35 @@ class ExcelImportDialog(QDialog, DDRImportService):
     Main entry point for Excel Import - Professional version
     """
 
-    def _ask_well_identity(self, assessment):
-        """Modal decision (M175); returns the decision dict or ``None`` when the operator cancels."""
+    @staticmethod
+    def _identity_assessment_matches(a1, a2) -> bool:
+        """Conservative batch reuse: only identical identity situations."""
+        if a1 is None or a2 is None:
+            return False
+        return (
+            a1.status == a2.status
+            and (a1.source_name or "") == (a2.source_name or "")
+            and (a1.source_code or "") == (a2.source_code or "")
+            and ((a1.selected.id if a1.selected else None) == (a2.selected.id if a2.selected else None))
+            and [m.id for m in a1.matches] == [m.id for m in a2.matches]
+        )
+
+    def _ask_well_identity(self, assessment, *, batch_remaining: int = 0):
+        """Modal decision (M175); returns (decision_dict_or_None, apply_to_remaining)."""
         from dialogs.well_identity_dialog import WellIdentityDialog
         actor = ""
         try:
             actor = self.db._audit_actor()[1] or ""
         except Exception:                      # silent-ok: the actor name is optional evidence only
             actor = ""
-        dialog = WellIdentityDialog(assessment, self, decided_by=actor)
+        dialog = WellIdentityDialog(assessment, self, decided_by=actor, batch_remaining=batch_remaining)
         try:
-            return dialog.decision if dialog.exec() == QDialog.Accepted else None
+            accepted = dialog.exec() == QDialog.Accepted
+            return (dialog.decision, bool(getattr(dialog, "apply_to_remaining", False))) if accepted else (None, False)
         finally:
             dialog.deleteLater()
 
-    def _confirm_well_identity(self, extracted) -> bool:
+    def _confirm_well_identity(self, extracted, *, batch_remaining: int = 0) -> bool:
         """M175: a source naming another well than the selected one needs an explicit target decision.
 
         Returns ``False`` when the operator cancels (nothing is saved). Refused identities (ambiguous or
@@ -858,9 +902,15 @@ class ExcelImportDialog(QDialog, DDRImportService):
         assessment = self.assess_well_identity((extracted or {}).get("well_info") or {})
         if not assessment.requires_decision:
             return True
-        decision = self._ask_well_identity(assessment)
+        cached = getattr(self, "_batch_identity_decision", None)
+        if cached and self._identity_assessment_matches(cached.get("assessment"), assessment):
+            extracted.setdefault("metadata", {})["well_identity_decision"] = dict(cached["decision"])
+            return True
+        decision, apply_all = self._ask_well_identity(assessment, batch_remaining=batch_remaining)
         if not decision:
             return False
+        if apply_all:
+            self._batch_identity_decision = {"assessment": assessment, "decision": dict(decision)}
         extracted.setdefault("metadata", {})["well_identity_decision"] = decision
         return True
 
@@ -1345,6 +1395,7 @@ class ExcelImportDialog(QDialog, DDRImportService):
         try:
             self._run_import_pipeline_steps(files, mineru_results)
         finally:
+            self._batch_identity_decision = None
             self._set_import_busy(False)
 
     def _pdf_split_info(self, source) -> dict:
@@ -1366,6 +1417,8 @@ class ExcelImportDialog(QDialog, DDRImportService):
         successful_files = []
         failed_files = []
         batch_well_id = self.well_id
+        batch_auto_confirm_preview = False
+        self._batch_identity_decision = None
 
         for number, source in enumerate(files, 1):
             self.import_status.setText(
@@ -1428,11 +1481,44 @@ class ExcelImportDialog(QDialog, DDRImportService):
                     raise RuntimeError("The import target well changed during preparation; nothing was saved")
 
                 pipeline_stage = self._queue_stage("ui_preview")
-                self.import_status.setText(
-                    f"Preview for {os.path.basename(source)} - Waiting for user confirmation..."
-                )
+                remaining = len(files) - number
                 preview = ImportPreviewDialog(source, extracted, import_report_dict, self)
-                preview_result = preview.exec()
+                preview.batch_remaining = remaining
+                if batch_auto_confirm_preview:
+                    # Respect hard blocks even in batch-auto mode.
+                    blocked = preview._multi_report_block()
+                    has_errors = int((import_report_dict or {}).get("errors", 0) or 0) > 0
+                    if blocked or has_errors:
+                        # Fall back to manual confirmation for this file; keep batch mode for next files.
+                        self.import_status.setText(
+                            f"Preview for {os.path.basename(source)} needs manual confirmation (blocked/errors) ..."
+                        )
+                        preview_result = preview.exec()
+                        if preview.apply_to_remaining and preview.confirmed:
+                            batch_auto_confirm_preview = True
+                    else:
+                        preview.get_decisions()
+                        pending = [item for item in unresolved_review_items(preview._row_payloads)
+                                   if str(item.get("decision") or "REVIEW").upper() != "DEFER"]
+                        if pending:
+                            pending_ids = {id(item) for item in pending}
+                            for row in range(preview.table.rowCount()):
+                                payload = preview._payload_for_row(row)
+                                if payload is not None and id(payload) in pending_ids:
+                                    preview._set_decision(row, "DEFER")
+                            preview.deferred_count = len(pending)
+                        preview.confirmed = True
+                        preview_result = QDialog.Accepted
+                        self.import_status.setText(
+                            f"Auto-confirmed preview for {os.path.basename(source)} (batch choice applied) - importing..."
+                        )
+                else:
+                    self.import_status.setText(
+                        f"Preview for {os.path.basename(source)} - Waiting for user confirmation..."
+                    )
+                    preview_result = preview.exec()
+                    if preview.apply_to_remaining and preview.confirmed:
+                        batch_auto_confirm_preview = True
 
                 if not preview.confirmed or preview_result != QDialog.Accepted:
                     results.append(
@@ -1459,7 +1545,7 @@ class ExcelImportDialog(QDialog, DDRImportService):
                     raise RuntimeError("The import target well changed while the preview was open; "
                                        "nothing was saved")
                 preview.apply_review_changes(extracted)
-                if not self._confirm_well_identity(extracted):
+                if not self._confirm_well_identity(extracted, batch_remaining=len(files) - number):
                     results.append({"file": source, "skipped": 1, "imported": 0, "failed": 0,
                                     "details": [f"⏭️ {os.path.basename(source)}: NOT SAVED - the target well "
                                                 "was not confirmed"]})

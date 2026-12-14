@@ -491,8 +491,16 @@ class DDRImportService:
                 ]
                 results["diagnostics"].extend(results["validation_diagnostics"])
                 results["status"] = ImportStatus.VALIDATION_ERROR.value
+                first = quality.errors[:3]
+                summary_bits = []
+                for issue in first:
+                    where = f"{issue.sheet}" + (f" row {issue.row}" if issue.row is not None else "")
+                    field = issue.field or "field"
+                    summary_bits.append(f"{field} @ {where}: {issue.message}")
+                extra = "" if len(quality.errors) <= 3 else f" (+{len(quality.errors) - 3} more)"
                 results["details"].append(
-                    f"❌ Import stopped before persistence: {len(quality.errors)} validation error(s)"
+                    f"❌ Import stopped before persistence: {len(quality.errors)} validation error(s) — "
+                    + "; ".join(summary_bits) + extra
                 )
                 session.rollback()
                 return results
@@ -1526,6 +1534,110 @@ class DDRImportService:
             raise ValueError("Ambiguous workbook templates; select explicitly: " + ", ".join(candidates))
         return best
 
+    @staticmethod
+    def _filename_report_date_fallback_value(source_name: str):
+        """Return an ISO date parsed from the filename, or None.
+
+        This is evidence from the source file name (not guessed). Used only as a
+        fallback when the workbook contains no report_date cell/value.
+        """
+        import re
+        from datetime import date
+        name = Path(str(source_name or "")).name
+        # Prefer an unambiguous ISO date.
+        m = re.search(r"(?<!\d)(20\d{2})[-_](\d{2})[-_](\d{2})(?!\d)", name)
+        if not m:
+            return None
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+        except ValueError:
+            return None
+
+    def _apply_filename_report_date_fallback(self, extracted: dict, review_rows: list, *, source_name: str) -> None:
+        """Fill missing daily_report.report_date from filename as explicit fallback.
+
+        Some real DDR workbooks (e.g. OEOC named files) contain the report date in
+        the file name but not in a cell/location the extractor recognizes. Blocking
+        the whole import with a single missing required field is a poor operator
+        outcome; silently fabricating data is worse. We therefore:
+        - only apply when report_date is missing;
+        - first reuse an already-extracted well_info.report_date (real extracted value);
+        - otherwise use only an unambiguous YYYY-MM-DD token from the filename (source evidence);
+        - record provenance and add a visible preview/audit row.
+        The row is marked ACCEPT so _strip_unaccepted_review_proposals does not
+        remove the fallback value; confidence/reason/provenance keep it auditable.
+        """
+        daily = extracted.get("daily_report")
+        if not isinstance(daily, dict) or daily.get("report_date") not in (None, ""):
+            return
+        # Prefer a value already extracted into another section (not guessed).
+        fallback = None
+        source_kind = "filename-fallback"
+        reason = "Report date not found in workbook cells; used unambiguous YYYY-MM-DD date from filename. Confirm the date before relying on it."
+        well_info = extracted.get("well_info")
+        if isinstance(well_info, dict) and well_info.get("report_date") not in (None, ""):
+            fallback = str(well_info.get("report_date")).strip() or None
+            source_kind = "cross-section-copy"
+            reason = "Report date missing in daily_report section; reused report date already extracted from well_info."
+        if not fallback:
+            fallback = self._filename_report_date_fallback_value(source_name)
+        if not fallback:
+            return
+        daily["report_date"] = fallback
+        daily["report_date_source"] = "filename_fallback"
+        meta = extracted.setdefault("metadata", {})
+        prov = meta.setdefault("field_provenance", {})
+        source_cell = "(filename)" if source_kind == "filename-fallback" else "(well_info.report_date)"
+        prov["daily_report.report_date"] = {
+            "source_file": str(source_name or ""),
+            "source_sheet": "",
+            "source_cell": source_cell,
+            "merged_cell": "",
+            "source_header": "",
+            "source_row": None,
+            "source_column": None,
+            "original_value": Path(str(source_name or "")).name if source_kind == "filename-fallback" else fallback,
+            "normalized_value": fallback,
+            "extraction_method": source_kind,
+            "confidence": 0.75 if source_kind == "filename-fallback" else 0.95,
+            "validation_state": "warning",
+            "review_state": "accepted_with_warning" if source_kind == "filename-fallback" else "accepted",
+            "note": "Report date missing in workbook; used unambiguous date token from filename as fallback evidence." if source_kind == "filename-fallback" else "Copied from extracted well_info.report_date.",
+        }
+        review_rows.append({
+            "file": str(source_name or ""),
+            "sheet": "",
+            "row": None,
+            "column": 0,
+            "source_location": {
+                "file": str(source_name or ""),
+                "sheet": "",
+                "row": None,
+                "column": 0,
+                "cell": source_cell,
+            },
+            "detected_table": "daily_report",
+            "source_cell": source_cell,
+            "entity": "daily_report",
+            "mapping_method": source_kind,
+            "classification": source_kind,
+            "original_value": Path(str(source_name or "")).name if source_kind == "filename-fallback" else fallback,
+            "normalized_value": fallback,
+            "value": fallback,
+            "proposed_value": fallback,
+            "unit": "",
+            "target_field": "daily_report.report_date",
+            "canonical_field": "daily_report.report_date",
+            "confidence": 0.75 if source_kind == "filename-fallback" else 0.95,
+            "certainty": "MEDIUM" if source_kind == "filename-fallback" else "HIGH",
+            "status": "WARNING",
+            "expected_type": "date",
+            "decision": "ACCEPT",
+            "reason": reason,
+            "transform": source_kind,
+            "review_state": "accepted_with_warning" if source_kind == "filename-fallback" else "accepted",
+        })
+
     def extract_file(self, path, template=None, limits=None, source_file=None):
         """Actual desktop Excel pipeline without presentation or persistence.
 
@@ -1663,6 +1775,8 @@ class DDRImportService:
                                 "decision": "REVIEW",
                                 "reason": "Generic table structure is heuristic; confirm this row value before import.",
                             })
+            self._apply_filename_report_date_fallback(extracted, review_rows, source_name=source_name)
+
             extracted["metadata"] = {
                 "template": (template or {}).get("name", ""),
                 "template_version": rep.template_version,
