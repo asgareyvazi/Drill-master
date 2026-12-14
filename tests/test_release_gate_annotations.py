@@ -164,3 +164,66 @@ def test_the_gate_arms_the_watchdog_and_annotates_a_hang(monkeypatch, capsys):
     assert "::error title=pytest hang::a test did not finish within 0:15:00" in out
     assert "tests/test_slow.py:40 in test_waits_for_ever" in out
     assert "::error title=pytest hang threads::2 thread(s): T1: threading.py:359 wait" in out      # D51
+
+def test_nonzero_pytest_without_junit_failures_is_annotated_with_exit_code_and_tail(monkeypatch, capsys):
+    """M74/CI: a coverage-wrapped pytest can exit 1 with 0 JUnit failures; annotate the real cause."""
+    import subprocess
+
+    fake_gh_token = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+    output = (
+        "6910 passed, 4 skipped, 33 warnings in 2100.00s\n"
+        "some earlier line\n"
+        "ERROR: coverage reporting failed\n"
+        "Authorization: Bearer secret-token-value\n"
+        f"{fake_gh_token}\n"
+    )
+
+    def fake_run(command, *, echo=True, cwd=None, env=None):
+        if "--collect-only" in command:
+            return subprocess.CompletedProcess(command, 0, "tests/test_a.py: 6914\n", "")
+        return subprocess.CompletedProcess(command, 1, output, "")
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.delenv("DRILLMASTER_TEST_HANG_SECONDS", raising=False)
+    monkeypatch.setattr(verify_release, "_run", fake_run)
+    monkeypatch.setattr(verify_release, "validate_pytest_report", lambda *a, **k: True)
+    monkeypatch.setattr(verify_release, "annotate_failures", lambda *a, **k: 0)
+
+    assert verify_release.run_pytest() is False
+    out = capsys.readouterr().out
+
+    assert "Release verification failed: pytest/coverage exited nonzero without JUnit failures/errors or watchdog hang (exit_code=1)." in out
+    assert "::error title=pytest nonzero without junit failure::exit_code=1; report_valid=True; Pytest release counts:" in out
+    assert "collected=6914, passed=6910, skipped=4, failed=0, errors=0" in out
+    assert "::error title=pytest nonzero tail::" in out
+    assert "coverage reporting failed" in out
+    assert "secret-token-value" not in out
+    assert fake_gh_token not in out
+    assert "<redacted>" in out
+    # No hang annotation and no generic "failures or errors" mislabel.
+    assert "pytest hang" not in out
+    assert "pytest reported failures or errors" not in out
+
+
+def test_nonzero_pytest_with_junit_failures_keeps_failure_annotation(monkeypatch, capsys):
+    """When JUnit failures exist, keep the existing failure summary annotation (no duplicate tail path)."""
+    import subprocess
+
+    output = "1 failed, 1 passed in 1.00s\n"
+
+    def fake_run(command, *, echo=True, cwd=None, env=None):
+        if "--collect-only" in command:
+            return subprocess.CompletedProcess(command, 0, "tests/test_a.py: 2\n", "")
+        return subprocess.CompletedProcess(command, 1, output, "")
+
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(verify_release, "_run", fake_run)
+    monkeypatch.setattr(verify_release, "validate_pytest_report", lambda *a, **k: True)
+    monkeypatch.setattr(verify_release, "annotate_failures", lambda *a, **k: 1)
+
+    assert verify_release.run_pytest() is False
+    out = capsys.readouterr().out
+    assert "Release verification failed: pytest reported failures or errors." in out
+    assert "::error title=pytest::Pytest release counts:" in out
+    assert "pytest nonzero without junit failure" not in out
+    assert "pytest nonzero tail" not in out

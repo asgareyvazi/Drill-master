@@ -350,6 +350,24 @@ def report_warnings(output: str, environ=None, limit: int = 8) -> int:
     return total
 
 
+_SECRET_RE = re.compile(
+    r"(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"AKIA[0-9A-Z]{16}|"
+    r"Bearer\s+[A-Za-z0-9\-._~+/=]{8,}|"
+    r"(?:authorization|password|secret|api[_-]?key|token)\s*[:=]\s*[^\n\r]+)",
+    re.IGNORECASE,
+)
+
+
+def _redacted_tail(output: str, *, max_lines: int = 40, max_chars: int = 2000) -> str:
+    """Bounded tail of captured output with obvious secret-like tokens redacted."""
+    lines = (output or "").replace("\r\n", "\n").replace("\r", "\n").splitlines()[-max_lines:]
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[-max_chars:]
+    return _SECRET_RE.sub("<redacted>", text)
+
+
 def _ci_error(title, text, limit: int = 300) -> None:
     """Also surface a gate failure reason as a CI annotation (diagnostics only)."""
     if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -406,8 +424,24 @@ def run_pytest(coverage_data: Path | None = None) -> bool:
     print(summary)
 
     if result.returncode != 0 or counts["failed"] or counts["error"] or counts["errors"]:
-        print("Release verification failed: pytest reported failures or errors.")
-        _ci_error("pytest", summary)
+        if result.returncode != 0 and not (counts["failed"] or counts["error"] or counts["errors"]) and not hang:
+            print(
+                "Release verification failed: pytest/coverage exited nonzero without JUnit failures/errors "
+                f"or watchdog hang (exit_code={result.returncode})."
+            )
+            _ci_error(
+                "pytest nonzero without junit failure",
+                f"exit_code={result.returncode}; report_valid={report_valid}; {summary}",
+                limit=4000,
+            )
+            tail = _redacted_tail(output)
+            if tail:
+                print("Pytest nonzero-exit tail (redacted/bounded):")
+                print(tail)
+                _ci_error("pytest nonzero tail", tail, limit=4000)
+        else:
+            print("Release verification failed: pytest reported failures or errors.")
+            _ci_error("pytest", summary)
         return False
     if not report_valid:
         _ci_error("pytest report", "JUnit report did not reconcile; " + summary)
