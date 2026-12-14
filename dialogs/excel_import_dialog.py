@@ -348,6 +348,11 @@ class ImportPreviewDialog(QDialog):
         accept_high_btn.clicked.connect(self._accept_high)
         btn_layout.addWidget(accept_high_btn)
 
+        accept_all_btn = QPushButton("✅ Accept All Non-Ambiguous")
+        accept_all_btn.setToolTip("Accept every row except ambiguous/needs-review values and continuation rows (you can still edit/reject specific rows).")
+        accept_all_btn.clicked.connect(self._accept_all_non_ambiguous)
+        btn_layout.addWidget(accept_all_btn)
+
         review_medium_btn = QPushButton("🟡 Review Medium")
         review_medium_btn.setToolTip(f"Focus on medium confidence {self.low_threshold:.0%}-{self.accept_threshold:.0%}")
         review_medium_btn.clicked.connect(self._filter_medium)
@@ -604,6 +609,21 @@ class ImportPreviewDialog(QDialog):
                     self._set_decision(row, "ACCEPT")
             except (TypeError, ValueError, OverflowError):  # silent-ok: non-numeric confidence is left for manual review
                 pass
+
+    def _accept_all_non_ambiguous(self):
+        """Bulk accept for review rows that do not need explicit disambiguation."""
+        for row in range(self.table.rowCount()):
+            payload = self._payload_for_row(row)
+            if payload is None:
+                continue
+            if payload.get("validation_state") == "needs_review":
+                continue  # ambiguous/unparsed values are never bulk-accepted
+            if payload.get("review_type") == "continuation":
+                continue  # continuation is attached/rejected via dedicated action
+            current = self.table.item(row, 9).text() if self.table.item(row, 9) else "REVIEW"
+            if str(current).upper() in {"REJECT", "IGNORED", "IGNORE"}:
+                continue  # do not override an explicit reject
+            self._set_decision(row, "ACCEPT")
 
     def _payload_for_row(self, row: int):
         # The payload index travels with the row's first cell, so the link

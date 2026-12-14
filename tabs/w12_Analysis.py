@@ -2494,40 +2494,19 @@ class AnalysisWidget(DrillTabBase):
                     'npt_percentage': None, 'total_hours': None,
                     'unknown_npt_count': 0, 'report_dates': None,
                     'coverage': ev.npt_coverage_summary([]), 'days': []}
+        from core.npt_metrics import collect_npt_entries
+        from core.operational_time import summarize_time_logs
+
         npt_q = session.query(TimeLog24H, DailyReport).join(DailyReport)\
                           .filter(DailyReport.well_id == well_id, TimeLog24H.is_npt.is_(True))
         if self.current_wellbore_id:
             npt_q = npt_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
         npt_rows = npt_q.order_by(DailyReport.report_date, TimeLog24H.time_from).all()
-        entries = []
-        cats = {}
-        total_npt = 0.0
-        unknown_count = 0  # NPT rows whose duration is NULL (unprovable length)
-        for log, rep in npt_rows:
-            # A NULL duration is UNKNOWN, not 0.0: it must not silently
-            # contribute a fabricated zero to the total, and the entry keeps
-            # None so the row can render as "—" rather than "0.00". A stored
-            # 0.0 is a real fact and is summed/displayed as 0.0.
-            h = log.duration
-            cat = (log.main_code or "").strip() or ev.UNCLASSIFIED_NPT
-            if h is None:
-                unknown_count += 1
-            else:
-                cats[cat] = cats.get(cat, 0) + h
-                total_npt += h
-            entries.append({
-                'date': rep.report_date,
-                'from': log.time_from,
-                'to': log.time_to,
-                'hours': h,
-                'category': cat,
-                'description': log.activity_description or "",
-                'sub_category': log.sub_code or ""
-            })
+        entries, cats, unknown_count = collect_npt_entries(npt_rows)
+
         # NPT% is unknown when no time has been recorded for the well; the
         # denominator is genuinely unknown, not 1. With recorded time and no NPT
         # rows, NPT is a real 0.0 and the percentage is a real 0%.
-        from core.operational_time import summarize_time_logs
         th_q = session.query(TimeLog24H).join(DailyReport).filter(DailyReport.well_id == well_id)
         if self.current_wellbore_id:
             th_q = th_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)

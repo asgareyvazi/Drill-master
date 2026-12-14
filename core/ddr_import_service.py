@@ -496,7 +496,10 @@ class DDRImportService:
                 for issue in first:
                     where = f"{issue.sheet}" + (f" row {issue.row}" if issue.row is not None else "")
                     field = issue.field or "field"
-                    summary_bits.append(f"{field} @ {where}: {issue.message}")
+                    val = ""
+                    if issue.value not in (None, ""):
+                        val = f" (value={issue.value!r})"
+                    summary_bits.append(f"{field} @ {where}: {issue.message}{val}")
                 extra = "" if len(quality.errors) <= 3 else f" (+{len(quality.errors) - 3} more)"
                 results["details"].append(
                     f"❌ Import stopped before persistence: {len(quality.errors)} validation error(s) — "
