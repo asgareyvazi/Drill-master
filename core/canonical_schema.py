@@ -133,7 +133,10 @@ FIELD_SPECS: Dict[str, FieldSpec] = {
         _F("well_info.actual_rig_days", "number", "day", False, ["actual rig days"]),
 
         # ---------------- Daily Report ----------------
-        _F("daily_report.report_date", "date", "", True, ["report date"]),
+        _F("daily_report.report_date", "date", "", True, [
+            "report date", "date", "reporting date", "daily report date", "rpt date", "report_date",
+            "report day date", "ddr date",
+        ]),
         _F("daily_report.report_number", "integer", "", False, ["report no", "report number"]),
         _F("daily_report.lta_day", "integer", "day", False, ["lta (day)", "lta day", "lta"]),
         _F("daily_report.actual_rig_days", "number", "day", False, ["actual rig days"]),

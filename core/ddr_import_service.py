@@ -1538,6 +1538,46 @@ class DDRImportService:
         return best
 
     @staticmethod
+    def _coerce_report_date_value(value):
+        """Parse a date value to ISO YYYY-MM-DD, or None if ambiguous/unparseable."""
+        import re
+        from datetime import date, datetime
+        if value in (None, ""):
+            return None
+        if isinstance(value, datetime):
+            return value.date().isoformat()
+        if isinstance(value, date):
+            return value.isoformat()
+        s = str(value).strip()
+        if not s:
+            return None
+        # ISO-like
+        m = re.search(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", s)
+        if m:
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+            except ValueError:
+                return None
+        # Common dd/mm/yyyy or dd-mm-yyyy (day-first, unambiguous when day>12)
+        m = re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)", s)
+        if m:
+            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            day = month = None
+            if a > 12 and 1 <= b <= 12:
+                day, month = a, b
+            elif b > 12 and 1 <= a <= 12:
+                day, month = b, a
+            elif a <= 12 and b <= 12:
+                # Ambiguous (e.g. 01/02/2023) - refuse to guess.
+                return None
+            if day and month:
+                try:
+                    return date(y, month, day).isoformat()
+                except ValueError:
+                    return None
+        return None
+
+    @staticmethod
     def _filename_report_date_fallback_value(source_name: str):
         """Return an ISO date parsed from the filename, or None.
 
@@ -1585,6 +1625,38 @@ class DDRImportService:
             fallback = str(well_info.get("report_date")).strip() or None
             source_kind = "cross-section-copy"
             reason = "Report date missing in daily_report section; reused report date already extracted from well_info."
+        if not fallback:
+            # Last-resort inside extracted data: a single unambiguous date-like field
+            # in daily_report (excluding spud/start/move/end) that was extracted but
+            # not mapped to report_date.
+            candidates = []
+            for k, v in (daily.items() if isinstance(daily, dict) else []):
+                if not isinstance(k, str) or "date" not in k.lower():
+                    continue
+                if any(x in k.lower() for x in ("spud", "start", "move", "end", "finish")):
+                    continue
+                if v in (None, ""):
+                    continue
+                parsed = self._coerce_report_date_value(v)
+                if parsed:
+                    candidates.append((k, parsed))
+            # Also check well_info for non-report date-like candidates.
+            if not candidates and isinstance(well_info, dict):
+                for k, v in well_info.items():
+                    if not isinstance(k, str) or "date" not in k.lower():
+                        continue
+                    if k.lower() == "report_date" or any(x in k.lower() for x in ("spud", "start", "move", "end", "finish")):
+                        continue
+                    if v in (None, ""):
+                        continue
+                    parsed = self._coerce_report_date_value(v)
+                    if parsed:
+                        candidates.append((f"well_info.{k}", parsed))
+            uniq = list(dict.fromkeys(v for _, v in candidates))
+            if len(uniq) == 1:
+                fallback = uniq[0]
+                source_kind = "extracted-date-field"
+                reason = f"Report date missing; reused unambiguous extracted date field ({candidates[0][0]}). Confirm before relying on it."
         if not fallback:
             fallback = self._filename_report_date_fallback_value(source_name)
         if not fallback:
