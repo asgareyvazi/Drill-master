@@ -938,7 +938,7 @@ class EquipmentWidget(DrillTabBase):
         """Load inventory from InventoryItem; fall back to legacy notes once."""
         try:
             items = self.db.get_inventory_items(
-                well_id=self.current_well, report_id=self.current_report_id)
+                well_id=self.current_well, report_id=None)  # cumulative
         except Exception as e:
             logger.error(f"Inventory load failed: {e}")
             items = []
@@ -948,7 +948,7 @@ class EquipmentWidget(DrillTabBase):
             # they can be migrated by re-saving. Read-only, unknown preserved.
             try:
                 items = self.db.get_legacy_inventory_notes(
-                    self.current_well, report_id=self.current_report_id)
+                    self.current_well, report_id=None)  # cumulative
                 legacy = bool(items)
             except Exception as exc:
                 logger.warning("Legacy inventory notes unavailable: %s", type(exc).__name__)
@@ -989,7 +989,7 @@ class EquipmentWidget(DrillTabBase):
             # ===== Rig Equipment =====
             rig_logs = self.db.get_equipment_logs(
                 well_id=self.current_well,
-                report_id=self.current_report_id,
+                report_id=None,  # cumulative
                 equipment_type="Rig Equipment",
             )
             if rig_logs:
@@ -1013,7 +1013,7 @@ class EquipmentWidget(DrillTabBase):
             # ===== Drill Pipe =====
             pipe_logs = self.db.get_equipment_logs(
                 well_id=self.current_well,
-                report_id=self.current_report_id,
+                report_id=None,  # cumulative
                 equipment_type="Drill Pipe",
             )
             if pipe_logs:
@@ -1043,7 +1043,7 @@ class EquipmentWidget(DrillTabBase):
             # ===== Solid Control =====
             solid_logs = self.db.get_equipment_logs(
                 well_id=self.current_well,
-                report_id=self.current_report_id,
+                report_id=None,  # cumulative
                 equipment_type="Solid Control",
             )
             if solid_logs:

@@ -326,7 +326,7 @@ class PersonnelLogisticsTab(QWidget):
             pob_data = self.db.get_service_company_pob(
                 well_id=self.current_well_id,
                 section_id=self.current_section_id,
-                report_id=self.current_report_id
+                report_id=None  # cumulative well/section view
             )
             for item in pob_data:
                 row = self.pob_table.rowCount()
@@ -436,7 +436,7 @@ class PersonnelLogisticsTab(QWidget):
             crew_data = self.db.get_logistics_personnel(
                 well_id=self.current_well_id,
                 section_id=self.current_section_id,
-                report_id=self.current_report_id
+                report_id=None  # cumulative well/section view
             )
             for item in crew_data:
                 row = self.crew_table.rowCount()
@@ -521,7 +521,7 @@ class PersonnelLogisticsTab(QWidget):
             notes = self.db.get_transport_notes(
                 well_id=self.current_well_id,
                 note_date=self.note_date.date().toPython(),
-                report_id=self.current_report_id
+                report_id=None  # cumulative well/section view
             )
             if notes:
                 note = notes[0]
@@ -553,7 +553,7 @@ class PersonnelLogisticsTab(QWidget):
         notes = self.db.get_transport_notes(
             well_id=self.current_well_id,
             section_id=self.current_section_id,
-            report_id=self.current_report_id,
+            report_id=None,  # cumulative
             note_date=self.note_date.date().toPython()
         )
         if notes:
@@ -998,7 +998,7 @@ class FuelWaterTab(QWidget):
             inventory_data = self.db.get_fuel_water_inventory(
                 well_id=self.current_well_id,
                 report_date=self.report_date.date().toPython(),
-                report_id=self.current_report_id
+                report_id=None  # cumulative
             )
             
             if inventory_data and len(inventory_data) > 0:
@@ -1221,7 +1221,7 @@ class FuelWaterTab(QWidget):
             self.bulk_table.setRowCount(0)
             materials_data = self.db.get_bulk_materials(
                 well_id=self.current_well_id,
-                report_id=self.current_report_id,
+                report_id=None,  # cumulative
                 report_date=self.report_date.date().toPython()
             )
             for item in materials_data:
