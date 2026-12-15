@@ -860,15 +860,10 @@ class CodeManagementTab(QWidget):
 
         session = self.db.create_session()
         try:
+            # Cumulative whole-well view (matches "Whole-Well Aggregate" label).
             query = session.query(TimeLog24H).join(
                 DailyReport, TimeLog24H.report_id == DailyReport.id
             ).filter(DailyReport.well_id == self.current_well_id)
-
-            if self.current_section_id:
-                query = query.filter(DailyReport.section_id == self.current_section_id)
-
-            if self.current_report_id:
-                query = query.filter(DailyReport.id == self.current_report_id)
             logs_24h = query.all()
 
             # ========== تجمیع بر اساس Main Code + Sub Code ==========
@@ -1101,20 +1096,12 @@ class CodeManagementTab(QWidget):
         try:
             from core.database import TimeLog24H, DailyReport
 
-            # ساخت کوئری پایه
+            # ساخت کوئری پایه (cumulative whole-well view)
             query = session.query(TimeLog24H).join(
                 DailyReport, TimeLog24H.report_id == DailyReport.id
             ).filter(
                 DailyReport.well_id == self.current_well_id
             )
-
-            # فیلتر report_id (اگر وجود داشته باشد)
-            if self.current_report_id:
-                query = query.filter(DailyReport.id == self.current_report_id)
-
-            # فیلتر section_id (اگر وجود داشته باشد)
-            if self.current_section_id:
-                query = query.filter(DailyReport.section_id == self.current_section_id)
 
             # گروه‌بندی و اجرا
             status_groups = {}
@@ -1860,23 +1847,25 @@ class DrillingParamsTab(QWidget):
             from core.database import BitReport
             import json
 
+            # Cumulative: show all bit records for the well (not one report only).
             query = session.query(BitReport).filter(BitReport.well_id == self.current_well_id)
-            if self.current_report_id:
-                query = query.filter(BitReport.report_id == self.current_report_id)
-            reports = query.order_by(BitReport.report_date.desc()).all()
-            latest = [r for r in reports if r.report_date == reports[0].report_date] if reports else []
-            if len(latest) > 1:
-                raise ValueError("Ambiguous latest Bit Report: select one report")
-            bit_report = latest[0] if latest else None
+            reports = query.order_by(BitReport.report_date.asc()).all()
 
-            if not bit_report or not bit_report.bit_records_json:
-                self.status_label.setText("No Bit Record data found.")
+            records = []
+            for r in reports:
+                raw = r.bit_records_json
+                if not raw:
+                    continue
+                recs = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(recs, list):
+                    records.extend(recs)
+            self.bit_records = records
+
+            if not records:
+                self.status_label.setText("No Bit Record data found (cumulative well view).")
                 self.clear_rop_chart()
                 self.clear_bit_chart()
                 return
-
-            records = json.loads(bit_report.bit_records_json) if isinstance(bit_report.bit_records_json, str) else bit_report.bit_records_json
-            self.bit_records = records
 
             if not records:
                 self.status_label.setText("No records in Bit Report.")
@@ -2332,8 +2321,8 @@ class MaterialInventoryTab(QWidget):
             )
             if self.current_section_id:
                 query = query.filter(BulkMaterials.section_id == self.current_section_id)
-            if self.current_report_id:
-                query = query.filter(BulkMaterials.report_id == self.current_report_id)
+            # Cumulative well/section view (show all days/reports). Saving still
+            # targets the row's own identity/report context.
 
             materials = query.all()
             blocker = QSignalBlocker(self.material_table)
@@ -2408,8 +2397,10 @@ class MaterialInventoryTab(QWidget):
             identity = identity_item.data(Qt.ItemDataRole.UserRole)
             if identity is not None:
                 existing = query.filter_by(id=identity).one_or_none()
-                if existing is None or (self.current_report_id is not None and existing.report_id != self.current_report_id) or (self.current_section_id is not None and existing.section_id != self.current_section_id):
-                    raise ValueError("Selected material no longer belongs to this context")
+                if existing is None:
+                    raise ValueError("Selected material no longer exists")
+                # Cumulative view: row may belong to another report/day; editing by
+                # stable row identity is allowed, but never across wells.
             else:
                 existing = query.filter_by(material_name=material_name, unit=unit,
                                            section_id=self.current_section_id,
