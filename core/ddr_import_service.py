@@ -174,8 +174,9 @@ def _strip_unaccepted_review_proposals(extracted: dict) -> None:
             if isinstance(values, dict):
                 values.pop(field_path, None)
 
-    # If any accepted decision exists for the same field, do not strip it.
-    # (For table/list rows, row-level matching below still applies.)
+    # If any accepted decision exists for the same scalar field, do not let a
+    # stale unresolved REVIEW duplicate strip the recovered value. Explicit
+    # REJECT/DEFER decisions must still strip.
     accepted_fields = {
         str(item.get("target_field") or item.get("canonical_field") or "")
         for item in review_rows
@@ -190,7 +191,8 @@ def _strip_unaccepted_review_proposals(extracted: dict) -> None:
         if decision in accepted:
             continue
         field_path_check = str(item.get("target_field") or item.get("canonical_field") or "")
-        if field_path_check and field_path_check in accepted_fields and "." in field_path_check:
+        if (field_path_check and field_path_check in accepted_fields and "." in field_path_check
+                and decision not in {"REJECT", "DEFER", "IGNORED", "IGNORE"}):
             _section, _key = field_path_check.split(".", 1)
             _storage = storage_by_section.get(_section, _section)
             _target = extracted.get(str(item.get("detected_table") or "scalar"))

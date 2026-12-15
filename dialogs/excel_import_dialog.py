@@ -926,7 +926,15 @@ class ExcelImportDialog(QDialog, DDRImportService):
         if cached and self._identity_assessment_matches(cached.get("assessment"), assessment):
             extracted.setdefault("metadata", {})["well_identity_decision"] = dict(cached["decision"])
             return True
-        decision, apply_all = self._ask_well_identity(assessment, batch_remaining=batch_remaining)
+        try:
+            res = self._ask_well_identity(assessment, batch_remaining=batch_remaining)
+        except TypeError:
+            # Backward-compatible with monkeypatches/callers that predate batch_remaining.
+            res = self._ask_well_identity(assessment)
+        if isinstance(res, tuple):
+            decision, apply_all = res
+        else:
+            decision, apply_all = res, False
         if not decision:
             return False
         if apply_all:
