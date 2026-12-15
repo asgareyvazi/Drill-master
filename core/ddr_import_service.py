@@ -1558,6 +1558,17 @@ class DDRImportService:
                 return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
             except ValueError:
                 return None
+        # dd-Mon-yyyy / dd-Month-yyyy (common in DDRs)
+        m = re.search(r"(?<!\d)(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s](20\d{2})(?!\d)", s)
+        if m:
+            months = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+                      "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+            mo = months.get(m.group(2)[:3].lower())
+            if mo:
+                try:
+                    return date(int(m.group(3)), mo, int(m.group(1))).isoformat()
+                except ValueError:
+                    return None
         # Common dd/mm/yyyy or dd-mm-yyyy (day-first, unambiguous when day>12)
         m = re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)", s)
         if m:
