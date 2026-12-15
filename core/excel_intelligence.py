@@ -1612,6 +1612,7 @@ class ExcelIntelligence:
                 "candidate_sources": candidate_metadata,
             }
 
+        self._rescue_missing_report_date(report, canonical)
         report.canonical_json = canonical
         report.extraction_time_ms = (time.time() - started) * 1000
         return report
@@ -1818,6 +1819,9 @@ class ExcelIntelligence:
                     "components": components,
                 }
 
+        # Best-effort rescue for report_date when assembly/mapping missed it.
+        self._rescue_missing_report_date(report, canonical)
+
         # Resolve the companion unit only after all scalar anchors have been
         # visited: OEOC places MW Unit on the row below Mud Weight. The
         # canonical payload is pcf; the untouched source magnitude/unit remain
@@ -1954,6 +1958,144 @@ class ExcelIntelligence:
         report.canonical_json = canonical
         report.extraction_time_ms = (time.time() - start_time) * 1000
         return report
+
+    def _rescue_missing_report_date(self, report: ImportReport, canonical: Dict) -> None:
+        """Best-effort report_date rescue for real-world DDR sheets.
+
+        Runs only when daily_report.report_date is still missing. Tries:
+        1) well_info.report_date (already extracted)
+        2) a single unambiguous date cell near a report/date label in the workbook
+        Never guesses ambiguous dates.
+        """
+        daily = canonical.get("daily_report")
+        if not isinstance(daily, dict) or daily.get("report_date") not in (None, ""):
+            return
+        # 1) copy from well_info
+        well_info = canonical.get("well_info")
+        if isinstance(well_info, dict) and well_info.get("report_date") not in (None, ""):
+            daily["report_date"] = well_info["report_date"]
+            daily["report_date_source"] = "copied_from_well_info"
+            report.field_provenance["daily_report.report_date"] = {
+                "source_file": report.raw_document.source_file if report.raw_document is not None else "",
+                "source_sheet": "",
+                "source_cell": "well_info.report_date",
+                "original_value": well_info.get("report_date"),
+                "normalized_value": daily["report_date"],
+                "extraction_method": "cross-section-copy",
+                "confidence": 0.95,
+                "validation_state": "valid",
+                "review_state": "accepted",
+            }
+            return
+        # 2) scan workbook for label+date cell
+        found = self._scan_workbook_for_report_date()
+        if not found:
+            return
+        daily["report_date"] = found["value"]
+        daily["report_date_source"] = "label_scan"
+        report.field_provenance["daily_report.report_date"] = {
+            "source_file": report.raw_document.source_file if report.raw_document is not None else "",
+            "source_sheet": found.get("sheet", ""),
+            "source_cell": found.get("cell", ""),
+            "original_value": found.get("original"),
+            "normalized_value": found["value"],
+            "extraction_method": "label-scan",
+            "confidence": 0.8,
+            "validation_state": "warning",
+            "review_state": "accepted_with_warning",
+            "label": found.get("label", ""),
+        }
+
+    def _scan_workbook_for_report_date(self):
+        """Find a single unambiguous report-date cell by scanning label/value pairs."""
+        from datetime import date, datetime
+        import re as _re
+
+        def _parse_date_value(v):
+            if v in (None, ""):
+                return None
+            if isinstance(v, datetime):
+                return v.date().isoformat()
+            if isinstance(v, date):
+                return v.isoformat()
+            s = str(v).strip()
+            if not s:
+                return None
+            m = _re.search(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", s)
+            if m:
+                try:
+                    return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+                except ValueError:
+                    return None
+            m = _re.search(r"(?<!\d)(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s](20\d{2})(?!\d)", s)
+            if m:
+                months = {"jan":1,"feb":2,"mar":3,"apr":4,"may":5,"jun":6,"jul":7,"aug":8,"sep":9,"oct":10,"nov":11,"dec":12}
+                mo = months.get(m.group(2)[:3].lower())
+                if mo:
+                    try:
+                        return date(int(m.group(3)), mo, int(m.group(1))).isoformat()
+                    except ValueError:
+                        return None
+            m = _re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)", s)
+            if m:
+                a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                day = month = None
+                if a > 12 and 1 <= b <= 12:
+                    day, month = a, b
+                elif b > 12 and 1 <= a <= 12:
+                    day, month = b, a
+                if day and month:
+                    try:
+                        return date(y, month, day).isoformat()
+                    except ValueError:
+                        return None
+            return None
+
+        def _norm_label(v):
+            return _re.sub(r"[^a-z0-9]+", " ", str(v or "").lower()).strip()
+
+        date_labels = {
+            "date", "report date", "reporting date", "daily report date", "ddr date",
+            "rpt date", "report day date", "report_date",
+        }
+        exclude = ("spud", "start", "end", "finish", "move", "release", "rig up", "rig down")
+        candidates = []
+        wb = self.workbook
+        if wb is None:
+            return None
+        for ws in wb.worksheets:
+            # scan top area and also any cell with date-like label
+            max_row = min(ws.max_row or 0, 120)
+            max_col = min(ws.max_column or 0, 40)
+            for r in range(1, max_row + 1):
+                for c in range(1, max_col + 1):
+                    cell = ws.cell(row=r, column=c)
+                    label = _norm_label(cell.value)
+                    if not label or label not in date_labels:
+                        continue
+                    # look right and below for a value
+                    for rr, cc in ((r, c + 1), (r, c + 2), (r + 1, c), (r + 1, c + 1)):
+                        if rr < 1 or rr > (ws.max_row or 0) or cc < 1 or cc > (ws.max_column or 0):
+                            continue
+                        v = ws.cell(row=rr, column=cc).value
+                        parsed = _parse_date_value(v)
+                        if not parsed:
+                            continue
+                        candidates.append({
+                            "value": parsed,
+                            "sheet": ws.title,
+                            "cell": ws.cell(row=rr, column=cc).coordinate,
+                            "original": v.isoformat() if hasattr(v, "isoformat") else str(v),
+                            "label": str(cell.value),
+                        })
+                        break
+        # unique values only
+        uniq = {}
+        for cand in candidates:
+            uniq.setdefault(cand["value"], cand)
+        if len(uniq) == 1:
+            return next(iter(uniq.values()))
+        return None
 
     @staticmethod
     def _assemble_date(year, month, day):
