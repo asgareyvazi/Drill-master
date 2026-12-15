@@ -174,12 +174,30 @@ def _strip_unaccepted_review_proposals(extracted: dict) -> None:
             if isinstance(values, dict):
                 values.pop(field_path, None)
 
+    # If any accepted decision exists for the same field, do not strip it.
+    # (For table/list rows, row-level matching below still applies.)
+    accepted_fields = {
+        str(item.get("target_field") or item.get("canonical_field") or "")
+        for item in review_rows
+        if isinstance(item, dict)
+        and str(item.get("decision", "REVIEW") or "REVIEW").strip().upper() in accepted
+    }
+
     for item in review_rows:
         if not isinstance(item, dict):
             continue
         decision = str(item.get("decision", "REVIEW") or "REVIEW").strip().upper()
         if decision in accepted:
             continue
+        field_path_check = str(item.get("target_field") or item.get("canonical_field") or "")
+        if field_path_check and field_path_check in accepted_fields and "." in field_path_check:
+            _section, _key = field_path_check.split(".", 1)
+            _storage = storage_by_section.get(_section, _section)
+            _target = extracted.get(str(item.get("detected_table") or "scalar"))
+            if not isinstance(_target, list):
+                _target = extracted.get(_storage)
+            if not isinstance(_target, list):
+                continue
         field_path = str(item.get("target_field") or item.get("canonical_field") or "")
         if "." not in field_path:
             continue
@@ -1693,6 +1711,14 @@ class DDRImportService:
             "review_state": "accepted_with_warning" if source_kind == "filename-fallback" else "accepted",
             "note": "Report date missing in workbook; used unambiguous date token from filename as fallback evidence." if source_kind == "filename-fallback" else "Copied from extracted well_info.report_date.",
         }
+        # Remove any existing unresolved proposal for the same field so it cannot
+        # cause _strip_unaccepted_review_proposals() to strip the recovered value.
+        review_rows[:] = [
+            r for r in review_rows
+            if not (isinstance(r, dict)
+                    and str(r.get("target_field") or r.get("canonical_field") or "") == "daily_report.report_date"
+                    and str(r.get("decision", "REVIEW") or "REVIEW").strip().upper() not in {"ACCEPT", "CONFIRMED"})
+        ]
         review_rows.append({
             "file": str(source_name or ""),
             "sheet": "",
