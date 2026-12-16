@@ -272,22 +272,21 @@ def pdf_split_info(source, expected_well: Optional[str]) -> Dict[str, Any]:
     return {"pdf_split": split.to_json()}
 
 
-def _extract_workbook(extract_file, workbook_path, *, limits, source_file=None):
-    """Call the existing workbook extractor, preserving CSV source identity when supported."""
+def _extract_workbook(extract_file, workbook_path, *, limits, source_file=None, profile=None):
+    """Call the workbook extractor with source identity/profile when its API supports them."""
     from core.workbook_io import HARD_LIMITS
 
     kwargs = {} if limits is HARD_LIMITS else {"limits": limits}
-    if source_file is not None:
-        try:
-            parameters = inspect.signature(extract_file).parameters.values()
-            accepts_source_file = any(
-                parameter.name == "source_file" or parameter.kind == inspect.Parameter.VAR_KEYWORD
-                for parameter in parameters
-            )
-        except (TypeError, ValueError):  # silent-ok: uninspectable extractors use the legacy call signature
-            accepts_source_file = False
-        if accepts_source_file:
-            kwargs["source_file"] = str(source_file)
+    try:
+        parameters = inspect.signature(extract_file).parameters.values()
+        parameter_names = {parameter.name for parameter in parameters}
+        accepts_kwargs = any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters)
+    except (TypeError, ValueError):  # silent-ok: uninspectable extractors use the legacy call signature
+        parameter_names, accepts_kwargs = set(), False
+    if source_file is not None and ("source_file" in parameter_names or accepts_kwargs):
+        kwargs["source_file"] = str(source_file)
+    if profile is not None and ("profile" in parameter_names or accepts_kwargs):
+        kwargs["profile"] = profile
     return extract_file(str(workbook_path), **kwargs)
 
 
@@ -379,7 +378,9 @@ def prepare_import(
             # The sheet / cell (shape) limits of the profile are checked by the extractor, which opens the
             # workbook; an injected extractor without the keyword is still called as before when no profile
             # tightens anything.
-            _rep, extracted = _extract_workbook(extract_file, path, limits=limits)
+            _rep, extracted = _extract_workbook(
+                extract_file, path, limits=limits, profile=profile
+            )
 
         if extracted is None and decision.engine == "csv":
             # CSV has no workbook template, but the Excel service already has a deliberately
@@ -396,7 +397,7 @@ def prepare_import(
                 check_workbook_file(clean, limits)
                 step("mapping")
                 _rep, extracted = _extract_workbook(
-                    extract_file, clean, limits=limits, source_file=source
+                    extract_file, clean, limits=limits, source_file=source, profile=profile
                 )
                 if isinstance(extracted, dict):
                     metadata = extracted.setdefault("metadata", {})

@@ -1289,8 +1289,10 @@ class ExcelIntelligence:
         template: Dict = None,
         source_file: Optional[str] = None,
         cached_workbook=None,
+        profile=None,
     ):
         self.workbook = workbook
+        self.report_profile = profile
         # openpyxl may discard the input path (notably when given a Path
         # object). The caller at the file boundary supplies it explicitly so
         # IR provenance never degrades to an empty source document.
@@ -1401,7 +1403,12 @@ class ExcelIntelligence:
             for alias in spec.aliases
             if header_key(alias)
         }
-        tables, consumed = detect_tables(self.cell_cache)
+        if self.report_profile is not None:
+            canonical_header_keys.update(
+                header_key(alias) for alias in self.report_profile.aliases
+                if header_key(alias)
+            )
+        tables, consumed = detect_tables(self.cell_cache, profile=self.report_profile)
         for sheet, storage, mapping, first, last, rows in tables:
             normalized_rows = self._normalize_table_records(
                 rows, storage, source_sheet=sheet,
@@ -1465,7 +1472,8 @@ class ExcelIntelligence:
                 [f"{sheet} {raw_cell.table or ''} {raw_cell.section_title or ''}"]
                 + nearby_values
             )
-            field_path = resolve_canonical_field(label, context)
+            profile_field = self.report_profile.resolve(label) if self.report_profile is not None else None
+            field_path = profile_field or resolve_canonical_field(label, context)
             if not field_path:
                 continue
 
@@ -1504,6 +1512,7 @@ class ExcelIntelligence:
                     break
             observations.setdefault(field_path, []).append({
                 "label": label,
+                "profile_mapped": bool(profile_field),
                 "sheet": sheet,
                 "row": row,
                 "column": col,
@@ -1514,6 +1523,7 @@ class ExcelIntelligence:
         for field_path, field_observations in observations.items():
             spec = FIELD_SPECS.get(field_path)
             first_observation = field_observations[0]
+            field_profile_mapped = any(item.get("profile_mapped") for item in field_observations)
             all_candidates = [
                 candidate
                 for observation in field_observations
@@ -1559,7 +1569,8 @@ class ExcelIntelligence:
                 status=status,
                 confidence=0.82 if chosen is not None else 0.0,
                 certainty=mapping_certainty(0.82, "label_match") if chosen is not None else "LOW",
-                source="generic-semantic",
+                source=(f"report-profile:{self.report_profile.key}:v{self.report_profile.version}"
+                        if field_profile_mapped and self.report_profile is not None else "generic-semantic"),
                 cell=source_cell,
                 row=source_row,
                 col=source_column,
@@ -2058,7 +2069,6 @@ class ExcelIntelligence:
             "date", "report date", "reporting date", "daily report date", "ddr date",
             "rpt date", "report day date", "report_date",
         }
-        exclude = ("spud", "start", "end", "finish", "move", "release", "rig up", "rig down")
         candidates = []
         wb = self.workbook
         if wb is None:

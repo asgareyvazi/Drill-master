@@ -1755,7 +1755,7 @@ class DDRImportService:
             "review_state": "accepted_with_warning" if source_kind == "filename-fallback" else "accepted",
         })
 
-    def extract_file(self, path, template=None, limits=None, source_file=None):
+    def extract_file(self, path, template=None, limits=None, source_file=None, profile=None):
         """Actual desktop Excel pipeline without presentation or persistence.
 
         M213: the file is refused before it is read when it exceeds the generic workbook limits
@@ -1784,6 +1784,7 @@ class DDRImportService:
                 template or {},
                 source_file=identity_source,
                 cached_workbook=cached_workbook,
+                profile=profile,
             )
             rep = (
                 excel_engine.extract()
@@ -1907,6 +1908,42 @@ class DDRImportService:
                 # (informational; no values, no proposed mapping).
                 "unmapped_content": unmapped_content_diagnostic(rep),
             }
+            if profile is not None:
+                used_targets = {
+                    result.canonical_field
+                    for result in rep.field_results
+                    if str(result.source or "").startswith(f"report-profile:{profile.key}:v{profile.version}")
+                }
+                used_targets.update(
+                    column.get("canonical")
+                    for table in rep.table_results
+                    for column in (table.columns or [])
+                    if column.get("canonical")
+                )
+                used_mappings = []
+                seen_profile_mappings = set()
+                for raw_cell in rep.raw_document.cells if rep.raw_document is not None else []:
+                    label = str(raw_cell.value or "").strip()
+                    target = profile.resolve(label)
+                    identity = (label.casefold(), target)
+                    if not target or target not in used_targets or identity in seen_profile_mappings:
+                        continue
+                    seen_profile_mappings.add(identity)
+                    used_mappings.append({
+                        "field": target,
+                        "label": label,
+                        "profile": profile.key,
+                        "version": profile.version,
+                        "source_sheet": raw_cell.location.sheet,
+                        "source_cell": raw_cell.location.cell,
+                    })
+                extracted["metadata"]["profile"] = {
+                    "key": profile.key,
+                    "name": profile.name,
+                    "version": profile.version,
+                    "confidence_threshold": profile.confidence_threshold,
+                    "mappings": used_mappings,
+                }
         finally:
             workbook.close()
             cached_workbook.close()

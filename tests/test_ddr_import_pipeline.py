@@ -113,7 +113,8 @@ def test_csv_basename_does_not_change_generic_report_date_mapping(tmp_path):
         metadata = result.extracted["metadata"]
         assert metadata["template_version"] == "generic-ir"
         assert metadata.get("profile") is None
-        assert (result.extracted.get("daily_report") or {}).get("report_date") is None
+        assert (result.extracted.get("daily_report") or {}).get("report_date") == "2026-01-02"
+        assert (result.extracted.get("daily_report") or {}).get("report_date_source") == "label_scan"
         raw_ir = metadata["raw_ir"]
         assert raw_ir["source_file"]
         assert {cell["location"]["sheet"] for cell in raw_ir["cell_values"]} == {"Imported"}
@@ -122,3 +123,53 @@ def test_csv_basename_does_not_change_generic_report_date_mapping(tmp_path):
     assert summary.import_report["source_provenance"]["file_name"] == "summary.csv"
     assert ddr.extracted["metadata"]["raw_ir"]["source_file"].endswith("ddr.csv")
     assert summary.extracted["metadata"]["raw_ir"]["source_file"].endswith("summary.csv")
+
+
+def test_selected_report_profile_aliases_are_applied_to_excel_and_csv(tmp_path):
+    """Saved company aliases must reach the deterministic spreadsheet importer."""
+    from core.ddr_import_service import DDRImportService
+    from core.ddr_report_profiles import ReportProfile
+
+    csv_source = tmp_path / "company-survey.csv"
+    csv_source.write_text(
+        "Measured Hole Depth,Inclination Angle,Azimuth Angle\n100,1.2,45.0\n200,2.3,46.0\n",
+        encoding="utf-8",
+    )
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Survey Data"
+    for row in [
+        ["Measured Hole Depth", "Inclination Angle", "Azimuth Angle"],
+        [100, 1.2, 45.0],
+        [200, 2.3, 46.0],
+    ]:
+        sheet.append(row)
+    xlsx_source = tmp_path / "company-survey.xlsx"
+    workbook.save(xlsx_source)
+    workbook.close()
+    profile = ReportProfile(
+        key="company-x-survey", version=1, name="Company X survey", operator="Company X",
+        report_format="survey", aliases={
+            "Measured Hole Depth": "survey.md",
+            "Inclination Angle": "survey.inc",
+            "Azimuth Angle": "survey.azi",
+        },
+    )
+    service = DDRImportService()
+    for source in (csv_source, xlsx_source):
+        result = prepare_import(
+            str(source), profile=profile, route=route_file,
+            template_matcher=service._auto_match_template,
+            extract_file=service.extract_file, meaningful=has_meaningful_canonical_data,
+        )
+
+        assert result.ok, str(result.error)
+        assert [(row["md"], row["inc"], row["azi"]) for row in result.extracted["surveys"]] == [
+            (100.0, 1.2, 45.0), (200.0, 2.3, 46.0),
+        ]
+        profile_info = result.extracted["metadata"]["profile"]
+        assert profile_info["key"] == "company-x-survey"
+        assert {mapping["field"] for mapping in profile_info["mappings"]} == {
+            "survey.md", "survey.inc", "survey.azi",
+        }

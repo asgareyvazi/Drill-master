@@ -25,7 +25,7 @@ def header_key(value):
     return re.sub(r"[^a-z0-9]+", "", text)
 
 
-def _header_aliases(section):
+def _header_aliases(section, profile=None):
     specs = {path: spec for path, spec in FIELD_SPECS.items() if path.startswith(section + ".")}
     aliases = {}
     for path, spec in specs.items():
@@ -33,6 +33,14 @@ def _header_aliases(section):
             key = header_key(alias)
             if key:
                 aliases.setdefault(key, set()).add(path)
+    # Operator-approved aliases extend, but never replace, canonical aliases.
+    # A collision remains ambiguous so a company profile cannot silently
+    # override a canonical header with a different meaning.
+    for source, target in getattr(profile, "aliases", {}).items():
+        if str(target).startswith(section + "."):
+            key = header_key(source)
+            if key:
+                aliases.setdefault(key, set()).add(str(target))
     return aliases
 
 
@@ -56,7 +64,7 @@ def _clusters(entries):
     return clusters
 
 
-def detect_tables(cells_by_sheet):
+def detect_tables(cells_by_sheet, profile=None):
     """Return structurally bounded table rows and cells owned by those tables.
 
     Headers may occupy one or two rows.  Duplicate mappings, missing
@@ -73,7 +81,7 @@ def detect_tables(cells_by_sheet):
         for position, ((cell_row, col), value) in enumerate(cells.items()):
             by_row.setdefault(cell_row, []).append((position, cell_row, col, value))
         for section, (required, storage) in SIGNATURES.items():
-            aliases = _header_aliases(section)
+            aliases = _header_aliases(section, profile=profile)
             for row in range(1, last_row + 1):
                 # Cells already owned by a previously detected table cannot
                 # start another interpretation of the same source structure.
