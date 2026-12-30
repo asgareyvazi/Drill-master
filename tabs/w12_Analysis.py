@@ -462,28 +462,7 @@ def _read_section_daily(page, session):
 
 def _read_milestones(page, session):
     """("sections", names, fact_days, plan_days) | ("reports", [(date, depth, bore)]) | ("none",)."""
-    from core.actual_vs_plan import section_actual_days
-    from core.database import Section
-    # Section is the narrowest and authoritative selection; otherwise narrow
-    # to the selected bore or retain the whole-well section list.
-    sec_q = session.query(Section).filter(Section.well_id == page.current_well_id)
-    section_id = getattr(page, "current_section_id", None)
-    if section_id is not None:
-        sec_q = sec_q.filter(Section.id == section_id)
-    elif page.current_wellbore_id:
-        sec_q = sec_q.filter(Section.wellbore_id == page.current_wellbore_id)
-    sections = sec_q.order_by(Section.depth_from).all()
-    if not sections:
-        # No fallback to a broader scope when a selected section/bore has no
-        # milestone record; that would silently replace the user's scope.
-        if section_id is not None or page.current_wellbore_id:
-            return ("none",)
-        rows = page._scope_reports_query(session).with_entities(
-            DailyReport.report_date, DailyReport.depth_2400, DailyReport.wellbore_id
-        ).order_by(DailyReport.report_date).all()
-        return ("reports", [tuple(r) for r in rows])
-    return ("sections", [s.name for s in sections], [section_actual_days(session, s.id) for s in sections],
-            [s.planned_days for s in sections])
+    return ev.milestone_inputs(session, page._analysis_scope())
 
 
 def _rop_inputs(page, session):

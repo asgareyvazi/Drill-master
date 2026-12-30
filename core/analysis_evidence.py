@@ -917,6 +917,34 @@ def load_rop_rows(session, scope: AnalysisScope) -> list:
     return rows
 
 
+def milestone_inputs(session, scope: AnalysisScope):
+    """Plain section-plan or report-depth inputs for the W12 milestone view.
+
+    The selected section/bore remains authoritative: an empty narrow scope is
+    reported as ``none`` rather than widened to the whole well.
+    """
+    from core.actual_vs_plan import section_actual_days
+    from core.database import DailyReport, Section
+
+    query = session.query(Section).filter(Section.well_id == scope.well_id)
+    narrowed = scope.level == SCOPE_SECTION or bool(scope.wellbore_id)
+    if scope.section_id is not None:
+        query = query.filter(Section.id == scope.section_id)
+    elif scope.wellbore_id:
+        query = query.filter(Section.wellbore_id == scope.wellbore_id)
+    sections = query.order_by(Section.depth_from).all()
+    if sections:
+        return ("sections", [row.name for row in sections],
+                [section_actual_days(session, row.id) for row in sections],
+                [row.planned_days for row in sections])
+    if narrowed:
+        return ("none",)
+    reports = scoped_reports_query(session, scope).with_entities(
+        DailyReport.report_date, DailyReport.depth_2400, DailyReport.wellbore_id
+    ).order_by(DailyReport.report_date).all()
+    return ("reports", [tuple(row) for row in reports])
+
+
 def load_report_rop_rows(session, scope: AnalysisScope) -> list:
     """Report-header ROP observations for one explicit analysis scope.
 
