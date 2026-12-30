@@ -1,0 +1,131 @@
+"""Section scope is authoritative over a stale wellbore selection."""
+from datetime import date, time
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from core.analysis_evidence import (
+    AnalysisScope,
+    SCOPE_SECTION,
+    SCOPE_WELL,
+    load_npt_inputs,
+    scoped_params_query,
+    scoped_reports_query,
+)
+from core.database import (
+    Base,
+    Company,
+    DailyReport,
+    DrillingParameters,
+    Project,
+    Section,
+    TimeLog24H,
+    Well,
+    Wellbore,
+)
+
+
+def _session():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+
+
+def _section_fixture(session):
+    company = Company(name="Scope Co", code="SCOPE")
+    session.add(company)
+    session.flush()
+    project = Project(name="Scope Project", code="SP", company_id=company.id)
+    session.add(project)
+    session.flush()
+    well = Well(name="Scope Well", code="SW", project_id=project.id)
+    session.add(well)
+    session.flush()
+    orig = Wellbore(well_id=well.id, name="Original", wellbore_type="original")
+    session.add(orig)
+    session.flush()
+    sidetrack = Wellbore(
+        well_id=well.id, name="ST-1", wellbore_type="sidetrack",
+        parent_wellbore_id=orig.id, kickoff_md=1000,
+    )
+    session.add(sidetrack)
+    session.flush()
+    original_section = Section(
+        well_id=well.id, wellbore_id=orig.id, name="Original section",
+        depth_from=0, depth_to=1000,
+    )
+    selected_section = Section(
+        well_id=well.id, wellbore_id=sidetrack.id, name="Selected section",
+        depth_from=1000, depth_to=2000, planned_days=3,
+    )
+    session.add_all([original_section, selected_section])
+    session.flush()
+    original_report = DailyReport(
+        well_id=well.id, wellbore_id=orig.id, section_id=original_section.id,
+        report_number=1, report_date=date(2026, 1, 1), depth_2400=1000,
+    )
+    selected_report = DailyReport(
+        well_id=well.id, wellbore_id=sidetrack.id, section_id=selected_section.id,
+        report_number=2, report_date=date(2026, 1, 2), depth_2400=1500,
+    )
+    session.add_all([original_report, selected_report])
+    session.flush()
+    session.add_all([
+        DrillingParameters(well_id=well.id, report_id=original_report.id,
+                           report_date=original_report.report_date, avg_rop=10),
+        DrillingParameters(well_id=well.id, report_id=selected_report.id,
+                           report_date=selected_report.report_date, avg_rop=50),
+        TimeLog24H(report_id=original_report.id, time_from=time(0), time_to=time(1),
+                   duration=1, is_npt=True, main_code="NPT-ORIG"),
+        TimeLog24H(report_id=selected_report.id, time_from=time(0), time_to=time(2),
+                   duration=2, is_npt=True, main_code="NPT-SECTION"),
+    ])
+    session.commit()
+    return well.id, orig.id, selected_section.id, selected_report.id
+
+
+def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
+    session = _session()
+    try:
+        well_id, orig_id, section_id, report_id = _section_fixture(session)
+        scope = AnalysisScope(
+            well_id=well_id,
+            wellbore_id=orig_id,  # deliberately conflicts with selected section's bore
+            section_id=section_id,
+            level=SCOPE_SECTION,
+        )
+
+        reports = scoped_reports_query(session, scope).all()
+        params = scoped_params_query(session, scope).all()
+        npt_reports, npt_logs = load_npt_inputs(session, scope)
+
+        assert [row.id for row in reports] == [report_id]
+        assert [row.avg_rop for row in params] == [50]
+        assert [row["report_id"] for row in npt_reports] == [report_id]
+        assert [row["code"] for row in npt_logs] == ["NPT-SECTION"]
+        assert scope.label() == f"Well #{well_id} / Section #{section_id}"
+        from core.actual_vs_plan import section_actual_vs_plan
+        plan = section_actual_vs_plan(session, well_id, section_id)
+        assert plan["depth"]["actual"] == 500
+        assert plan["depth"]["planned"] == 1000
+        assert plan["hours"]["actual"] == 2
+        assert plan["hours"]["planned"] == 72
+    finally:
+        session.close()
+
+
+def test_wellbore_scope_remains_distinct_when_no_section_selected():
+    session = _session()
+    try:
+        well_id, orig_id, _section_id, _report_id = _section_fixture(session)
+        scope = AnalysisScope(well_id=well_id, wellbore_id=orig_id, level=SCOPE_WELL)
+        reports = scoped_reports_query(session, scope).all()
+        assert len(reports) == 1
+        assert reports[0].wellbore_id == orig_id
+    finally:
+        session.close()

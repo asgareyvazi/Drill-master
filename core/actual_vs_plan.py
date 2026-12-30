@@ -159,6 +159,49 @@ def section_actual_days(session, section_id):
     return hours / 24 if hours is not None else None
 
 
+def section_actual_vs_plan(session, well_id, section_id):
+    """Read section-specific footage/time plan variance without broadening scope.
+
+    Invalid/missing section ownership, depth bounds, actual depth, or time
+    coverage remain unknown; they are never converted to a zero measurement.
+    """
+    from core.database import DailyReport, Section, TimeLog24H
+    from core.operational_time import summarize_time_logs
+
+    empty = {"actual": None, "planned": None, "delta": None, "pct": None, "status": "not_assessed"}
+    section = session.query(Section).filter(
+        Section.id == section_id, Section.well_id == well_id
+    ).one_or_none()
+    if section is None:
+        return {"depth": empty.copy(), "hours": empty.copy(), "scope": f"section:{section_id}"}
+
+    reports = session.query(DailyReport).filter(
+        DailyReport.well_id == well_id, DailyReport.section_id == section_id
+    ).all()
+    depths = [r.depth_2400 for r in reports if r.depth_2400 is not None]
+    actual_depth = (max(depths) - section.depth_from
+                    if depths and section.depth_from is not None else None)
+    if actual_depth is not None and actual_depth < 0:
+        actual_depth = None
+    planned_depth = (section.depth_to - section.depth_from
+                     if section.depth_to is not None and section.depth_from is not None
+                     and section.depth_to > section.depth_from else None)
+    report_ids = [r.id for r in reports]
+    logs = session.query(TimeLog24H).filter(TimeLog24H.report_id.in_(report_ids)).all() if report_ids else []
+    actual_hours = summarize_time_logs(logs)["total_hours"]
+    planned_hours = section.planned_days * 24 if section.planned_days is not None else None
+
+    def variance(actual, planned):
+        delta = actual - planned if actual is not None and planned is not None else None
+        pct = (delta / planned * 100) if delta is not None and planned else None
+        return {"actual": actual, "planned": planned, "delta": delta, "pct": pct,
+                "status": "assessed" if pct is not None else "not_assessed"}
+
+    return {"depth": variance(actual_depth, planned_depth),
+            "hours": variance(actual_hours, planned_hours),
+            "scope": f"section:{section_id}"}
+
+
 def summarize_actual_vs_plan(plan, activities, reports, time_logs, drilling_params, cost_records):
     """Plan-vs-actual metrics from already-loaded records (no database access).
 

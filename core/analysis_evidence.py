@@ -813,10 +813,10 @@ class AnalysisScope:
                 f"|report={self.report_id}|level={self.level}")
 
     def label(self) -> str:
+        if self.level == SCOPE_SECTION:
+            return f"Well #{self.well_id} / Section #{self.section_id}"
         base = f"Well #{self.well_id}" + (f" / Wellbore #{self.wellbore_id}"
                                           if self.wellbore_id else " (whole well)")
-        if self.level == SCOPE_SECTION:
-            return f"{base} / Section #{self.section_id}"
         if self.level == SCOPE_REPORT:
             return f"{base} / Report #{self.report_id}"
         return base
@@ -826,13 +826,36 @@ def scoped_reports_query(session, scope: AnalysisScope):
     from core.database import DailyReport
 
     q = session.query(DailyReport).filter(DailyReport.well_id == scope.well_id)
-    if scope.wellbore_id:
-        q = q.filter(DailyReport.wellbore_id == scope.wellbore_id)
     if scope.level == SCOPE_SECTION:
+        # The selected section is the authoritative narrowest scope; ignore a
+        # stale/independent bore selection rather than returning an empty or
+        # differently scoped result.
         q = q.filter(DailyReport.section_id == scope.section_id)
-    elif scope.level == SCOPE_REPORT:
-        q = q.filter(DailyReport.id == scope.report_id)
+    else:
+        if scope.wellbore_id:
+            q = q.filter(DailyReport.wellbore_id == scope.wellbore_id)
+        if scope.level == SCOPE_REPORT:
+            q = q.filter(DailyReport.id == scope.report_id)
     return q
+
+
+def scoped_params_query(session, scope: AnalysisScope):
+    """Drilling parameters owned by the selected report/section/bore/well.
+
+    Narrow scopes follow report_id ownership only. Whole-well scope retains
+    the guarded legacy fallback that avoids counting an unlinked duplicate.
+    """
+    from core.database import DailyReport, DrillingParameters
+    from core.operations_intelligence import canonical_params_clause
+
+    if scope.level == SCOPE_WELL and not scope.wellbore_id:
+        return (session.query(DrillingParameters)
+                .filter(DrillingParameters.well_id == scope.well_id)
+                .filter(canonical_params_clause(DrillingParameters)))
+    report_ids = scoped_reports_query(session, scope).with_entities(DailyReport.id)
+    return (session.query(DrillingParameters)
+            .filter(DrillingParameters.well_id == scope.well_id)
+            .filter(DrillingParameters.report_id.in_(report_ids)))
 
 
 def load_rop_rows(session, scope: AnalysisScope) -> list:

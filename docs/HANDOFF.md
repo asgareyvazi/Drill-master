@@ -58,6 +58,13 @@
 - G5 Engineering correctness / local assistant boundaries / full test quality: **INCOMPLETE** (local full pytest cannot run due to G0; source CI is now green on 2ae0b61 including 3.12 coverage leg, but this does not equal GUI/real-data/operator acceptance; previous 3.12 failure root cause remains unproven).
 - G6 Windows readiness/installer/upgrade/signing/operator acceptance: **PARTIAL / BLOCKED** (Windows release validation run `49245528126` on SHA `2ae0b61` passed: 1897/1901 tests, lifecycle=PASS, 5x M52 stress PASS, installer+portable zip produced/byte-verified; but **signing=UNSIGNED** and no operator acceptance / no published release).
 
+## Phased mission progress (2026-12-13)
+- Phase 0 baseline: current branch was synced to pushed `f33130f`; worktree clean before new work. Actual repo contains all seven listed PDF-only modules (`core/authorization.py`, `core/knowledge_retrieval.py`, `core/witsml_pilot.py`, `core/ddr_import_pipeline.py`, `tabs/knowledge_assistant.py`, `tabs/documents_tab.py`, `ui/ribbon.py`). Python 3.11.2 is the local interpreter; lock header and CI matrix target 3.11–3.13. Corrected project metadata/README from 3.10+ to 3.11+ and added a metadata regression test; commit `47695cb` pushed.
+- Phase 1 partial: W12 monitoring scope now resolves section > wellbore > well for canonical report/parameter queries, KPI source, NPT/time denominator, NPT forecasting, risk and operations intelligence, section milestones, plan-vs-actual, cache key, scope labels, and section-change refresh. Shared section query helpers are in `core/analysis_evidence.py`; section plan-vs-actual read moved to `core/actual_vs_plan.py` so the W12 UI does not add new direct queries for it. Added conflicting-section-vs-bore integration fixtures and handler coverage in the W12 test file.
+- `.xls` already is excluded from the chooser and explicitly rejected with a convert-to-XLSX message; router/capability tests confirm this, so no change needed.
+- Phase 1 focused validation: 95 passed across section-scope, analysis-evidence, wellbore-section-performance, operational-time and Python metadata tests; 33 passed for import router/capability tests. Ruff and py_compile passed. W12 Qt-specific test file not run locally because PySide6 is absent; no screenshots produced. No duplicate modules removed, no DB migration performed.
+- Remaining Phase 1 work: implement and exercise ContextBar/SmartTable pilot only in a Qt-capable environment and capture the requested screenshots; add complete multi-filter/daily cumulative monitoring, unknown-section bucket, row drillthrough, chart/export behavior. No claim of Phase 1 completion.
+
 ## Not claimed
 - No real GUI acceptance, no current screenshot.
 - No real DDR acceptance (no real samples provided).

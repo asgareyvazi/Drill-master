@@ -426,11 +426,25 @@ def _read_has_bores(page, session):
 
 
 def _read_plan(page, session):
-    return page.db.get_actual_vs_plan(page.current_well_id)
+    section_id = getattr(page, "current_section_id", None)
+    if section_id is None:
+        return page.db.get_actual_vs_plan(page.current_well_id)
+
+    # Section scope has its own persisted plan bounds/duration; do not show the
+    # whole-well plan as if it belonged to the selected section.
+    from core.actual_vs_plan import section_actual_vs_plan
+
+    return section_actual_vs_plan(session, page.current_well_id, section_id)
 
 
 def _read_intel(page, session):
-    return _service(page).analyze_well(page.current_well_id)
+    service = _service(page)
+    section_id = getattr(page, "current_section_id", None)
+    if section_id is not None:
+        return service.analyze_section(section_id)
+    if getattr(page, "current_wellbore_id", None):
+        return service.analyze_wellbore(page.current_wellbore_id)
+    return service.analyze_well(page.current_well_id)
 
 
 def _read_evidence(scope, metric_key, page, session):
@@ -441,18 +455,23 @@ def _read_milestones(page, session):
     """("sections", names, fact_days, plan_days) | ("reports", [(date, depth, bore)]) | ("none",)."""
     from core.actual_vs_plan import section_actual_days
     from core.database import Section
-    # Sections in the active scope. Bore selected -> only that bore's sections
-    # (via Section.wellbore_id); otherwise the whole well.
+    # Section is the narrowest and authoritative selection; otherwise narrow
+    # to the selected bore or retain the whole-well section list.
     sec_q = session.query(Section).filter(Section.well_id == page.current_well_id)
-    if page.current_wellbore_id:
+    section_id = getattr(page, "current_section_id", None)
+    if section_id is not None:
+        sec_q = sec_q.filter(Section.id == section_id)
+    elif page.current_wellbore_id:
         sec_q = sec_q.filter(Section.wellbore_id == page.current_wellbore_id)
     sections = sec_q.order_by(Section.depth_from).all()
     if not sections:
-        # Report-derived milestones are whole-well only (report grouping is not section-scoped).
-        if page.current_wellbore_id:
+        # No fallback to a broader scope when a selected section/bore has no
+        # milestone record; that would silently replace the user's scope.
+        if section_id is not None or page.current_wellbore_id:
             return ("none",)
-        rows = session.query(DailyReport.report_date, DailyReport.depth_2400, DailyReport.wellbore_id)\
-            .filter(DailyReport.well_id == page.current_well_id).order_by(DailyReport.report_date).all()
+        rows = page._scope_reports_query(session).with_entities(
+            DailyReport.report_date, DailyReport.depth_2400, DailyReport.wellbore_id
+        ).order_by(DailyReport.report_date).all()
         return ("reports", [tuple(r) for r in rows])
     return ("sections", [s.name for s in sections], [section_actual_days(session, s.id) for s in sections],
             [s.planned_days for s in sections])
@@ -484,7 +503,13 @@ def _rop_inputs(page, session):
 
 
 def _npt_forecast_inputs(page, session):
-    scope = ev.AnalysisScope(well_id=page.current_well_id, wellbore_id=getattr(page, "current_wellbore_id", None))
+    section_id = getattr(page, "current_section_id", None)
+    scope = ev.AnalysisScope(
+        well_id=page.current_well_id,
+        wellbore_id=None if section_id is not None else getattr(page, "current_wellbore_id", None),
+        section_id=section_id,
+        level=ev.SCOPE_SECTION if section_id is not None else ev.SCOPE_WELL,
+    )
     return ev.npt_daily_series(*ev.load_npt_inputs(session, scope))
 
 
@@ -498,15 +523,14 @@ def _cost_inputs(page, session):
 
 
 def _risk_inputs(page, session):
-    well_id = page.current_well_id
-    kpis = _service(page).analyze_well(well_id).get("kpis", {})
+    kpis = page._canonical_scope_kpis()
     if kpis.get("error"):
         raise RuntimeError(f"canonical risk inputs failed: {kpis['error']}")
-    days = ev.npt_daily_series(*ev.load_npt_inputs(session, ev.AnalysisScope(well_id=well_id)))
-    first, last = session.query(func.min(DailyReport.report_date),
-                                func.max(DailyReport.report_date))\
-        .filter(DailyReport.well_id == well_id).one()
-    return kpis, days, first, last
+    scope = page._analysis_scope()
+    days = ev.npt_daily_series(*ev.load_npt_inputs(session, scope))
+    reports = page._scope_reports_query(session).all()
+    dates = [r.report_date for r in reports if r.report_date is not None]
+    return kpis, days, min(dates) if dates else None, max(dates) if dates else None
 
 
 _ANALYTICS_INPUTS = {
@@ -2196,11 +2220,14 @@ class AnalysisWidget(DrillTabBase):
         finally:
             session.close()
 
-    def _analysis_scope(self, level=ev.SCOPE_WELL):
+    def _analysis_scope(self, level=None):
+        section_id = getattr(self, "current_section_id", None)
+        if level is None:
+            level = ev.SCOPE_SECTION if section_id is not None else ev.SCOPE_WELL
         return ev.AnalysisScope(
             well_id=self.current_well_id,
-            wellbore_id=getattr(self, "current_wellbore_id", None),
-            section_id=getattr(self, "current_section_id", None),
+            wellbore_id=None if level == ev.SCOPE_SECTION else getattr(self, "current_wellbore_id", None),
+            section_id=section_id,
             report_id=getattr(self, "current_report_id", None),
             level=level)
 
@@ -2233,36 +2260,20 @@ class AnalysisWidget(DrillTabBase):
         return rows[0] if len(rows) == 1 else None
 
     def _scope_reports_query(self, session):
-        """A DailyReport query filtered to the active scope.
+        """DailyReports for the selected section, wellbore, or whole well.
 
-        Bore selected -> DailyReport.wellbore_id == bore (unknown-bore reports
-        excluded). Otherwise the whole well. Daily cards add their section/
-        report filter in get_today_data; aggregate charts remain bore-wide.
+        Scope priority is section > wellbore > well. A section selection is
+        authoritative even if a stale/independent wellbore selection remains.
         """
-        q = session.query(DailyReport).filter(DailyReport.well_id == self.current_well_id)
-        if self.current_wellbore_id:
-            q = q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
-        return q
+        return ev.scoped_reports_query(session, self._analysis_scope())
 
     def _scope_params_query(self, session):
-        """A DrillingParameters query filtered to the active scope.
+        """DrillingParameters for section > wellbore > whole-well scope.
 
-        Bore scope is resolved through the report ownership chain
-        (DrillingParameters.report_id -> DailyReport.wellbore_id) so a
-        parameter row is attributed to exactly the bore its report belongs to.
+        Narrow scopes resolve ownership only through report_id -> DailyReport;
+        legacy unlinked rows are included only in the whole-well fallback.
         """
-        from core.operations_intelligence import canonical_params_clause
-
-        q = session.query(DrillingParameters).filter(
-            DrillingParameters.well_id == self.current_well_id)
-        if not self.current_wellbore_id:
-            # Whole well: the same legacy-row rule as the canonical service, so
-            # best ROP / midpoints / series can never count a date twice.
-            q = q.filter(canonical_params_clause(DrillingParameters))
-        if self.current_wellbore_id:
-            q = (q.join(DailyReport, DrillingParameters.report_id == DailyReport.id)
-                  .filter(DailyReport.wellbore_id == self.current_wellbore_id))
-        return q
+        return ev.scoped_params_query(session, self._analysis_scope())
 
     def calculate_kpis(self, session):
         """Scope-aware KPIs, with shared metrics from the canonical service.
@@ -2499,7 +2510,10 @@ class AnalysisWidget(DrillTabBase):
 
         npt_q = session.query(TimeLog24H, DailyReport).join(DailyReport)\
                           .filter(DailyReport.well_id == well_id, TimeLog24H.is_npt.is_(True))
-        if self.current_wellbore_id:
+        section_id = getattr(self, "current_section_id", None)
+        if section_id is not None:
+            npt_q = npt_q.filter(DailyReport.section_id == section_id)
+        elif self.current_wellbore_id:
             npt_q = npt_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
         npt_rows = npt_q.order_by(DailyReport.report_date, TimeLog24H.time_from).all()
         entries, cats, unknown_count = collect_npt_entries(npt_rows)
@@ -2508,11 +2522,14 @@ class AnalysisWidget(DrillTabBase):
         # denominator is genuinely unknown, not 1. With recorded time and no NPT
         # rows, NPT is a real 0.0 and the percentage is a real 0%.
         th_q = session.query(TimeLog24H).join(DailyReport).filter(DailyReport.well_id == well_id)
-        if self.current_wellbore_id:
+        if section_id is not None:
+            th_q = th_q.filter(DailyReport.section_id == section_id)
+        elif self.current_wellbore_id:
             th_q = th_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
         metrics = summarize_time_logs(th_q.all())
-        scope = ev.AnalysisScope(well_id=well_id,
-                                 wellbore_id=getattr(self, "current_wellbore_id", None))
+        scope = self._analysis_scope(
+            level=ev.SCOPE_SECTION if section_id is not None else ev.SCOPE_WELL
+        )
         days = ev.npt_daily_series(*ev.load_npt_inputs(session, scope))
         return {'entries': entries, 'categories': cats, 'total_npt': metrics["npt_hours"],
                 'npt_percentage': metrics["npt_percent"], 'total_hours': metrics["total_hours"],
@@ -2528,14 +2545,14 @@ class AnalysisWidget(DrillTabBase):
     def _scope_key(self):
         """Cache-key suffix that encodes the active scope.
 
-        Whole-well and each bore get distinct keys so switching scope can never
-        surface another scope's cached numbers (§13). Section scope, when a
-        section is selected without a bore, is encoded too.
+        Section, wellbore, and whole-well scopes get distinct keys; the
+        narrowest selected scope wins so switching context cannot reuse broader
+        cached numbers.
         """
+        if getattr(self, "current_section_id", None) is not None:
+            return f"section:{self.current_section_id}"
         if self.current_wellbore_id:
             return f"wellbore:{self.current_wellbore_id}"
-        if getattr(self, "current_section_id", None):
-            return f"section:{self.current_section_id}"
         return f"well:{self.current_well_id}"
 
     def _canonical_scope_kpis(self):
@@ -2551,10 +2568,11 @@ class AnalysisWidget(DrillTabBase):
         if service is None:
             from core.operations_intelligence import OperationsIntelligenceService
             service = OperationsIntelligenceService(self.db)
+        section_id = getattr(self, "current_section_id", None)
+        if section_id is not None:
+            return service.analyze_section(section_id).get("kpis", {})
         if self.current_wellbore_id:
             return service.analyze_wellbore(self.current_wellbore_id).get("kpis", {})
-        if getattr(self, "current_section_id", None) and not self.current_well_id:
-            return service.analyze_section(self.current_section_id).get("kpis", {})
         return service.analyze_well(self.current_well_id).get("kpis", {})
 
     # ---- Data update methods ----
@@ -3229,7 +3247,7 @@ class AnalysisWidget(DrillTabBase):
         return ev.risk_scores(npt_pct, days_without_lti, has_safety_report)
 
     def analyze_risk(self, session):
-        """Rule-based whole-well risk screening with its evidence and rules."""
+        """Rule-based risk screening with evidence for the active scope."""
         well_id = self.current_well_id
         if not well_id:
             self.results_text.setText("No well selected")
@@ -3260,9 +3278,14 @@ class AnalysisWidget(DrillTabBase):
 
         overall = assessment["overall"]
         report = f"⚠️ RISK SCREENING (rule-based; NOT a probability or a measurement)\n{'='*40}\n"
-        report += "Scope: Whole Well (NPT and safety are assessed at well level)"
-        bore = getattr(self, "current_wellbore_id", None)
-        report += (f"; not narrowed to wellbore #{bore}\n" if bore else "\n")
+        scope = self._analysis_scope()
+        report += f"Scope: {scope.label()} (unavailable safety inputs remain NOT ASSESSED)"
+        if scope.level == ev.SCOPE_SECTION:
+            report += "\n"
+        elif scope.wellbore_id:
+            report += f"; restricted to selected wellbore #{scope.wellbore_id}\n"
+        else:
+            report += "\n"
         report += f"Period: {first or '—'} to {last or '—'}\n"
         if overall["assessed"]:
             report += f"Overall level: {overall['level']} ({overall['reason']})\n"
@@ -3340,10 +3363,13 @@ class AnalysisWidget(DrillTabBase):
             logger.error("Error loading milestones data: %s", getattr(e, "kind", None) or type(e).__name__)
 
     def _update_milestones_scope_label(self):
-        """Reflect the milestones scope (bore-narrowed vs whole-well)."""
+        """Reflect the active section > wellbore > well scope."""
         if not hasattr(self, "milestones_scope_label"):
             return
-        if self.current_wellbore_id:
+        section_id = getattr(self, "current_section_id", None)
+        if section_id is not None:
+            self.milestones_scope_label.setText(f"Scope: Section — #{section_id}")
+        elif self.current_wellbore_id:
             name = self.current_wellbore_name or f"#{self.current_wellbore_id}"
             self.milestones_scope_label.setText(f"Scope: Wellbore — {name}")
         else:
@@ -3482,7 +3508,14 @@ class AnalysisWidget(DrillTabBase):
         label = getattr(self, "scope_label", None)
         if label is None:
             return
-        if self.current_wellbore_id:
+        section_id = getattr(self, "current_section_id", None)
+        if section_id is not None:
+            label.setText(f"🎯 Scope: Section — #{section_id}")
+            label.setToolTip(
+                "Analytics are scoped to this section. Section selection takes priority "
+                "over any wellbore selection; reports with no section are excluded.")
+            label.setStyleSheet("font-weight: bold; padding: 5px; color: #5dade2;")
+        elif self.current_wellbore_id:
             name = self.current_wellbore_name or f"#{self.current_wellbore_id}"
             label.setText(f"🎯 Scope: Wellbore — {name}")
             label.setToolTip(
@@ -3519,12 +3552,21 @@ class AnalysisWidget(DrillTabBase):
                     "font-weight: bold; padding: 5px; color: #7f8c8d;")
 
     def on_section_changed(self, section_id, section_data):
-        self.current_section_id = section_id
+        self.current_section_id = section_id or None
         self.current_report_id = None
         self._generation += 1
         self.clear_cache()
-        self.update_data_quality()
-        self.update_daily_data()
+        evidence_level = getattr(self, "evidence_level", None)
+        if self.current_section_id is not None and evidence_level is not None:
+            index = evidence_level.findData(ev.SCOPE_SECTION)
+            if index >= 0:
+                evidence_level.setCurrentIndex(index)
+        self.update_scope_indicator()
+        if self.current_well_id:
+            self.update_data_quality()
+            self.update_plan_variance()
+            self.update_intelligence()
+            self.update_all_data()
         if PYQTGRAPH_AVAILABLE:
             self.refresh_evidence()  # a section-level evidence view must follow
 
@@ -3556,12 +3598,15 @@ class AnalysisWidget(DrillTabBase):
                     return "n/a"
                 return f"{item['actual']:.1f}/{item['planned']:.1f} {unit} ({item['pct']:+.1f}%)"
 
-            # Plan variance is computed at WELL level (get_actual_vs_plan is
-            # keyed by well_id, aggregating every bore), so the label says so
-            # explicitly even when a bore is selected — it is NOT narrowed to the
-            # selected bore (§13, no hidden mixed scope).
+            section_id = getattr(self, "current_section_id", None)
+            if section_id is not None:
+                scope_label = f"Section #{section_id}"
+            elif self.current_wellbore_id:
+                scope_label = f"Wellbore {self.current_wellbore_name or '#' + str(self.current_wellbore_id)}"
+            else:
+                scope_label = "Whole-Well"
             self.plan_variance_label.setText(
-                "Plan vs Actual [Whole-Well] | Depth " + _metric_text(depth, "m") +
+                f"Plan vs Actual [{scope_label}] | Depth " + _metric_text(depth, "m") +
                 " | Hours " + _metric_text(hours, "h")
             )
             comparable = depth.get("pct") is not None and hours.get("pct") is not None
@@ -3576,9 +3621,9 @@ class AnalysisWidget(DrillTabBase):
         if not self.current_well_id:
             self.intelligence_label.setText("Operations Intelligence: —")
             return
-        # Operations Intelligence is a WHOLE-WELL analysis (analyze_well
-        # aggregates every bore); the label states the scope explicitly so
-        # it is never mistaken for the selected bore (§13).
+        # Analytics follow section > wellbore > well. The scope label is
+        # explicit so a broader optional view is never mistaken for the
+        # selected narrow scope.
         result = self._fetch_cached("intel", lambda session: _read_intel(self, session))
         if result is _STALE:
             self.intelligence_label.setText("Operations Intelligence: loading…")
@@ -3588,12 +3633,21 @@ class AnalysisWidget(DrillTabBase):
             return
         try:
             insights = result.get("insights", [])
+            section_id = getattr(self, "current_section_id", None)
+            if section_id is not None:
+                scope_label = f"Section #{section_id}"
+            elif self.current_wellbore_id:
+                scope_label = f"Wellbore {self.current_wellbore_name or '#' + str(self.current_wellbore_id)}"
+            else:
+                scope_label = "Whole-Well"
             if insights:
                 text = " | ".join(f"{item['severity'].upper()}: {item['message']}" for item in insights[:2])
-                self.intelligence_label.setText("Operations Intelligence [Whole-Well]: " + text)
+                self.intelligence_label.setText(f"Operations Intelligence [{scope_label}]: " + text)
                 self.intelligence_label.setStyleSheet("font-weight: bold; padding: 5px; color: #e67e22;")
             else:
-                self.intelligence_label.setText("Operations Intelligence [Whole-Well]: No critical pattern detected")
+                self.intelligence_label.setText(
+                    f"Operations Intelligence [{scope_label}]: No critical pattern detected"
+                )
                 self.intelligence_label.setStyleSheet("font-weight: bold; padding: 5px; color: #27ae60;")
         except Exception as exc:
             logger.error("Operations intelligence failed: %s", exc, exc_info=True)

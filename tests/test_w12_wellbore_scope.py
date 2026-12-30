@@ -111,7 +111,7 @@ def _stub(db, well_id, wellbore_id=None, section_id=None):
     st.current_wellbore_id = wellbore_id
     st.current_section_id = section_id
     st.intelligence_service = OperationsIntelligenceService(db)
-    for name in ("_scope_key", "_scope_reports_query", "_scope_params_query",
+    for name in ("_scope_key", "_scope_reports_query", "_scope_params_query", "_analysis_scope",
                  "_canonical_scope_kpis", "get_time_depth_data", "get_npt_data",
                  "calculate_kpis", "get_performance_data", "get_today_data",
                  "_report_date_unambiguous"):
@@ -250,3 +250,76 @@ def test_performance_explicit_zero_preserved(db, two_bore):
         s.close()
     assert perf[0]["rop"] == 0.0   # explicit zero preserved
     assert perf[0]["wob"] == 0.0   # midpoint of (0,0) is a real 0.0
+
+
+def test_selected_section_is_authoritative_over_stale_wellbore_scope(db, two_bore):
+    """A selected section must not silently degrade to the wellbore aggregate."""
+    st = _stub(db, two_bore["well"], wellbore_id=two_bore["orig"],
+               section_id=two_bore["sec_s"])
+    s = db.create_session()
+    try:
+        reports = st._scope_reports_query(s).order_by(DailyReport.report_date).all()
+        params = st._scope_params_query(s).all()
+        time_depth = st.get_time_depth_data(s)
+        npt = st.get_npt_data(s)
+        kpis = st.calculate_kpis(s)
+    finally:
+        s.close()
+
+    assert [report.report_number for report in reports] == [2]
+    assert [param.avg_rop for param in params] == [60]
+    assert [row["depth"] for row in time_depth] == [3000.0]
+    assert npt["total_npt"] == 4.0
+    assert npt["total_hours"] == 24.0
+    assert kpis["current_depth"] == 3000.0
+    assert kpis["avg_rop"] == 60
+    assert st._scope_key() == f"section:{two_bore['sec_s']}"
+
+
+def test_analysis_evidence_scope_defaults_to_selected_section(db, two_bore):
+    st = _stub(db, two_bore["well"], wellbore_id=two_bore["orig"],
+               section_id=two_bore["sec_s"])
+    scope = st._analysis_scope()
+    assert scope.level == "section"
+    assert scope.section_id == two_bore["sec_s"]
+    assert scope.wellbore_id is None
+
+
+def test_section_change_invalidates_and_refreshes_the_whole_monitor(monkeypatch):
+    import tabs.w12_Analysis as w12
+
+    monkeypatch.setattr(w12, "PYQTGRAPH_AVAILABLE", False)
+    calls = []
+
+    class Stub:
+        current_well_id = 9
+        current_section_id = None
+        current_report_id = 44
+        _generation = 2
+        evidence_level = None
+
+        def clear_cache(self):
+            calls.append("clear")
+
+        def update_scope_indicator(self):
+            calls.append("scope")
+
+        def update_data_quality(self):
+            calls.append("quality")
+
+        def update_plan_variance(self):
+            calls.append("plan")
+
+        def update_intelligence(self):
+            calls.append("intelligence")
+
+        def update_all_data(self):
+            calls.append("all")
+
+    stub = Stub()
+    AnalysisWidget.on_section_changed(stub, 12, {"name": "8-1/2"})
+
+    assert stub.current_section_id == 12
+    assert stub.current_report_id is None
+    assert stub._generation == 3
+    assert calls == ["clear", "scope", "quality", "plan", "intelligence", "all"]
