@@ -1,7 +1,10 @@
 # core/profile_import_engine.py
 """
-Profile-Based Excel Import Engine
-موتور قدرتمند و دقیق برای ایمپورت فایل‌های اکسل بر اساس پروفایل (قالب) از پیش تعریف شده.
+Legacy compatibility extractor for the retired profile-based Excel route.
+
+The application entry point is ExcelImportDialog -> DDRImportService; this
+module is retained for compatibility/regression extraction only. It is not
+mounted as a second UI or used as a fallback, and it does not persist data.
 """
 
 import math

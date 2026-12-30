@@ -1156,6 +1156,50 @@ def load_depth_observations(session, scope: AnalysisScope) -> list:
     return out
 
 
+def time_depth_series(session, scope: AnalysisScope) -> list[dict]:
+    """W12's reported-depth rows with gain only across consecutive known dates.
+
+    The domain reader owns report scope and duplicate-date quality. The UI gets
+    primitive values only; missing/ambiguous depth remains a chart gap and
+    cannot be used as a prior depth.
+    """
+    rows = load_depth_observations(session, scope)
+    first_date = min((row.date for row in rows if row.date is not None), default=None)
+    result = []
+    previous = None
+    for row in rows:
+        gain = None
+        if row.state == STATE_VALUE:
+            consecutive = (previous is not None and previous.state == STATE_VALUE
+                           and previous.date is not None and row.date is not None
+                           and (row.date - previous.date).days == 1
+                           and previous.wellbore_id == row.wellbore_id)
+            if consecutive:
+                gain = row.value - previous.value
+                status = "Normal" if gain > 0 else "Depth decreased" if gain < 0 else "Unchanged"
+            else:
+                status = "Unknown"
+        elif row.state == STATE_AMBIGUOUS:
+            status = "Ambiguous"
+        elif row.state == STATE_INVALID:
+            status = "Invalid"
+        else:
+            status = "Unknown"
+        result.append({
+            "date": row.date,
+            "day": (row.date - first_date).days + 1 if row.date is not None and first_date else None,
+            "depth": row.value if row.state == STATE_VALUE else None,
+            "gain": gain,
+            "status": status,
+            "report_id": row.report_id,
+            "wellbore_id": row.wellbore_id,
+            "state": row.state,
+            "reason": row.reason,
+        })
+        previous = row
+    return result
+
+
 def evidence_for_metric(session, scope: AnalysisScope, metric_key: str) -> list:
     """Every evidence row (valid and excluded) for one metric, date-sorted."""
     if metric_key == "rop":

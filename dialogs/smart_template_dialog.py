@@ -1,8 +1,12 @@
 # dialogs/smart_template_dialog.py
 """
-Smart Template Dialog v2.0 - Advanced Import System
-===================================================
-Features:
+Legacy/manual Smart Template mapping dialog (not an application import route).
+==========================================================================
+The canonical user-facing import entry point is ExcelImportDialog backed by
+DDRImportService. This retained compatibility UI is intentionally not mounted
+or used as a silent fallback by the application.
+
+Historical features:
 - Anchor-based templates (resistant to row/col shifts)
 - Multi-strategy field detection (keyword, fuzzy, context, proximity)
 - Full sub-code name resolution

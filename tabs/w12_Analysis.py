@@ -2558,39 +2558,9 @@ class AnalysisWidget(DrillTabBase):
         } for i, p in enumerate(params)]
 
     def get_time_depth_data(self, session):
-        well_id = self.current_well_id
-        if not well_id:
+        if not self.current_well_id:
             return []
-        reports = self._scope_reports_query(session)\
-                         .order_by(DailyReport.report_date).all()
-        data = []
-        # ``prev`` is the last KNOWN depth, or None until one is seen. A missing
-        # depth must NOT be treated as 0 — doing so fabricates a huge false
-        # depth loss on the first gap and a false recovery afterwards. Missing
-        # depth => depth None (chart gap) and gain None (unknown), never 0.
-        prev = None
-        prev_bore = None
-        first_date = reports[0].report_date if reports else None
-        for r in reports:
-            if r.wellbore_id != prev_bore:
-                prev = None
-            d = r.depth_2400  # trichotomy preserved: None stays unknown
-            if d is None:
-                gain = None
-                status = 'Unknown'
-            elif prev is None:
-                # First known depth: no prior reference to measure a gain from.
-                gain = None
-                status = 'Unknown'
-            else:
-                gain = d - prev
-                status = 'Normal' if gain > 0 else 'Depth decreased' if gain < 0 else 'Unchanged'
-            data.append({'date': r.report_date, 'day': (r.report_date - first_date).days + 1, 'depth': d,
-                         'gain': gain, 'status': status})
-            if d is not None:
-                prev = d
-                prev_bore = r.wellbore_id
-        return data
+        return ev.time_depth_series(session, self._analysis_scope())
 
     def get_npt_data(self, session):
         well_id = self.current_well_id

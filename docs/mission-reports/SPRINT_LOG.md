@@ -146,3 +146,8 @@ Decision: no code copied. DrillMaster already has in-house canonical implementat
 ### W12 recent-report query owner (2026-12-13)
 - Moved the recent-report summary reader (report date, rig day, raw depth, primary activity) into `core.analysis_evidence.recent_report_rows`; W12 now passes its shared scope. This removes the tab's per-report ORM query loop and applies section > bore > well consistently.
 - Direct core tests: 13 passed; Ruff, py_compile and diff-check pass. No migration. Remaining direct UI ORM reads and GUI smoke are still open.
+
+### W12 time/depth query owner and import-route disposition (2026-12-13)
+- W12's time/depth reader now delegates to `core.analysis_evidence.time_depth_series`, which treats duplicate same-date records as ambiguous, preserves missing/invalid states, and assesses gain only across consecutive valid dates within one bore.
+- Runtime route trace: main window -> ExcelImportDialog -> DDRImportService. SmartTemplateDialog/ProfileImportEngine have no runtime importers and are now marked legacy/compatibility; an AST test pins the absence of a second route. Kept those modules and OEOC packaged templates (tests and package smoke still own them), no deletion by filename assumption.
+- Expanded monitoring/import/architecture/pipeline suite **162 passed**, Ruff + py_compile + diff-check pass. No schema migration. Full duplicate report/calculation workflow retirement and Qt/desktop acceptance remain open.
