@@ -435,17 +435,10 @@ class NPTReportTab(QWidget):
                 'entries': [], 'categories': {}, 'total_npt': None, 'npt_percentage': None,
                 'total_hours': None, 'unknown_npt_count': 0, 'daily_average': None,
             }
-        from core.npt_metrics import summarize_npt_rows
+        from core.npt_metrics import load_npt_filter_summary
 
-        query = session.query(TimeLog24H, DailyReport).join(
-            DailyReport, TimeLog24H.report_id == DailyReport.id).filter(DailyReport.well_id == well_id)
-        if report_id:
-            query = query.filter(DailyReport.id == report_id)
-        if section_id:
-            query = query.filter(DailyReport.section_id == section_id)
-        rows = query.order_by(DailyReport.report_date, TimeLog24H.time_from).all()
-        all_logs = [log for log, _ in rows]
-        return summarize_npt_rows(all_logs, rows)
+        return load_npt_filter_summary(
+            session, well_id, report_id=report_id, section_id=section_id)
 
     def update_npt_data(self):
         if not self.current_well_id or not self.db:
