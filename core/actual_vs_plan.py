@@ -199,6 +199,20 @@ def load_well_plan_inputs(session, well_id, section_id=None):
     }
 
 
+def delete_plan_activity(session, activity_id, well_id):
+    """Delete one well-owned planned activity and commit its transaction."""
+    from core.database import PlannedActivity
+
+    activity = session.query(PlannedActivity).filter_by(
+        id=activity_id, well_id=well_id
+    ).one_or_none()
+    if activity is None:
+        return False
+    session.delete(activity)
+    session.commit()
+    return True
+
+
 def section_actual_days(session, section_id):
     """Complete recorded section time, not report count or a known subtotal."""
     from core.database import DailyReport, TimeLog24H

@@ -19,7 +19,9 @@ from core.analysis_evidence import (
     scoped_params_query,
     scoped_reports_query,
 )
-from core.actual_vs_plan import load_fact_progress_rows, load_well_plan_inputs
+from core.actual_vs_plan import (
+    delete_plan_activity, load_fact_progress_rows, load_well_plan_inputs,
+)
 from core.mud_records import load_mud_plot_rows
 from core.database import (
     Base,
@@ -199,6 +201,10 @@ def test_planning_fact_and_plan_inputs_are_plain_and_section_filtered():
             "Selected activity"]
         assert scoped_plan["activities"][0]["planned_depth_to"] is None
         assert scoped_plan["activities"][0]["section_name"] == "Selected section"
+        activity_id = scoped_plan["activities"][0]["id"]
+        assert delete_plan_activity(session, activity_id, well_id + 1) is False
+        assert delete_plan_activity(session, activity_id, well_id) is True
+        assert session.get(PlannedActivity, activity_id) is None
     finally:
         session.close()
 

@@ -1598,11 +1598,8 @@ class WellPlanTab(QWidget):
         act_id = self.plan_activities[current_row]['id']
         session = self.db.create_session()
         try:
-            from core.database import PlannedActivity
-            activity = session.query(PlannedActivity).filter_by(id=act_id, well_id=self.current_well_id).one_or_none()
-            if activity:
-                session.delete(activity)
-                session.commit()
+            from core.actual_vs_plan import delete_plan_activity
+            if delete_plan_activity(session, act_id, self.current_well_id):
                 self.load_plan_data()
                 self.status_label.setText("Activity removed.")
             else:
