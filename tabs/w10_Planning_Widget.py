@@ -1466,15 +1466,10 @@ class WellPlanTab(QWidget):
 
         session = self.db.create_session()
         try:
-            from core.database import DailyReport
-            query = session.query(DailyReport).filter(
-                DailyReport.well_id == self.current_well_id
-            ).order_by(DailyReport.report_date)
+            from core.actual_vs_plan import load_fact_progress_rows
 
-            if self.current_section_id:
-                query = query.filter(DailyReport.section_id == self.current_section_id)
-
-            reports = query.all()
+            reports = load_fact_progress_rows(
+                session, self.current_well_id, self.current_section_id)
 
             if not reports:
                 self.status_label.setText("No Daily Reports found for this well.")
@@ -1490,9 +1485,9 @@ class WellPlanTab(QWidget):
             self.fact_dates = []
 
             for i, rep in enumerate(reports, start=1):
-                self.fact_days.append((rep.report_date - reports[0].report_date).days + 1)
-                self.fact_depths.append(rep.depth_2400)
-                self.fact_dates.append(rep.report_date)
+                self.fact_days.append((rep["report_date"] - reports[0]["report_date"]).days + 1)
+                self.fact_depths.append(rep["depth_2400"])
+                self.fact_dates.append(rep["report_date"])
 
             # نمایش در جدول FACT
             self.fact_table.setRowCount(len(self.fact_days))
@@ -1517,42 +1512,36 @@ class WellPlanTab(QWidget):
 
         session = self.db.create_session()
         try:
-            from core.database import PlannedActivity, WellPlan
+            from core.actual_vs_plan import load_well_plan_inputs
 
+            inputs = load_well_plan_inputs(
+                session, self.current_well_id, self.current_section_id)
             self.plan_activities, self.plan_points = [], []
-            self._plan_header_depth = None
-            plan = session.query(WellPlan).filter_by(well_id=self.current_well_id, is_active=True).one_or_none()
-            if plan is None:
+            self._plan_header_depth = inputs["planned_final_depth"]
+            activities = inputs["activities"]
+            if not activities and self._plan_header_depth is None:
                 self.update_plan_table()
                 self.update_chart()
                 self.update_stats()
                 return
-            self._plan_header_depth = plan.planned_final_depth if not self.current_section_id else None
-            query = session.query(PlannedActivity).filter(PlannedActivity.plan_id == plan.id,
-                PlannedActivity.well_id == self.current_well_id
-            )
-            if self.current_section_id:
-                query = query.filter(PlannedActivity.section_id == self.current_section_id)
-
-            activities = query.order_by(PlannedActivity.planned_start).all()
             self.plan_activities = []  # ذخیره لیست کامل برای جدول
             self.plan_points = []      # نقاط (روز, عمق) برای رسم نمودار
 
             for act in activities:
                 # محاسبه روز شروع و پایان بر اساس تاریخ (نسبت به اولین فعالیت)
-                start_day = self._date_to_relative_day(act.planned_start)
-                end_day = self._date_to_relative_day(act.planned_end)
-                depth_from = act.planned_depth_from
-                depth_to = act.planned_depth_to
+                start_day = self._date_to_relative_day(act["planned_start"])
+                end_day = self._date_to_relative_day(act["planned_end"])
+                depth_from = act["planned_depth_from"]
+                depth_to = act["planned_depth_to"]
 
                 self.plan_activities.append({
-                    'id': act.id,
-                    'activity_name': act.activity_name,
+                    'id': act["id"],
+                    'activity_name': act["activity_name"],
                     'start_day': start_day,
                     'end_day': end_day,
                     'depth_from': depth_from,
                     'depth_to': depth_to,
-                    'section_name': act.section.name if act.section else ""
+                    'section_name': act["section_name"]
                 })
                 # اضافه کردن نقطه شروع و پایان برای نمودار
                 if start_day is not None:

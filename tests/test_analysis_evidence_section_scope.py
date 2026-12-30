@@ -1,5 +1,5 @@
 """Section scope is authoritative over a stale wellbore selection."""
-from datetime import date, time
+from datetime import date, datetime, time
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -19,6 +19,7 @@ from core.analysis_evidence import (
     scoped_params_query,
     scoped_reports_query,
 )
+from core.actual_vs_plan import load_fact_progress_rows, load_well_plan_inputs
 from core.database import (
     Base,
     Company,
@@ -27,6 +28,8 @@ from core.database import (
     Project,
     Section,
     TimeLog24H,
+    PlannedActivity,
+    WellPlan,
     Well,
     Wellbore,
 )
@@ -147,6 +150,53 @@ def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
         assert plan["depth"]["planned"] == 1000
         assert plan["hours"]["actual"] == 2
         assert plan["hours"]["planned"] == 72
+    finally:
+        session.close()
+
+
+def test_planning_fact_and_plan_inputs_are_plain_and_section_filtered():
+    session = _session()
+    try:
+        well_id, _orig_id, section_id, _report_id = _section_fixture(session)
+        other_section = session.query(Section).filter(
+            Section.well_id == well_id, Section.id != section_id
+        ).one()
+        plan = WellPlan(well_id=well_id, plan_name="Plan", is_active=True,
+                        planned_final_depth=2100)
+        session.add(plan)
+        session.flush()
+        session.add_all([
+            PlannedActivity(
+                well_id=well_id, section_id=section_id, plan_id=plan.id,
+                activity_name="Selected activity", planned_start=datetime(2026, 1, 2),
+                planned_end=datetime(2026, 1, 3), planned_depth_from=1500,
+                planned_depth_to=None,
+            ),
+            PlannedActivity(
+                well_id=well_id, section_id=other_section.id, plan_id=plan.id,
+                activity_name="Other activity", planned_start=datetime(2026, 1, 1),
+                planned_end=datetime(2026, 1, 2), planned_depth_from=0,
+                planned_depth_to=1000,
+            ),
+        ])
+        session.commit()
+
+        all_fact = load_fact_progress_rows(session, well_id)
+        scoped_fact = load_fact_progress_rows(session, well_id, section_id)
+        assert len(all_fact) == 2
+        assert [row["depth_2400"] for row in scoped_fact] == [1500]
+        assert scoped_fact[0]["report_date"] == date(2026, 1, 2)
+
+        all_plan = load_well_plan_inputs(session, well_id)
+        scoped_plan = load_well_plan_inputs(session, well_id, section_id)
+        assert all_plan["planned_final_depth"] == 2100
+        assert [row["activity_name"] for row in all_plan["activities"]] == [
+            "Other activity", "Selected activity"]
+        assert scoped_plan["planned_final_depth"] is None
+        assert [row["activity_name"] for row in scoped_plan["activities"]] == [
+            "Selected activity"]
+        assert scoped_plan["activities"][0]["planned_depth_to"] is None
+        assert scoped_plan["activities"][0]["section_name"] == "Selected section"
     finally:
         session.close()
 

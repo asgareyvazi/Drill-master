@@ -149,6 +149,56 @@ def compare_plan_activities(activities, actual_depth=None, actual_hours=None):
             compare("Hours", totals["hours"], actual_hours)]
 
 
+def load_fact_progress_rows(session, well_id, section_id=None):
+    """Plain FACT inputs for the Planning comparison view, ordered by report date."""
+    from core.database import DailyReport
+
+    query = session.query(DailyReport).filter(DailyReport.well_id == well_id)
+    if section_id:
+        query = query.filter(DailyReport.section_id == section_id)
+    return [{"report_id": row.id, "report_date": row.report_date,
+             "depth_2400": row.depth_2400}
+            for row in query.order_by(DailyReport.report_date).all()]
+
+
+def load_well_plan_inputs(session, well_id, section_id=None):
+    """Return active plan header and activity values for the Planning view.
+
+    The session/ORM boundary stays in this service. Missing depths and dates
+    stay missing; callers receive plain mappings and may format them for UI.
+    """
+    from sqlalchemy.orm import joinedload
+    from core.database import PlannedActivity, WellPlan
+
+    plan = session.query(WellPlan).filter_by(
+        well_id=well_id, is_active=True
+    ).one_or_none()
+    if plan is None:
+        return {"planned_final_depth": None, "activities": []}
+
+    query = session.query(PlannedActivity).options(
+        joinedload(PlannedActivity.section)
+    ).filter(
+        PlannedActivity.plan_id == plan.id,
+        PlannedActivity.well_id == well_id,
+    )
+    if section_id:
+        query = query.filter(PlannedActivity.section_id == section_id)
+    activities = query.order_by(PlannedActivity.planned_start).all()
+    return {
+        "planned_final_depth": plan.planned_final_depth if not section_id else None,
+        "activities": [{
+            "id": activity.id,
+            "activity_name": activity.activity_name,
+            "planned_start": activity.planned_start,
+            "planned_end": activity.planned_end,
+            "planned_depth_from": activity.planned_depth_from,
+            "planned_depth_to": activity.planned_depth_to,
+            "section_name": activity.section.name if activity.section else "",
+        } for activity in activities],
+    }
+
+
 def section_actual_days(session, section_id):
     """Complete recorded section time, not report count or a known subtotal."""
     from core.database import DailyReport, TimeLog24H
