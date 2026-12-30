@@ -779,6 +779,34 @@ def filter_range(rows: Iterable[Observation], start: Optional[date], end: Option
     return out
 
 
+SECTION_DAILY_EXPORT_COLUMNS = (
+    "date", "section_id", "section_name", "wellbore_id", "cumulative_depth_m",
+    "depth_state", "depth_reason", "daily_gain_m", "gain_state", "gain_reason",
+    "report_id", "report_count",
+)
+
+
+def export_section_daily_csv(path, points: Iterable[SectionDailyPoint], metadata: Optional[dict] = None) -> int:
+    """Export typed section-depth observations; nulls remain blank, never zero."""
+    points = list(points)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        for key, value in (metadata or {}).items():
+            writer.writerow([f"# {key}", _safe_text(str(value))])
+        writer.writerow(SECTION_DAILY_EXPORT_COLUMNS)
+        for point in points:
+            row = asdict(point)
+            row["date"] = point.date.isoformat()
+            row["cumulative_depth_m"] = point.cumulative_depth_m
+            row["daily_gain_m"] = point.daily_gain_m
+            row["section_name"] = _safe_text(point.section_name)
+            row["depth_reason"] = _safe_text(point.depth_reason)
+            row["gain_reason"] = _safe_text(point.gain_reason)
+            writer.writerow([row[column] if row[column] is not None else ""
+                             for column in SECTION_DAILY_EXPORT_COLUMNS])
+    return len(points)
+
+
 # ---------------------------------------------------------------------------
 # Scope and read-only loaders
 # ---------------------------------------------------------------------------
@@ -900,6 +928,152 @@ def load_npt_inputs(session, scope: AnalysisScope):
             logs.append({"report_id": log.report_id, "duration": log.duration,
                          "is_npt": log.is_npt, "code": log.main_code})
     return reports, logs
+
+
+@dataclass(frozen=True)
+class SectionDailyPoint:
+    """One dated cumulative-depth observation for a section (including unknown section).
+
+    ``cumulative_depth_m`` is the literal reported ``depth_2400``; it is not
+    summed. ``daily_gain_m`` exists only when this section has unambiguous
+    observations on two consecutive dates. Duplicate/conflicting reports stay
+    visible as ambiguous and never select a report arbitrarily.
+    """
+
+    section_id: Optional[int]
+    section_name: str
+    date: date
+    cumulative_depth_m: Optional[float]
+    depth_state: str
+    depth_reason: str
+    daily_gain_m: Optional[float]
+    gain_state: str
+    gain_reason: str
+    report_id: Optional[int]
+    wellbore_id: Optional[int]
+    report_count: int
+
+
+def section_daily_progress(session, well_id: int, *, section_id: Optional[int] = None,
+                           wellbore_id: Optional[int] = None,
+                           start: Optional[date] = None, end: Optional[date] = None) -> list[SectionDailyPoint]:
+    """Read per-section cumulative depth and consecutive-day gain.
+
+    Reports with a missing section are retained under the explicit
+    ``Unknown / unassigned section`` bucket in whole-well scope. A selected
+    section outranks a stale wellbore id. Section/day duplicates are collapsed
+    only when every source agrees; otherwise the bucket is marked ambiguous.
+    """
+    from sqlalchemy import and_
+    from core.database import DailyReport, Section
+
+    join_condition = and_(Section.id == DailyReport.section_id, Section.well_id == well_id)
+    query = (session.query(DailyReport, Section.name, Section.wellbore_id)
+             .outerjoin(Section, join_condition)
+             .filter(DailyReport.well_id == well_id))
+    if section_id is not None:
+        query = query.filter(DailyReport.section_id == section_id)
+    elif wellbore_id is not None:
+        query = query.filter(DailyReport.wellbore_id == wellbore_id)
+    if start is not None:
+        query = query.filter(DailyReport.report_date >= start)
+    if end is not None:
+        query = query.filter(DailyReport.report_date <= end)
+
+    grouped = {}
+    for report, section_name, section_bore_id in query.order_by(
+            DailyReport.report_date, DailyReport.id).all():
+        # Broken/cross-well section links are not assigned a misleading label.
+        resolved_section_id = report.section_id if section_name is not None else None
+        label = section_name or "Unknown / unassigned section"
+        key = (resolved_section_id, report.report_date)
+        state, value, reason = classify_number(report.depth_2400)
+        bore_conflict = (section_bore_id is not None and report.wellbore_id is not None
+                         and section_bore_id != report.wellbore_id)
+        grouped.setdefault(key, []).append({
+            "value": value, "state": state, "reason": reason,
+            "report_id": report.id, "wellbore_id": report.wellbore_id,
+            "section_bore_id": section_bore_id, "bore_conflict": bore_conflict,
+            "section_name": label,
+        })
+
+    depth_rows = []
+    for (sid, day), rows in grouped.items():
+        label = rows[0]["section_name"]
+        bore_ids = {row["wellbore_id"] for row in rows}
+        bore_conflict = any(row["bore_conflict"] for row in rows) or len(bore_ids) > 1
+        good = [row for row in rows if row["state"] == STATE_VALUE]
+        all_missing = all(row["state"] == STATE_MISSING for row in rows)
+        unique_values = {row["value"] for row in good}
+        report_id = rows[0]["report_id"] if len(rows) == 1 else None
+        bore_id = next(iter(bore_ids)) if len(bore_ids) == 1 else None
+        if bore_conflict:
+            state, value, reason = STATE_AMBIGUOUS, None, "report wellbore conflicts with section or same-day reports"
+        elif len(rows) == 1:
+            state, value, reason = rows[0]["state"], rows[0]["value"], rows[0]["reason"]
+        elif all_missing:
+            state, value, reason = STATE_MISSING, None, "all same-day reports omit depth"
+        elif len(good) == len(rows) and len(unique_values) == 1:
+            state, value, reason = STATE_VALUE, good[0]["value"], "same-day reports agree; no unique report for drill-through"
+        else:
+            state, value, reason = STATE_AMBIGUOUS, None, "same section/date has conflicting or incomplete depth reports"
+        depth_rows.append({
+            "section_id": sid, "section_name": label, "date": day,
+            "depth": value, "state": state, "reason": reason,
+            "report_id": report_id if len(rows) == 1 and state != STATE_AMBIGUOUS else None,
+            "wellbore_id": bore_id, "report_count": len(rows),
+        })
+
+    by_section = {}
+    for row in depth_rows:
+        by_section.setdefault(row["section_id"], []).append(row)
+    points = []
+    for section_rows in by_section.values():
+        section_rows.sort(key=lambda row: row["date"])
+        previous = None
+        for row in section_rows:
+            gain = None
+            if row["state"] != STATE_VALUE:
+                gain_state, gain_reason = row["state"], row["reason"]
+            elif previous is None:
+                gain_state, gain_reason = STATE_NOT_ASSESSED, "no prior dated depth observation for this section"
+            elif (previous["date"].toordinal() + 1 != row["date"].toordinal()
+                  or previous["state"] != STATE_VALUE
+                  or previous["wellbore_id"] != row["wellbore_id"]):
+                gain_state, gain_reason = STATE_NOT_ASSESSED, "requires valid observations on consecutive dates in one wellbore"
+            else:
+                gain = row["depth"] - previous["depth"]
+                gain_state, gain_reason = STATE_VALUE, "difference between consecutive reported depths"
+            points.append(SectionDailyPoint(
+                section_id=row["section_id"], section_name=row["section_name"], date=row["date"],
+                cumulative_depth_m=row["depth"], depth_state=row["state"], depth_reason=row["reason"],
+                daily_gain_m=gain, gain_state=gain_state, gain_reason=gain_reason,
+                report_id=row["report_id"], wellbore_id=row["wellbore_id"], report_count=row["report_count"]))
+            previous = row
+    return sorted(points, key=lambda row: (row.date, row.section_name.casefold(), row.section_id or 0))
+
+
+def filter_section_daily_points(points, *, start=None, end=None, section_id=None,
+                                section_unknown=False, depth_states=None, search=""):
+    """Filter the same typed daily points used by W12's table, chart and export."""
+    states = set(depth_states or ())
+    text = str(search or "").strip().casefold()
+    out = []
+    for point in points:
+        if start is not None and point.date < start:
+            continue
+        if end is not None and point.date > end:
+            continue
+        if section_unknown and point.section_id is not None:
+            continue
+        if section_id is not None and point.section_id != section_id:
+            continue
+        if states and point.depth_state not in states:
+            continue
+        if text and text not in (f"{point.section_name} {point.depth_reason} {point.gain_reason}").casefold():
+            continue
+        out.append(point)
+    return out
 
 
 def load_depth_observations(session, scope: AnalysisScope) -> list:

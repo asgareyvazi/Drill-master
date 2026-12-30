@@ -26,7 +26,7 @@ from PySide6.QtCore import QDate, QDateTime, QThread, QTime, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QTextDocument
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QFileDialog,
-    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
     QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog
@@ -449,6 +449,14 @@ def _read_intel(page, session):
 
 def _read_evidence(scope, metric_key, page, session):
     return ev.evidence_for_metric(session, scope, metric_key)
+
+
+def _read_section_daily(page, session):
+    section_id = getattr(page, "current_section_id", None)
+    return ev.section_daily_progress(
+        session, page.current_well_id, section_id=section_id,
+        wellbore_id=None if section_id is not None else getattr(page, "current_wellbore_id", None),
+    )
 
 
 def _read_milestones(page, session):
@@ -1694,6 +1702,80 @@ class AnalysisWidget(DrillTabBase):
         """)
         table_layout.addWidget(self.recent_reports_table)
         main_layout.addWidget(table_widget)
+
+        # Section-first cumulative depth series. This table and chart are painted
+        # from one typed dataset; missing/ambiguous values remain explicit.
+        depth_group = QGroupBox("📈 Daily Cumulative Depth by Section")
+        depth_layout = QVBoxLayout(depth_group)
+        depth_filters = QHBoxLayout()
+        depth_filters.addWidget(QLabel("Section"))
+        self.section_depth_section = QComboBox()
+        self.section_depth_section.addItem("All sections", "all")
+        depth_filters.addWidget(self.section_depth_section)
+        self.section_depth_quality = QComboBox()
+        self.section_depth_quality.addItem("All data quality states", "all")
+        self.section_depth_quality.addItem("Valid depth", ev.STATE_VALUE)
+        self.section_depth_quality.addItem("Missing depth", ev.STATE_MISSING)
+        self.section_depth_quality.addItem("Ambiguous depth", ev.STATE_AMBIGUOUS)
+        self.section_depth_quality.addItem("Invalid depth", ev.STATE_INVALID)
+        depth_filters.addWidget(self.section_depth_quality)
+        self.section_depth_range = QCheckBox("Date range")
+        depth_filters.addWidget(self.section_depth_range)
+        self.section_depth_from = QDateEdit(QDate.currentDate().addMonths(-12))
+        self.section_depth_from.setCalendarPopup(True)
+        self.section_depth_from.setDisplayFormat("yyyy-MM-dd")
+        self.section_depth_from.setEnabled(False)
+        depth_filters.addWidget(self.section_depth_from)
+        depth_filters.addWidget(QLabel("to"))
+        self.section_depth_to = QDateEdit(QDate.currentDate())
+        self.section_depth_to.setCalendarPopup(True)
+        self.section_depth_to.setDisplayFormat("yyyy-MM-dd")
+        self.section_depth_to.setEnabled(False)
+        depth_filters.addWidget(self.section_depth_to)
+        self.section_depth_search = QLineEdit()
+        self.section_depth_search.setPlaceholderText("Search section or quality reason")
+        self.section_depth_search.setClearButtonEnabled(True)
+        depth_filters.addWidget(self.section_depth_search, 1)
+        export_depth_csv = QPushButton("Export table CSV")
+        export_depth_csv.clicked.connect(self.export_section_daily_csv)
+        depth_filters.addWidget(export_depth_csv)
+        export_depth_chart = QPushButton("Export chart")
+        export_depth_chart.clicked.connect(lambda: self.export_chart_image("section_cumulative"))
+        depth_filters.addWidget(export_depth_chart)
+        depth_layout.addLayout(depth_filters)
+
+        self.section_depth_plot = _analysis_plot_widget()
+        self.section_depth_plot.getPlotItem().setAxisItems(
+            {"bottom": pg.DateAxisItem(orientation="bottom")})
+        self.section_depth_plot.setMinimumHeight(220)
+        self.section_depth_plot.setLabel("left", "Reported cumulative depth (m)")
+        self.section_depth_plot.setLabel("bottom", "Report date")
+        self.section_depth_plot.showGrid(x=True, y=True, alpha=0.25)
+        depth_layout.addWidget(self.section_depth_plot)
+
+        self.section_depth_table = QTableWidget()
+        self.section_depth_table.setColumnCount(7)
+        self.section_depth_table.setHorizontalHeaderLabels([
+            "Date", "Section", "Cumulative depth (m)", "Daily gain (m)",
+            "Depth quality", "Reason", "Source report",
+        ])
+        self.section_depth_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.section_depth_table.setAlternatingRowColors(True)
+        self.section_depth_table.setMinimumHeight(220)
+        self.section_depth_table.cellDoubleClicked.connect(self._open_section_daily_report)
+        depth_layout.addWidget(self.section_depth_table)
+        self.section_depth_state = QLabel("Section depth: select a well")
+        self.section_depth_state.setWordWrap(True)
+        depth_layout.addWidget(self.section_depth_state)
+        main_layout.addWidget(depth_group)
+
+        self._section_daily_points = []
+        self.section_depth_section.currentIndexChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_quality.currentIndexChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_range.toggled.connect(self._on_section_depth_range_toggled)
+        self.section_depth_from.dateChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_to.dateChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_search.textChanged.connect(self._refresh_section_daily_view)
         
         main_layout.addStretch()
         scroll.setWidget(content)
@@ -2986,6 +3068,142 @@ class AnalysisWidget(DrillTabBase):
                 "Need ≥ 2 DDR records with ROP/WOB/RPM/bit size and depth to plot the trend",
                 color="#95a5a6")
 
+    def _populate_section_daily_filters(self, points):
+        combo = self.section_depth_section
+        current = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("All sections", "all")
+        section_choices = {}
+        for point in points:
+            if point.section_id is None:
+                section_choices["unknown"] = "Unknown / unassigned section"
+            else:
+                section_choices[f"id:{point.section_id}"] = point.section_name
+        for key, label in sorted(section_choices.items(), key=lambda item: item[1].casefold()):
+            combo.addItem(label, key)
+        index = combo.findData(current)
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _on_section_depth_range_toggled(self, enabled):
+        self.section_depth_from.setEnabled(enabled)
+        self.section_depth_to.setEnabled(enabled)
+        self._refresh_section_daily_view()
+
+    def _refresh_section_daily_view(self, *_args):
+        if not hasattr(self, "section_depth_plot"):
+            return
+        selected = self.section_depth_section.currentData()
+        section_id = int(selected[3:]) if isinstance(selected, str) and selected.startswith("id:") else None
+        section_unknown = selected == "unknown"
+        quality = self.section_depth_quality.currentData()
+        states = None if quality == "all" else {quality}
+        start = end = None
+        if self.section_depth_range.isChecked():
+            start = self.section_depth_from.date().toPython()
+            end = self.section_depth_to.date().toPython()
+            if start > end:
+                start, end = end, start
+        visible = ev.filter_section_daily_points(
+            self._section_daily_points, start=start, end=end, section_id=section_id,
+            section_unknown=section_unknown, depth_states=states,
+            search=self.section_depth_search.text(),
+        )
+        self._section_daily_visible_points = visible
+        self.section_depth_table.setRowCount(len(visible))
+        for row_index, point in enumerate(visible):
+            depth = (f"{point.cumulative_depth_m:.2f}" if point.cumulative_depth_m is not None
+                     else ev.STATE_TEXT.get(point.depth_state, point.depth_state))
+            gain = (f"{point.daily_gain_m:.2f}" if point.daily_gain_m is not None
+                    else ev.STATE_TEXT.get(point.gain_state, point.gain_state))
+            source = f"#{point.report_id}" if point.report_id is not None else "No unique source"
+            cells = (str(point.date), point.section_name, depth, gain, point.depth_state,
+                     point.depth_reason, source)
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 0 and point.report_id is not None:
+                    item.setData(Qt.UserRole, point.report_id)
+                    item.setToolTip(f"Double-click to open source report #{point.report_id}")
+                if col in (4, 5):
+                    item.setToolTip(point.depth_reason)
+                self.section_depth_table.setItem(row_index, col, item)
+
+        self.section_depth_plot.clear()
+        if visible:
+            self.section_depth_plot.addLegend()
+            colors = ("#35a7ff", "#f6bd60", "#84dcc6", "#f28482", "#cdb4db", "#ffd166")
+            grouped = {}
+            for point in visible:
+                grouped.setdefault((point.section_id, point.section_name), []).append(point)
+            for index, ((sid, label), series) in enumerate(sorted(
+                    grouped.items(), key=lambda item: (item[0][1].casefold(), item[0][0] or 0))):
+                color = colors[index % len(colors)]
+                segments = []
+                current_segment = []
+                previous_date = None
+                for point in series:
+                    valid = point.depth_state == ev.STATE_VALUE and point.cumulative_depth_m is not None
+                    consecutive = (previous_date is not None and
+                                   (point.date - previous_date).days == 1)
+                    if not valid or (current_segment and not consecutive):
+                        if current_segment:
+                            segments.append(current_segment)
+                            current_segment = []
+                    if valid:
+                        current_segment.append(point)
+                    previous_date = point.date if valid else None
+                if current_segment:
+                    segments.append(current_segment)
+                first = True
+                for segment in segments:
+                    xs = [datetime.combine(p.date, datetime.min.time()).timestamp() for p in segment]
+                    ys = [p.cumulative_depth_m for p in segment]
+                    self.section_depth_plot.plot(
+                        xs, ys, pen=pg.mkPen(color, width=2) if len(segment) > 1 else None,
+                        symbol="o", symbolSize=7, symbolBrush=color,
+                        name=label if first else None,
+                    )
+                    first = False
+            self.section_depth_plot.setTitle("Reported cumulative depth (gaps are not interpolated)",
+                                             color="#ffffff")
+            self.section_depth_state.setText(
+                f"Showing {len(visible)} section/date rows; values are reported depth, not summed. "
+                f"Daily gain is assessed only across consecutive valid dates.")
+        else:
+            self.section_depth_plot.setTitle("No rows match the selected filters", color="#95a5a6")
+            self.section_depth_state.setText("Section depth: no rows match the selected filters")
+
+    def _open_section_daily_report(self, row, _column):
+        item = self.section_depth_table.item(row, 0)
+        report_id = item.data(Qt.UserRole) if item is not None else None
+        if report_id is not None:
+            self.open_report_by_id(int(report_id))
+
+    def export_section_daily_csv(self, filename=None):
+        points = getattr(self, "_section_daily_visible_points", [])
+        if not points:
+            self.show_warning("No section depth rows to export")
+            return None
+        if filename is None:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "Export Section Depth", f"section_depth_{stamp}.csv", "CSV Files (*.csv)")
+            if not filename:
+                return None
+        try:
+            count = ev.export_section_daily_csv(
+                filename, points,
+                {"well_id": self.current_well_id,
+                 "section_id": getattr(self, "current_section_id", None),
+                 "filter_rows": len(points), "depth_semantics": "reported cumulative depth_2400; not summed"},
+            )
+        except Exception as exc:
+            self.show_error(f"Section depth export failed: {type(exc).__name__}")
+            return None
+        self.show_success(f"Exported {count} section depth rows")
+        return filename
+
     def _recent_reports(self, session):
         rows = []
         for r in self._scope_reports_query(session).order_by(desc(DailyReport.report_date)).limit(10).all():
@@ -3036,6 +3254,22 @@ class AnalysisWidget(DrillTabBase):
             self.recent_reports_table.setItem(i, 1, QTableWidgetItem(_fmt_rig_day(rig_day)))
             self.recent_reports_table.setItem(i, 2, QTableWidgetItem(_fmt_recent_depth(depth)))
             self.recent_reports_table.setItem(i, 3, QTableWidgetItem(main_act))
+
+        section_daily = self._fetch_cached("section_daily", lambda session: _read_section_daily(self, session))
+        if section_daily is _STALE:
+            return
+        if isinstance(section_daily, _LoadError):
+            self._section_daily_points = []
+            self._populate_section_daily_filters([])
+            self.section_depth_table.setRowCount(1)
+            self.section_depth_table.setItem(0, 0, QTableWidgetItem(section_daily.text()))
+            self.section_depth_plot.clear()
+            self.section_depth_plot.setTitle(section_daily.text(), color="#e74c3c")
+            self.section_depth_state.setText(section_daily.text())
+            return
+        self._section_daily_points = section_daily
+        self._populate_section_daily_filters(section_daily)
+        self._refresh_section_daily_view()
 
     def _reset_analytics_chart(self):
         """Neutral analytics chart: no items, title, unit labels or custom ticks.
@@ -3931,6 +4165,7 @@ class AnalysisWidget(DrillTabBase):
         readers = [("kpis", cls.calculate_kpis), ("td", cls.get_time_depth_data),
                    ("npt", cls.get_npt_data), ("perf", cls.get_performance_data),
                    ("today", cls.get_today_data), ("recent", cls._recent_reports),
+                   ("section_daily", _read_section_daily),
                    ("milestones", _read_milestones), ("plan", _read_plan), ("intel", _read_intel),
                    ("bores", _read_has_bores)]
         if self.current_report_id:
@@ -4209,6 +4444,7 @@ class AnalysisWidget(DrillTabBase):
                 "dexponent": self.dexponent_plot,
                 "npt": self.npt_pie_plot,
                 "analytics": self.analytics_plot,
+                "section_cumulative": self.section_depth_plot,
             }
             
             pie = getattr(self, "_npt_pie_view", None)
