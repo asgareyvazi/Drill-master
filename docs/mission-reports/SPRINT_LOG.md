@@ -151,3 +151,7 @@ Decision: no code copied. DrillMaster already has in-house canonical implementat
 - W12's time/depth reader now delegates to `core.analysis_evidence.time_depth_series`, which treats duplicate same-date records as ambiguous, preserves missing/invalid states, and assesses gain only across consecutive valid dates within one bore.
 - Runtime route trace: main window -> ExcelImportDialog -> DDRImportService. SmartTemplateDialog/ProfileImportEngine have no runtime importers and are now marked legacy/compatibility; an AST test pins the absence of a second route. Kept those modules and OEOC packaged templates (tests and package smoke still own them), no deletion by filename assumption.
 - Expanded monitoring/import/architecture/pipeline suite **162 passed**, Ruff + py_compile + diff-check pass. No schema migration. Full duplicate report/calculation workflow retirement and Qt/desktop acceptance remain open.
+
+### Genuine screenshot capture path (2026-12-13)
+- Added a source-CI-only offscreen screenshot test of the real synthetic MainWindow/W12 monitor at 1366×768 and 1920×1080; generated PNGs are uploaded as artifacts and ignored locally (not checked in). New CI job installs real Qt shared libraries; no stubs/pre-rendered screenshots.
+- Local screenshot test skipped due missing host `libGL.so.1`; SmartTable semantics tests pass, YAML parse and Ruff pass. The screenshot path is implemented but screenshot/visual acceptance is still pending the exact-SHA CI completion and artifact inspection.

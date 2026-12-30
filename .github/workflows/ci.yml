@@ -25,6 +25,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       DRILLMASTER_AI_IMPORT: '0'
+      DRILLMASTER_CAPTURE_UI: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -41,3 +42,11 @@ jobs:
       - name: Verify exact source, dependencies, tests and wheel
         # One leg also measures coverage and enforces .github/coverage-floor.json.
         run: python verify_release.py --expected-sha "$GITHUB_SHA" ${{ matrix.python == '3.12' && '--coverage' || '' }}
+      - name: Upload genuine W12 UI screenshots
+        if: always() && hashFiles('artifacts/ui/*.png') != ''
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: w12-ui-screenshots-py${{ matrix.python }}
+          path: artifacts/ui/*.png
+          if-no-files-found: warn
+          retention-days: 7
