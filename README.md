@@ -216,10 +216,9 @@ unexecuted Windows acceptance sequence.
 
 ## Development and release validation
 
-Project metadata permits Python 3.10–3.13, but the locked Source release gate
-is exercised on Python 3.11–3.13. Metadata allowance is not a support or
-acceptance claim for Python 3.10. The canonical release status records the
-last exact-SHA CI baseline and external acceptance boundaries.
+Python 3.11–3.13 are supported by the project metadata and runtime lock. The
+canonical release status records the last exact-SHA CI baseline and external
+acceptance boundaries.
 
 For a locked development environment:
 
