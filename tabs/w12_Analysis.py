@@ -2599,41 +2599,12 @@ class AnalysisWidget(DrillTabBase):
                     'npt_percentage': None, 'total_hours': None,
                     'unknown_npt_count': 0, 'report_dates': None,
                     'coverage': ev.npt_coverage_summary([]), 'days': []}
-        from core.npt_metrics import collect_npt_entries
-        from core.operational_time import summarize_time_logs
+        from core.npt_metrics import load_scope_npt_summary
 
-        npt_q = session.query(TimeLog24H, DailyReport).join(DailyReport)\
-                          .filter(DailyReport.well_id == well_id, TimeLog24H.is_npt.is_(True))
-        section_id = getattr(self, "current_section_id", None)
-        if section_id is not None:
-            npt_q = npt_q.filter(DailyReport.section_id == section_id)
-        elif self.current_wellbore_id:
-            npt_q = npt_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
-        npt_rows = npt_q.order_by(DailyReport.report_date, TimeLog24H.time_from).all()
-        entries, cats, unknown_count = collect_npt_entries(npt_rows)
-
-        # NPT% is unknown when no time has been recorded for the well; the
-        # denominator is genuinely unknown, not 1. With recorded time and no NPT
-        # rows, NPT is a real 0.0 and the percentage is a real 0%.
-        th_q = session.query(TimeLog24H).join(DailyReport).filter(DailyReport.well_id == well_id)
-        if section_id is not None:
-            th_q = th_q.filter(DailyReport.section_id == section_id)
-        elif self.current_wellbore_id:
-            th_q = th_q.filter(DailyReport.wellbore_id == self.current_wellbore_id)
-        metrics = summarize_time_logs(th_q.all())
         scope = self._analysis_scope(
-            level=ev.SCOPE_SECTION if section_id is not None else ev.SCOPE_WELL
+            level=ev.SCOPE_SECTION if getattr(self, "current_section_id", None) is not None else ev.SCOPE_WELL
         )
-        days = ev.npt_daily_series(*ev.load_npt_inputs(session, scope))
-        return {'entries': entries, 'categories': cats, 'total_npt': metrics["npt_hours"],
-                'npt_percentage': metrics["npt_percent"], 'total_hours': metrics["total_hours"],
-                'known_npt_hours': metrics["known_npt_hours"],
-                'unknown_npt_count': unknown_count,
-                # Same scope as the NPT rows: distinct report dates (the
-                # daily-average denominator) and per-date time coverage.
-                'report_dates': len({d.date for d in days}),
-                'coverage': ev.npt_coverage_summary(days),
-                'days': days}
+        return load_scope_npt_summary(session, scope)
 
     # ---- Scope helpers ----
     def _scope_key(self):

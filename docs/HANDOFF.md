@@ -99,3 +99,8 @@
 - Extended the section/day point contract with report status, NPT state, and linked contractor labels. The view now has filters for these fields as well as date, section/unknown bucket, depth quality, and text search. No time logs or unclassified logs display as NPT `unknown`, never as `no NPT`.
 - CSV export now includes status/NPT/contractor provenance and neutralizes formula-prefixed free text. Targeted monitoring/import suite: **138 passed**; Ruff, py_compile, and diff-check passed.
 - Still no Qt runtime screenshot or desktop interaction acceptance due missing host `libGL.so.1`; remain partial pending external GUI validation and remaining mission work.
+
+## W12 NPT read-boundary decomposition (2026-12-13)
+- Moved W12's direct section/bore NPT ORM queries and duplicated summary assembly into `core.npt_metrics.load_scope_npt_summary`. The core function uses the canonical report-scope query for NPT rows, denominator rows, and daily coverage; W12 now supplies its `AnalysisScope` and paints the returned contract. Selected section wins over stale bore state.
+- Added an in-memory SQLAlchemy regression with intentionally conflicting selected section and bore plus another-bore NPT row. Core tests: **6 passed** across NPT scoping and section daily monitoring; Ruff, py_compile, diff-check passed. W12 UI scope test modules could not collect because Qt's `QColor` import fails on missing host `libGL.so.1`.
+- No schema change. Rollback is code-only; remaining W12 UI reads and other tabs still contain direct ORM access and are not claimed decomposed.

@@ -138,3 +138,7 @@ Decision: no code copied. DrillMaster already has in-house canonical implementat
 ### W12 monitoring filter completion (2026-12-13)
 - Added report-status, NPT classification, contractor filters and visible/exported provenance to the section cumulative monitoring dataset. The filter applies to the exact section/date rows used in the table/chart/export; absence of linked time logs stays `unknown` and is not treated as a no-NPT classification.
 - Focused test suite: **138 passed**; Ruff, py_compile and diff-check clean. UI still lacks Qt interaction/screenshot acceptance (`libGL.so.1` host dependency missing).
+
+### W12 NPT read-boundary decomposition (2026-12-13)
+- W12 now delegates the NPT entry list, denominator, and daily coverage to `core.npt_metrics.load_scope_npt_summary`, which reads the same section/bore report scope for each input. Removed duplicated/direct NPT ORM query code from the widget.
+- New section-vs-stale-bore regression with a different-bore NPT row. Core tests: **6 passed**; Ruff + py_compile + diff-check clean. Widget W12 tests were collection-blocked by PySide6/libGL (`libGL.so.1` absent). No schema migration; DB decomposition remains partial.

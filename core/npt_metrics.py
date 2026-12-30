@@ -10,6 +10,38 @@ from core.engineering.result import EngineeringError, optional_number
 from core.operational_time import summarize_time_logs
 
 
+def load_scope_npt_summary(session, scope):
+    """Read and summarize NPT within the canonical AnalysisScope.
+
+    The same report-id query supplies the NPT rows, recorded-time denominator,
+    and daily coverage, so a section or bore cannot borrow another scope's
+    contractor, duration, or denominator.
+    """
+    from core.analysis_evidence import (
+        npt_coverage_summary,
+        npt_daily_series,
+        load_npt_inputs,
+        scoped_reports_query,
+    )
+    from core.database import DailyReport, TimeLog24H
+
+    report_ids = scoped_reports_query(session, scope).with_entities(DailyReport.id)
+    npt_rows = (session.query(TimeLog24H, DailyReport)
+                .join(DailyReport, DailyReport.id == TimeLog24H.report_id)
+                .filter(DailyReport.id.in_(report_ids), TimeLog24H.is_npt.is_(True))
+                .order_by(DailyReport.report_date, TimeLog24H.time_from, TimeLog24H.id).all())
+    all_time_logs = (session.query(TimeLog24H)
+                     .filter(TimeLog24H.report_id.in_(report_ids)).all())
+    summary = summarize_npt_rows(all_time_logs, npt_rows)
+    days = npt_daily_series(*load_npt_inputs(session, scope))
+    summary.update({
+        "report_dates": len({point.date for point in days}),
+        "coverage": npt_coverage_summary(days),
+        "days": days,
+    })
+    return summary
+
+
 def collect_npt_entries(rows, *, include_non_npt: bool = False):
     """Build NPT entry dicts from (TimeLog24H, DailyReport) rows.
 
