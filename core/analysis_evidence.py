@@ -1113,6 +1113,29 @@ def filter_section_daily_points(points, *, start=None, end=None, section_id=None
     return out
 
 
+def recent_report_rows(session, scope: AnalysisScope, *, limit: int = 10) -> list[tuple]:
+    """Recent report summaries for a scope: date, rig day, depth, main activity.
+
+    The report list and its time-log labels use one canonical report scope;
+    section selection outranks any stale wellbore context. Depth remains raw
+    (``None`` stays unknown), and a missing activity is an em dash.
+    """
+    from sqlalchemy import desc
+    from core.database import DailyReport, TimeLog24H
+
+    safe_limit = max(0, min(int(limit), 1000))
+    reports = scoped_reports_query(session, scope).order_by(
+        desc(DailyReport.report_date), desc(DailyReport.id)).limit(safe_limit).all()
+    rows = []
+    for report in reports:
+        activity = (session.query(TimeLog24H.main_code)
+                    .filter(TimeLog24H.report_id == report.id)
+                    .order_by(desc(TimeLog24H.duration), desc(TimeLog24H.id)).first())
+        rows.append((report.report_date, report.rig_day, report.depth_2400,
+                     activity[0] if activity and activity[0] else "—"))
+    return rows
+
+
 def load_depth_observations(session, scope: AnalysisScope) -> list:
     """Reported depth at 24:00 per report, with its state."""
     from core.database import DailyReport

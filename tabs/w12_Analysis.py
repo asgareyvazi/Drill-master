@@ -5,7 +5,7 @@ PySide6 Version – Fully refactored with SelectionManager integration
 import os
 import html as html_lib
 from datetime import datetime
-from sqlalchemy import func, desc
+from sqlalchemy import func
 from core.text_utils import fmt_num
 import logging
 logger = logging.getLogger(__name__)
@@ -3218,13 +3218,7 @@ class AnalysisWidget(DrillTabBase):
         return filename
 
     def _recent_reports(self, session):
-        rows = []
-        for r in self._scope_reports_query(session).order_by(desc(DailyReport.report_date)).limit(10).all():
-            act = session.query(TimeLog24H.main_code).filter_by(report_id=r.id)\
-                         .order_by(desc(TimeLog24H.duration)).first()
-            rows.append((r.report_date, r.rig_day, r.depth_2400,
-                         act[0] if act and act[0] else "—"))
-        return rows
+        return ev.recent_report_rows(session, self._analysis_scope(), limit=10)
 
     def update_daily_data(self):
         if not self.current_well_id:

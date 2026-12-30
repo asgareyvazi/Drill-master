@@ -104,3 +104,8 @@
 - Moved W12's direct section/bore NPT ORM queries and duplicated summary assembly into `core.npt_metrics.load_scope_npt_summary`. The core function uses the canonical report-scope query for NPT rows, denominator rows, and daily coverage; W12 now supplies its `AnalysisScope` and paints the returned contract. Selected section wins over stale bore state.
 - Added an in-memory SQLAlchemy regression with intentionally conflicting selected section and bore plus another-bore NPT row. Core tests: **6 passed** across NPT scoping and section daily monitoring; Ruff, py_compile, diff-check passed. W12 UI scope test modules could not collect because Qt's `QColor` import fails on missing host `libGL.so.1`.
 - No schema change. Rollback is code-only; remaining W12 UI reads and other tabs still contain direct ORM access and are not claimed decomposed.
+
+## W12 recent-report query owner (2026-12-13)
+- Moved the Daily Monitor's top-10 report/depth/activity read into `core.analysis_evidence.recent_report_rows`. It applies the same `AnalysisScope` used by the rest of W12 and returns primitive tuples; section selection outranks stale bore state, unknown depth remains `None`, and no activity stays an em dash.
+- `tests/test_recent_report_rows.py` covers cross-bore conflict, recent ordering, activity label and zero limit. Combined direct-core tests: 13 passed; Ruff, py_compile and diff-check pass. The W12 widget itself remains blocked from import/GUI verification by host libGL.
+- No migration; this increment reduces duplicated ORM/report-scope logic but does not eliminate the rest of the W12 UI's direct ORM reads.

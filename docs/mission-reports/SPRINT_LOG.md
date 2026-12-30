@@ -142,3 +142,7 @@ Decision: no code copied. DrillMaster already has in-house canonical implementat
 ### W12 NPT read-boundary decomposition (2026-12-13)
 - W12 now delegates the NPT entry list, denominator, and daily coverage to `core.npt_metrics.load_scope_npt_summary`, which reads the same section/bore report scope for each input. Removed duplicated/direct NPT ORM query code from the widget.
 - New section-vs-stale-bore regression with a different-bore NPT row. Core tests: **6 passed**; Ruff + py_compile + diff-check clean. Widget W12 tests were collection-blocked by PySide6/libGL (`libGL.so.1` absent). No schema migration; DB decomposition remains partial.
+
+### W12 recent-report query owner (2026-12-13)
+- Moved the recent-report summary reader (report date, rig day, raw depth, primary activity) into `core.analysis_evidence.recent_report_rows`; W12 now passes its shared scope. This removes the tab's per-report ORM query loop and applies section > bore > well consistently.
+- Direct core tests: 13 passed; Ruff, py_compile and diff-check pass. No migration. Remaining direct UI ORM reads and GUI smoke are still open.
