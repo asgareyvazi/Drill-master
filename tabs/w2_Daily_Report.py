@@ -1083,7 +1083,7 @@ class DailyReportWidget(DrillTabBase):
         """Professional: Autocomplete + Recent Contractors + Company Master Data + NPT Contractor Mapping"""
         contractors = set()
         try:
-            from dialogs.smart_template_dialog import NPT_CONTRACTOR_MAP
+            from core.import_catalogs import NPT_CONTRACTOR_MAP
             contractors.update(NPT_CONTRACTOR_MAP.values())
             contractors.update(["Rig Contractor", "Directional Company", "Mud Company", "Cementing Company", "Wireline Company", "Logging Company", "Casing Company", "Bit Supplier", "Completion Company"])
         except Exception:  # silent-ok: optional template contractor names; static defaults below still apply

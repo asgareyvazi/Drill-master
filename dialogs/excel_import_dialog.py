@@ -51,7 +51,7 @@ from core.mineru_engine import (
     MinerUParseResult,
 )
 from core.unit_manager import UnitManager
-from dialogs.smart_template_dialog import FIELD_LABELS
+from core.import_catalogs import FIELD_LABELS
 
 from core.ddr_import_service import DDRImportService
 from core import ddr_pdf_split

@@ -668,7 +668,7 @@ class ProfileImportEngine:
 
     def _configure_workbook_code_catalog(self):
         try:
-            from dialogs.smart_template_dialog import CodeResolver
+            from core.import_catalogs import CodeResolver
             main_map, sub_map = {}, {}
             for sheet_name, cells in self.cell_cache.items():
                 if not any(token in sheet_name.lower() for token in ("activity", "code", "iadc")):
@@ -805,17 +805,7 @@ class ProfileImportEngine:
     def _extract_time_logs(self, sheet_name):
         cache = self.cell_cache.get(sheet_name, {})
 
-        # The NPT contractor resolver lives in the dialog layer (Qt).
-        # Core must import it lazily and degrade to an explicit
-        # "resolver unavailable" state — never to a swallowed NameError.
-        try:
-            from dialogs.smart_template_dialog import CodeResolver
-        except ImportError as exc:
-            # Missing Qt/dialog module in headless runs degrades to an
-            # explicit "resolver unavailable" state. A broken dialog module
-            # (e.g. SyntaxError) must propagate instead of being masked.
-            logger.debug("CodeResolver unavailable for time-log extraction: %s", exc)
-            CodeResolver = None
+        from core.import_catalogs import CodeResolver
 
         logs = []
         

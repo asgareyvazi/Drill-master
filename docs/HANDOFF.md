@@ -74,3 +74,11 @@
 ## CI runs (SHA 2ae0b61)
 - Source release gate `49245528167`: success (3.11/3.12/3.13 all green; 3.12 coverage 75.03% >= 45.50% floor).
 - Windows release validation `49245528126`: success (windows-release job; 1897/1901, lifecycle PASS, signing UNSIGNED).
+
+## Import catalog ownership extraction (2026-12-13)
+- Moved the activity-code maps/resolver, NPT contractor hints, and generic import field labels out of `dialogs/smart_template_dialog.py` into Qt-free `core/import_catalogs.py`. The legacy Smart Template UI still consumes this canonical core owner; no alternate resolver or import workflow was introduced.
+- Redirected the active Excel dialog label import, W2 Daily Report contractor hints, and `ProfileImportEngine` code resolution to the core catalog. The profile engine no longer needs the Qt dialog module just to extract NPT contractors or configure a workbook activity catalog.
+- Added catalog contract and no-Qt-import tests; updated former dialog-availability regression coverage to assert core resolution works when the dialog module is unavailable.
+- Validation: focused catalog + P0 regression tests: 11 passed, 1 skipped. Ruff and py_compile passed. A broader importer/hardening group: 56 passed, 1 skipped, 4 failed; the four failures are existing test setup/schema-marker mismatches on report-scoped write tests (`Database schema is not initialized`). A mixed route-parity run included Qt tests and failed/errored because PySide6 is not installed; no UI acceptance was possible.
+- No templates or workflows were deleted, no DB schema/data migration occurred, and no duplicate import engine was removed in this change. Runtime behavior remains dependent on mutable process-global maps when a workbook configures its activity catalog; that compatibility design still needs a later isolation/concurrency review. Rollback is a code-only revert of this commit; there is no data migration to reverse.
+- Phase status: this is a small ownership/dependency cleanup, not completion of the mission's duplicate-workflow removal, reusable UI pilot, W12 cumulative/filter/drill-through work, DB access decomposition, end-to-end acceptance, or release gate.

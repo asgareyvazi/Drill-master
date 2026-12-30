@@ -55,8 +55,6 @@ class TestCodeResolverContractorRegression:
         Before the fix this raised NameError inside a bare except and
         silently stored ``contractor: ""``.
         """
-        if not _qt_gui_importable():
-            pytest.skip("PySide6 GUI modules cannot load in this environment")
         engine = _row_cache_time_logs()
         logs = engine._extract_time_logs("Time Logs")
         assert len(logs) == 2
@@ -68,19 +66,14 @@ class TestCodeResolverContractorRegression:
             "NPT contractor was silently dropped (swallowed NameError)"
         )
 
-    def test_extraction_survives_unavailable_code_resolver(self, monkeypatch):
-        """Without the Qt dialog layer the engine must degrade explicitly.
-
-        The row must still be extracted (no crash, no lost data) and the
-        contractor stays empty *because the resolver is unavailable*, never
-        because of a swallowed NameError.
-        """
+    def test_extraction_resolves_contractor_without_loading_dialog(self, monkeypatch):
+        """Core catalog is available independently of the optional Qt dialog."""
         monkeypatch.setitem(sys.modules, "dialogs.smart_template_dialog", None)
         engine = _row_cache_time_logs()
         logs = engine._extract_time_logs("Time Logs")
         assert len(logs) == 2
         assert logs[1]["is_npt"] is True
-        assert logs[1]["contractor"] == ""
+        assert logs[1]["contractor"] == "Rig Contractor"
 
 
 class TestProfileEngineCacheShapeRegression:
@@ -88,8 +81,6 @@ class TestProfileEngineCacheShapeRegression:
 
     def test_workbook_code_catalog_configured_from_row_cache(self):
         """_configure_workbook_code_catalog was dead code (tuple-key reads)."""
-        if not _qt_gui_importable():
-            pytest.skip("PySide6 GUI modules cannot load in this environment")
         from core.profile_import_engine import ProfileImportEngine
 
         engine = ProfileImportEngine(None)
@@ -101,14 +92,14 @@ class TestProfileEngineCacheShapeRegression:
         }
         try:
             engine._configure_workbook_code_catalog()
-            from dialogs.smart_template_dialog import MAIN_CODE_MAP, SUB_CODE_MAP
+            from core.import_catalogs import MAIN_CODE_MAP, SUB_CODE_MAP
 
             assert MAIN_CODE_MAP.get("1") == "Drilling"
             assert SUB_CODE_MAP.get("1.1") == "Drilling"
             assert SUB_CODE_MAP.get("2.1") == "Circulate"
         finally:
             # configure_catalog mutates process-global maps; restore defaults.
-            from dialogs.smart_template_dialog import CodeResolver
+            from core.import_catalogs import CodeResolver
 
             CodeResolver.configure_catalog({}, {})
 
@@ -193,49 +184,10 @@ class TestDialogConstructionSafety:
         assert dialog.db.payload["report_id"] == 23
 
 
-class TestCodeResolverImportGuardNarrowed:
-    """The lazy ``CodeResolver`` import must degrade only on ImportError.
+class TestCodeResolverCoreCatalog:
+    def test_core_catalog_import_does_not_depend_on_qt_or_dialog(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "dialogs.smart_template_dialog", None)
+        from core.import_catalogs import CodeResolver
 
-    A missing Qt/dialog module legitimately degrades to "resolver
-    unavailable" (headless runs). A broken dialog module — e.g. one raising
-    ``SyntaxError`` — must propagate instead of being silently masked as
-    "unavailable", which would silently drop NPT contractor resolution.
-    """
-
-    def _engine_with_empty_cache(self):
-        from core.profile_import_engine import ProfileImportEngine
-
-        engine = ProfileImportEngine(None)
-        # A sheet without a recognizable header: extraction stops right
-        # after the lazy import guard, so we exercise the guard in isolation.
-        engine.cell_cache = {"Time Logs": {1: {1: "no", 2: "header", 3: "here"}}}
-        return engine
-
-    def test_syntax_error_in_dialog_module_propagates(self, monkeypatch):
-        import builtins
-
-        real_import = builtins.__import__
-
-        def _raise_syntax(name, *args, **kwargs):
-            if "smart_template_dialog" in name:
-                raise SyntaxError("broken dialog module")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", _raise_syntax)
-        engine = self._engine_with_empty_cache()
-        with pytest.raises(SyntaxError):
-            engine._extract_time_logs("Time Logs")
-
-    def test_import_error_still_degrades_to_unavailable(self, monkeypatch):
-        import builtins
-
-        real_import = builtins.__import__
-
-        def _raise_import(name, *args, **kwargs):
-            if "smart_template_dialog" in name:
-                raise ImportError("no Qt in this environment")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr(builtins, "__import__", _raise_import)
-        engine = self._engine_with_empty_cache()
-        assert engine._extract_time_logs("Time Logs") == []
+        assert CodeResolver.guess_contractor("RR-PUMP") == "Rig Contractor"
+        assert CodeResolver.resolve_main_code("2.0") == "2 - Drilling"
