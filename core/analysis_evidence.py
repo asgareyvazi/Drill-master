@@ -917,6 +917,22 @@ def load_rop_rows(session, scope: AnalysisScope) -> list:
     return rows
 
 
+def load_report_rop_rows(session, scope: AnalysisScope) -> list:
+    """Report-header ROP observations for one explicit analysis scope.
+
+    These rows are a fallback source only when no valid parameter-level ROP
+    observation exists. The returned mappings contain plain values so a UI
+    never needs to query ORM rows or infer report ownership itself.
+    """
+    from core.database import DailyReport
+
+    return [{"source_id": row.id, "date": row.report_date, "rop": row.rop_meter,
+             "report_id": row.id, "wellbore_id": row.wellbore_id,
+             "section_id": row.section_id}
+            for row in scoped_reports_query(session, scope)
+            .order_by(DailyReport.report_date, DailyReport.id).all()]
+
+
 def load_npt_inputs(session, scope: AnalysisScope):
     """Reports and time-log rows of the scope as plain dicts."""
     from core.database import DailyReport, TimeLog24H

@@ -488,23 +488,16 @@ def _read_milestones(page, session):
 
 def _rop_inputs(page, session):
     """(series, excluded, source): one valid ROP observation per date (canonical, then fallback)."""
-    params = page._scope_params_query(session)\
-        .order_by(DrillingParameters.report_date, DrillingParameters.id).all()
-    report_ids = {p.report_id for p in params if p.report_id is not None}
-    bores = dict(session.query(DailyReport.id, DailyReport.wellbore_id)
-                 .filter(DailyReport.id.in_(report_ids)).all()) if report_ids else {}
-    rows = [{"source_id": p.id, "date": p.report_date, "rop": p.avg_rop,
-             "hours": p.hours_on_bottom, "report_id": p.report_id,
-             "wellbore_id": bores.get(p.report_id)} for p in params]
-    series, excluded = ev.rop_daily_series(rows)
+    scope = page._analysis_scope()
+    params = ev.load_rop_rows(session, scope)
+    series, excluded = ev.rop_daily_series(params)
     source = "DrillingParameters.avg_rop (canonical)"
     if not series:
         # Report-header ROP is used ONLY when no valid parameter ROP exists;
-        # each value is owned by its report (no well+date guessing).
-        reports = page._scope_reports_query(session).order_by(DailyReport.report_date).all()
-        fallback = [{"source_id": r.id, "date": r.report_date, "rop": r.rop_meter,
-                     "report_id": r.id, "wellbore_id": r.wellbore_id} for r in reports]
-        fb_series, fb_excluded = ev.rop_daily_series(fallback, source_name="DailyReport.rop_meter")
+        # the core reader binds each value to its report and active scope.
+        fallback = ev.load_report_rop_rows(session, scope)
+        fb_series, fb_excluded = ev.rop_daily_series(
+            fallback, source_name="DailyReport.rop_meter")
         if fb_series:
             series, excluded = fb_series, excluded + fb_excluded
             source = "DailyReport.rop_meter (fallback: no valid DrillingParameters ROP)"

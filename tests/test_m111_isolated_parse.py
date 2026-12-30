@@ -63,9 +63,11 @@ def _reap(pid):
             pass
 
 
-def _thread_prepare(source):
+def _thread_prepare(source, *, profile=None, profiles=(), expected_well=None):
+    """Reference path with the same parser inputs as the isolated path."""
     service = DDRImportService()
-    return pipe.prepare_import(str(source), route=route_file, template_matcher=service._auto_match_template,
+    return pipe.prepare_import(str(source), profile=profile, profiles=profiles, expected_well=expected_well,
+                               route=route_file, template_matcher=service._auto_match_template,
                                extract_file=service.extract_file, meaningful=pipe.has_meaningful_canonical_data)
 
 
@@ -73,7 +75,7 @@ def _thread_prepare(source):
 def test_a_workbook_is_parsed_in_a_child_process_into_the_same_plain_dto(tmp_path):
     source = _workbook(tmp_path)
     isolated = ip.prepare_isolated(str(source), profile=PROFILE, profiles=[PROFILE], timeout=120)
-    reference = _thread_prepare(source)
+    reference = _thread_prepare(source, profile=PROFILE, profiles=[PROFILE])
     assert isolated.ok and isolated.error is None and isolated.stage == reference.stage == "validation"
     assert isolated.extracted == reference.extracted and ip.is_plain(isolated.extracted)
     info = isolated.import_report.pop("parser_isolation")
@@ -89,7 +91,7 @@ def test_every_repository_workbook_crosses_the_boundary_unchanged(tmp_path, fixt
     source = _workbook(tmp_path, fixture)
     shutil.copy(FIXTURES / fixture, source)
     isolated = ip.prepare_isolated(str(source), profile=PROFILE, profiles=[PROFILE], timeout=120)
-    reference = _thread_prepare(source)
+    reference = _thread_prepare(source, profile=PROFILE, profiles=[PROFILE])
     assert isolated.stage == reference.stage and isolated.extracted == reference.extracted
     assert (isolated.error is None) == (reference.error is None)
     if reference.error is not None:

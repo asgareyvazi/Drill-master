@@ -10,6 +10,8 @@ from core.analysis_evidence import (
     SCOPE_SECTION,
     SCOPE_WELL,
     load_npt_inputs,
+    load_report_rop_rows,
+    load_rop_rows,
     scoped_params_query,
     scoped_reports_query,
 )
@@ -67,11 +69,11 @@ def _section_fixture(session):
     session.flush()
     original_report = DailyReport(
         well_id=well.id, wellbore_id=orig.id, section_id=original_section.id,
-        report_number=1, report_date=date(2026, 1, 1), depth_2400=1000,
+        report_number=1, report_date=date(2026, 1, 1), depth_2400=1000, rop_meter=11,
     )
     selected_report = DailyReport(
         well_id=well.id, wellbore_id=sidetrack.id, section_id=selected_section.id,
-        report_number=2, report_date=date(2026, 1, 2), depth_2400=1500,
+        report_number=2, report_date=date(2026, 1, 2), depth_2400=1500, rop_meter=22,
     )
     session.add_all([original_report, selected_report])
     session.flush()
@@ -103,11 +105,16 @@ def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
         reports = scoped_reports_query(session, scope).all()
         params = scoped_params_query(session, scope).all()
         npt_reports, npt_logs = load_npt_inputs(session, scope)
+        params_rows = load_rop_rows(session, scope)
+        header_rop_rows = load_report_rop_rows(session, scope)
 
         assert [row.id for row in reports] == [report_id]
         assert [row.avg_rop for row in params] == [50]
         assert [row["report_id"] for row in npt_reports] == [report_id]
         assert [row["code"] for row in npt_logs] == ["NPT-SECTION"]
+        assert [row["rop"] for row in params_rows] == [50]
+        assert [row["report_id"] for row in header_rop_rows] == [report_id]
+        assert [row["rop"] for row in header_rop_rows] == [22]
         assert scope.label() == f"Well #{well_id} / Section #{section_id}"
         from core.actual_vs_plan import section_actual_vs_plan
         plan = section_actual_vs_plan(session, well_id, section_id)
