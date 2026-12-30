@@ -89,3 +89,8 @@
 - Verification: the new section-series tests plus existing W12 evidence/scope, integrity, catalog and import router/capability suites: **135 passed**. Ruff, py_compile and `git diff --check` passed.
 - UI limitation: PySide6 was installed from the repository lock, but `QApplication` still cannot load because the host lacks `libGL.so.1`; therefore Qt widget interaction, screenshots at target sizes, and full visual/desktop acceptance are not verified. No screenshot is claimed.
 - No schema/data migration. Rollback is a code-only revert of this monitoring addition. Remaining: execute GUI acceptance in a Qt-capable desktop, confirm visual layout/responsive sizes, and continue the remaining mission work (ContextBar/SmartTable pilot evidence, full cross-domain monitoring filters, legacy workflow disposition, and final end-to-end/release gate). Phase 1 remains partial.
+
+## SmartTable pilot (2026-12-13)
+- Added reusable `ui.smart_table.SmartTable` (composition wrapper around a read-only QTableWidget) and used it for the new W12 section-depth table. Sorting is off by default to preserve row-to-source provenance; the component retains the common widget methods during gradual migration. Added a Qt-free cell-display contract that keeps `None` as an em dash, zero visible, and NaN/inf invalid.
+- Tests now include zero/null/non-finite rendering semantics. Combined focused monitoring/import suite: **137 passed**; Ruff and py_compile passed.
+- This is a pilot only. Real widget interaction and screenshots at the requested target window sizes remain blocked by the host's missing `libGL.so.1`; do not claim the UI pilot accepted until a Qt-capable run captures evidence. More existing QTableWidget screens have not yet migrated.

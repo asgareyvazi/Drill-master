@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtPrintSupport import QPrinter, QPrintDialog
 from core.common_widgets import safe_replace_chart
+from ui.smart_table import SmartTable
 
 from core.managers import ExportManager
 
@@ -1753,17 +1754,13 @@ class AnalysisWidget(DrillTabBase):
         self.section_depth_plot.showGrid(x=True, y=True, alpha=0.25)
         depth_layout.addWidget(self.section_depth_plot)
 
-        self.section_depth_table = QTableWidget()
-        self.section_depth_table.setColumnCount(7)
-        self.section_depth_table.setHorizontalHeaderLabels([
-            "Date", "Section", "Cumulative depth (m)", "Daily gain (m)",
-            "Depth quality", "Reason", "Source report",
-        ])
-        self.section_depth_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.section_depth_table.setAlternatingRowColors(True)
-        self.section_depth_table.setMinimumHeight(220)
+        self.section_depth_table = SmartTable(
+            ["Date", "Section", "Cumulative depth (m)", "Daily gain (m)",
+             "Depth quality", "Reason", "Source report"],
+            parent=depth_group, min_height=220,
+        )
         self.section_depth_table.cellDoubleClicked.connect(self._open_section_daily_report)
-        depth_layout.addWidget(self.section_depth_table)
+        depth_layout.addWidget(self.section_depth_table.widget)
         self.section_depth_state = QLabel("Section depth: select a well")
         self.section_depth_state.setWordWrap(True)
         depth_layout.addWidget(self.section_depth_state)

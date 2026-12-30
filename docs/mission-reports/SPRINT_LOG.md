@@ -130,3 +130,7 @@ Decision: no code copied. DrillMaster already has in-house canonical implementat
 - The new read is part of the existing W12 snapshot-reader pipeline. No schema migration or write path was added.
 - Validation: focused suite = **135 passed** (section aggregation + existing W12 scope/evidence/operation integrity + catalog/import routing tests); Ruff, py_compile, diff-check pass.
 - GUI validation remains blocked: installed PySide6 cannot load `QApplication` in this sandbox (`libGL.so.1` missing), so no screenshot or visual acceptance is claimed. Need Qt-capable acceptance and continue the other assigned phases; mission remains incomplete.
+
+### SmartTable pilot (2026-12-13)
+- Added `ui.smart_table.SmartTable`, a reusable read-only composition wrapper, and piloted it in W12's section cumulative-depth table. It disables sorting so provenance rows cannot drift; `table_cell_text` preserves unknown/zero/non-finite semantics.
+- Monitoring/import focused tests: **137 passed**; Ruff + py_compile clean. This adds code but not visual acceptance: PySide6's QApplication still cannot start (`libGL.so.1` missing); no screenshot fabricated. The broader table migration and target-size Qt acceptance remain open.
