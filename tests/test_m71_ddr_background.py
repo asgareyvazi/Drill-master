@@ -130,6 +130,7 @@ def test_the_preview_shows_the_ocr_note_from_the_real_report_keys():
 class Preview:
     def __init__(self, *args):
         self.confirmed = True
+        self.apply_to_remaining = False
 
     def exec(self):
         return QtWidgets.QDialog.Accepted

@@ -1914,11 +1914,11 @@
    "guarded": false,
    "lines": [
     10,
-    178,
-    179,
-    260,
-    311,
-    289
+    191,
+    192,
+    273,
+    324,
+    302
    ],
    "module": "PySide6"
   },
@@ -2343,9 +2343,9 @@
    "file": "dialogs/smart_template_dialog.py",
    "guarded": false,
    "lines": [
-    25,
-    26,
-    27
+    29,
+    30,
+    31
    ],
    "module": "PySide6"
   },
@@ -2686,10 +2686,10 @@
     11,
     16,
     17,
-    54,
-    670,
-    683,
-    684
+    50,
+    651,
+    664,
+    665
    ],
    "module": "PySide6"
   },
@@ -2706,13 +2706,13 @@
    "file": "tabs/w12_Analysis.py",
    "guarded": false,
    "lines": [
+    24,
     25,
     26,
-    27,
-    32,
-    4050,
-    4221,
-    4222
+    31,
+    4195,
+    4367,
+    4368
    ],
    "module": "PySide6"
   },
@@ -3048,9 +3048,9 @@
    "file": "tabs/w10_Planning_Widget.py",
    "guarded": false,
    "lines": [
-    34,
-    43,
-    36
+    30,
+    39,
+    32
    ],
    "module": "matplotlib"
   },
@@ -3162,7 +3162,7 @@
    "guarded": false,
    "lines": [
     753,
-    1011
+    1474
    ],
    "module": "openpyxl"
   },
@@ -3271,7 +3271,7 @@
    "file": "dialogs/smart_template_dialog.py",
    "guarded": false,
    "lines": [
-    33
+    37
    ],
    "module": "openpyxl"
   },
@@ -3402,9 +3402,9 @@
    "file": "tabs/w12_Analysis.py",
    "guarded": true,
    "lines": [
-    4105,
-    4106,
-    4107
+    4250,
+    4251,
+    4252
    ],
    "module": "reportlab"
   },
@@ -3425,6 +3425,24 @@
    "guarded": true,
    "lines": [
     723
+   ],
+   "module": "sqlalchemy"
+  },
+  {
+   "file": "core/actual_vs_plan.py",
+   "guarded": false,
+   "lines": [
+    170
+   ],
+   "module": "sqlalchemy"
+  },
+  {
+   "file": "core/analysis_evidence.py",
+   "guarded": false,
+   "lines": [
+    1053,
+    1203,
+    1244
    ],
    "module": "sqlalchemy"
   },
@@ -3656,14 +3674,6 @@
    "guarded": true,
    "lines": [
     396
-   ],
-   "module": "sqlalchemy"
-  },
-  {
-   "file": "tabs/w12_Analysis.py",
-   "guarded": false,
-   "lines": [
-    8
    ],
    "module": "sqlalchemy"
   },

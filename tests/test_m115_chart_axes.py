@@ -20,7 +20,7 @@ UNITLESS = {
     "Hours": "the title is the unit", "Days": "the title is the unit", "Cumulative Days": "the title is the unit",
     "Rig Day": "the title is the unit", "Calendar day": "the title is the unit",
     "Section": "category", "Sections": "category", "Material": "category", "Bit Number": "category",
-    "Cost line": "category",
+    "Cost line": "category", "Report date": "date-valued temporal axis",
     "Value": "neutral axis of the empty analytics chart, replaced by every analysis",
     "Parameter": "neutral axis of the empty analytics chart, replaced by every analysis",
 }

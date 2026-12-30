@@ -1522,7 +1522,7 @@ class ExcelImportDialog(QDialog, DDRImportService):
                             f"Preview for {os.path.basename(source)} needs manual confirmation (blocked/errors) ..."
                         )
                         preview_result = preview.exec()
-                        if preview.apply_to_remaining and preview.confirmed:
+                        if getattr(preview, "apply_to_remaining", False) and preview.confirmed:
                             batch_auto_confirm_preview = True
                     else:
                         preview.get_decisions()
@@ -1545,7 +1545,7 @@ class ExcelImportDialog(QDialog, DDRImportService):
                         f"Preview for {os.path.basename(source)} - Waiting for user confirmation..."
                     )
                     preview_result = preview.exec()
-                    if preview.apply_to_remaining and preview.confirmed:
+                    if getattr(preview, "apply_to_remaining", False) and preview.confirmed:
                         batch_auto_confirm_preview = True
 
                 if not preview.confirmed or preview_result != QDialog.Accepted:

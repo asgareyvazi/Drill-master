@@ -8155,7 +8155,7 @@ class DatabaseManager:
                 if report_date:
                     query = query.filter(FuelWaterInventory.report_date == report_date)
             inventories = query.order_by(FuelWaterInventory.report_date.desc()).all()
-            if not inventories and report_id and well_id and report_date:
+            if not inventories and well_id and report_date:
                 inventories = session.query(FuelWaterInventory).filter(
                     FuelWaterInventory.well_id == well_id,
                     FuelWaterInventory.report_date < report_date,

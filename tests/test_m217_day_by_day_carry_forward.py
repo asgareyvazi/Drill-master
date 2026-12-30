@@ -338,6 +338,12 @@ def test_the_fuel_water_preview_projects_the_balance_and_leaves_movements_unknow
     preview = db.get_fuel_water_inventory(well_id=ids["well"], report_id=ids["two"], report_date=date(2026, 3, 2))
     assert len(preview) == 1 and preview[0]["is_carry_forward_preview"] is True
     assert preview[0]["fuel_stock"] == 80.0 and preview[0]["water_stock"] is None       # balance; unknown stays None
+    # The W7 tab's cumulative date lookup has no report_id; it must still expose
+    # the same clearly marked preview instead of clearing the carry-forward state.
+    cumulative_preview = db.get_fuel_water_inventory(
+        well_id=ids["well"], report_date=date(2026, 3, 2))
+    assert len(cumulative_preview) == 1
+    assert cumulative_preview[0]["is_carry_forward_preview"] is True
     for movement in ("fuel_consumed", "fuel_received", "water_consumed", "water_received"):
         assert preview[0][movement] is None, movement                                   # never a measured 0
     with db.session_scope() as session:

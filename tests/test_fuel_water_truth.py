@@ -135,6 +135,20 @@ class TestPersistence:
         row = m.get_fuel_water_inventory(well_id=ids["well"], report_id=ids["r1"])[0]
         assert row["is_carry_forward_preview"] is False
 
+    def test_cumulative_date_lookup_without_report_id_still_carries_forward(self, env):
+        m, ids = env
+        m.save_fuel_water_inventory({
+            "well_id": ids["well"], "report_id": ids["r1"],
+            "report_date": date(2026, 1, 1),
+            "fuel_stock": 100.0, "fuel_consumed": 50.0})
+        preview = m.get_fuel_water_inventory(
+            well_id=ids["well"], report_date=date(2026, 1, 2))
+        assert len(preview) == 1
+        assert preview[0]["is_carry_forward_preview"] is True
+        assert preview[0]["report_id"] is None
+        assert preview[0]["fuel_stock"] == 50.0
+        assert preview[0]["fuel_consumed"] is None
+
     def test_carry_forward_is_marked_preview(self, env):
         m, ids = env
         m.save_fuel_water_inventory({
