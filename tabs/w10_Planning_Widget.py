@@ -2105,34 +2105,28 @@ class MudParamsTab(QWidget):
             return
         session = self.db.create_session()
         try:
-            from core.database import MudReport, DailyReport
-            
-            results = session.query(
-                MudReport, DailyReport.depth_2400
-            ).join(
-                DailyReport, MudReport.report_id == DailyReport.id
-            ).filter(
-                DailyReport.well_id == self.current_well_id
-            ).order_by(DailyReport.report_date).all()
+            from core.mud_records import load_mud_plot_rows
+
+            results = load_mud_plot_rows(session, self.current_well_id)
             
             self.mud_data = []
             self.data_table.setRowCount(0)
             
-            for mud, depth in results:
+            for mud in results:
                 row = self.data_table.rowCount()
                 self.data_table.insertRow(row)
-                self.data_table.setItem(row, 0, QTableWidgetItem(f"{fmt_num(depth, 1, default=None)}"))
-                self.data_table.setItem(row, 1, QTableWidgetItem(f"{fmt_num(mud.mw, 1, default=None)}"))
-                self.data_table.setItem(row, 2, QTableWidgetItem(f"{fmt_num(mud.pv, 1, default=None)}"))
-                self.data_table.setItem(row, 3, QTableWidgetItem(f"{fmt_num(mud.yp, 1, default=None)}"))
-                self.data_table.setItem(row, 4, QTableWidgetItem(f"{fmt_num(mud.gel_10s, 1, default=None)}"))
-                self.data_table.setItem(row, 5, QTableWidgetItem(f"{fmt_num(mud.gel_10m, 1, default=None)}"))
-                self.data_table.setItem(row, 6, QTableWidgetItem(f"{fmt_num(mud.ph, 1, default=None)}"))
-                
+                self.data_table.setItem(row, 0, QTableWidgetItem(f"{fmt_num(mud['depth'], 1, default=None)}"))
+                self.data_table.setItem(row, 1, QTableWidgetItem(f"{fmt_num(mud['mw'], 1, default=None)}"))
+                self.data_table.setItem(row, 2, QTableWidgetItem(f"{fmt_num(mud['pv'], 1, default=None)}"))
+                self.data_table.setItem(row, 3, QTableWidgetItem(f"{fmt_num(mud['yp'], 1, default=None)}"))
+                self.data_table.setItem(row, 4, QTableWidgetItem(f"{fmt_num(mud['gel_10s'], 1, default=None)}"))
+                self.data_table.setItem(row, 5, QTableWidgetItem(f"{fmt_num(mud['gel_10m'], 1, default=None)}"))
+                self.data_table.setItem(row, 6, QTableWidgetItem(f"{fmt_num(mud['ph'], 1, default=None)}"))
+
                 self.mud_data.append({
-                    'depth': depth, 'mw': mud.mw, 'pv': mud.pv,
-                    'yp': mud.yp, 'gel_10s': mud.gel_10s,
-                    'gel_10m': mud.gel_10m, 'ph': mud.ph, 'temp': mud.temperature
+                    'depth': mud['depth'], 'mw': mud['mw'], 'pv': mud['pv'],
+                    'yp': mud['yp'], 'gel_10s': mud['gel_10s'],
+                    'gel_10m': mud['gel_10m'], 'ph': mud['ph'], 'temp': mud['temperature']
                 })
             self.update_chart()
         except Exception as e:

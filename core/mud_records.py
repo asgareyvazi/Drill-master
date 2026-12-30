@@ -7,6 +7,20 @@ from core.unit_manager import UnitManager
 from core.value_normalizer import ValueNormalizer
 
 
+def load_mud_plot_rows(session, well_id):
+    """Return cumulative, ordered mud-sample values and report depths for UI plots."""
+    from core.database import DailyReport, MudReport
+
+    rows = session.query(MudReport, DailyReport.depth_2400).join(
+        DailyReport, MudReport.report_id == DailyReport.id
+    ).filter(
+        DailyReport.well_id == well_id
+    ).order_by(DailyReport.report_date).all()
+    fields = ("mw", "pv", "yp", "gel_10s", "gel_10m", "ph", "temperature")
+    return [{"depth": depth, **{field: getattr(mud, field) for field in fields}}
+            for mud, depth in rows]
+
+
 def mud_density_pcf(source):
     """Normalize a source mud-weight value to the MudReport PCF domain.
 

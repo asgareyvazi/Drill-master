@@ -20,6 +20,7 @@ from core.analysis_evidence import (
     scoped_reports_query,
 )
 from core.actual_vs_plan import load_fact_progress_rows, load_well_plan_inputs
+from core.mud_records import load_mud_plot_rows
 from core.database import (
     Base,
     Company,
@@ -30,6 +31,7 @@ from core.database import (
     TimeLog24H,
     PlannedActivity,
     WellPlan,
+    MudReport,
     Well,
     Wellbore,
 )
@@ -197,6 +199,30 @@ def test_planning_fact_and_plan_inputs_are_plain_and_section_filtered():
             "Selected activity"]
         assert scoped_plan["activities"][0]["planned_depth_to"] is None
         assert scoped_plan["activities"][0]["section_name"] == "Selected section"
+    finally:
+        session.close()
+
+
+def test_mud_plot_reader_returns_ordered_plain_values_without_filling_missing():
+    session = _session()
+    try:
+        well_id, _orig_id, _section_id, report_id = _section_fixture(session)
+        report = session.query(DailyReport).filter_by(id=report_id).one()
+        earlier = session.query(DailyReport).filter(
+            DailyReport.well_id == well_id, DailyReport.id != report_id
+        ).one()
+        session.add_all([
+            MudReport(well_id=well_id, report_id=report.id, report_date=report.report_date,
+                      mw=10.5, pv=None, ph=9.0),
+            MudReport(well_id=well_id, report_id=earlier.id, report_date=earlier.report_date,
+                      mw=10.0, pv=20.0, ph=None),
+        ])
+        session.commit()
+        rows = load_mud_plot_rows(session, well_id)
+        assert [row["mw"] for row in rows] == [10.0, 10.5]
+        assert [row["depth"] for row in rows] == [1000, 1500]
+        assert rows[0]["ph"] is None
+        assert rows[1]["pv"] is None
     finally:
         session.close()
 
