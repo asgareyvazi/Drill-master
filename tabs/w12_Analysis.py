@@ -1713,6 +1713,18 @@ class AnalysisWidget(DrillTabBase):
         self.section_depth_section = QComboBox()
         self.section_depth_section.addItem("All sections", "all")
         depth_filters.addWidget(self.section_depth_section)
+        self.section_depth_status = QComboBox()
+        self.section_depth_status.addItem("All report statuses", "all")
+        depth_filters.addWidget(self.section_depth_status)
+        self.section_depth_npt = QComboBox()
+        self.section_depth_npt.addItem("All NPT states", "all")
+        self.section_depth_npt.addItem("Has NPT", "yes")
+        self.section_depth_npt.addItem("No NPT classified", "no")
+        self.section_depth_npt.addItem("NPT unknown", "unknown")
+        depth_filters.addWidget(self.section_depth_npt)
+        self.section_depth_contractor = QComboBox()
+        self.section_depth_contractor.addItem("All contractors", "all")
+        depth_filters.addWidget(self.section_depth_contractor)
         self.section_depth_quality = QComboBox()
         self.section_depth_quality.addItem("All data quality states", "all")
         self.section_depth_quality.addItem("Valid depth", ev.STATE_VALUE)
@@ -1755,8 +1767,8 @@ class AnalysisWidget(DrillTabBase):
         depth_layout.addWidget(self.section_depth_plot)
 
         self.section_depth_table = SmartTable(
-            ["Date", "Section", "Cumulative depth (m)", "Daily gain (m)",
-             "Depth quality", "Reason", "Source report"],
+            ["Date", "Section", "Cumulative depth (m)", "Daily gain (m)", "Report status",
+             "NPT", "Contractors", "Depth quality", "Reason", "Source report"],
             parent=depth_group, min_height=220,
         )
         self.section_depth_table.cellDoubleClicked.connect(self._open_section_daily_report)
@@ -1768,6 +1780,9 @@ class AnalysisWidget(DrillTabBase):
 
         self._section_daily_points = []
         self.section_depth_section.currentIndexChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_status.currentIndexChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_npt.currentIndexChanged.connect(self._refresh_section_daily_view)
+        self.section_depth_contractor.currentIndexChanged.connect(self._refresh_section_daily_view)
         self.section_depth_quality.currentIndexChanged.connect(self._refresh_section_daily_view)
         self.section_depth_range.toggled.connect(self._on_section_depth_range_toggled)
         self.section_depth_from.dateChanged.connect(self._refresh_section_daily_view)
@@ -3066,11 +3081,11 @@ class AnalysisWidget(DrillTabBase):
                 color="#95a5a6")
 
     def _populate_section_daily_filters(self, points):
-        combo = self.section_depth_section
-        current = combo.currentData()
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem("All sections", "all")
+        section_combo = self.section_depth_section
+        section_current = section_combo.currentData()
+        section_combo.blockSignals(True)
+        section_combo.clear()
+        section_combo.addItem("All sections", "all")
         section_choices = {}
         for point in points:
             if point.section_id is None:
@@ -3078,10 +3093,27 @@ class AnalysisWidget(DrillTabBase):
             else:
                 section_choices[f"id:{point.section_id}"] = point.section_name
         for key, label in sorted(section_choices.items(), key=lambda item: item[1].casefold()):
-            combo.addItem(label, key)
-        index = combo.findData(current)
-        combo.setCurrentIndex(index if index >= 0 else 0)
-        combo.blockSignals(False)
+            section_combo.addItem(label, key)
+        index = section_combo.findData(section_current)
+        section_combo.setCurrentIndex(index if index >= 0 else 0)
+        section_combo.blockSignals(False)
+
+        def repopulate(combo, default_label, default_data, values, current):
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(default_label, default_data)
+            for value in sorted(values, key=str.casefold):
+                combo.addItem(value, value)
+            index = combo.findData(current)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+            combo.blockSignals(False)
+
+        statuses = {point.report_status for point in points if point.report_status}
+        repopulate(self.section_depth_status, "All report statuses", "all", statuses,
+                   self.section_depth_status.currentData())
+        contractors = {name for point in points for name in point.contractors}
+        repopulate(self.section_depth_contractor, "All contractors", "all", contractors,
+                   self.section_depth_contractor.currentData())
 
     def _on_section_depth_range_toggled(self, enabled):
         self.section_depth_from.setEnabled(enabled)
@@ -3096,6 +3128,9 @@ class AnalysisWidget(DrillTabBase):
         section_unknown = selected == "unknown"
         quality = self.section_depth_quality.currentData()
         states = None if quality == "all" else {quality}
+        report_status = self.section_depth_status.currentData()
+        npt_state = self.section_depth_npt.currentData()
+        contractor = self.section_depth_contractor.currentData()
         start = end = None
         if self.section_depth_range.isChecked():
             start = self.section_depth_from.date().toPython()
@@ -3105,6 +3140,9 @@ class AnalysisWidget(DrillTabBase):
         visible = ev.filter_section_daily_points(
             self._section_daily_points, start=start, end=end, section_id=section_id,
             section_unknown=section_unknown, depth_states=states,
+            report_status=None if report_status == "all" else report_status,
+            npt_state=None if npt_state == "all" else npt_state,
+            contractor=None if contractor == "all" else contractor,
             search=self.section_depth_search.text(),
         )
         self._section_daily_visible_points = visible
@@ -3115,14 +3153,21 @@ class AnalysisWidget(DrillTabBase):
             gain = (f"{point.daily_gain_m:.2f}" if point.daily_gain_m is not None
                     else ev.STATE_TEXT.get(point.gain_state, point.gain_state))
             source = f"#{point.report_id}" if point.report_id is not None else "No unique source"
-            cells = (str(point.date), point.section_name, depth, gain, point.depth_state,
-                     point.depth_reason, source)
+            contractors = ", ".join(point.contractors) if point.contractors else "Unknown"
+            cells = (str(point.date), point.section_name, depth, gain, point.report_status,
+                     point.npt_state, contractors, point.depth_state, point.depth_reason, source)
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if col == 0 and point.report_id is not None:
                     item.setData(Qt.UserRole, point.report_id)
                     item.setToolTip(f"Double-click to open source report #{point.report_id}")
-                if col in (4, 5):
+                if col == 4:
+                    item.setToolTip(f"Daily-report status: {point.report_status}")
+                if col == 5:
+                    item.setToolTip("NPT classification from linked 24-hour time logs; no logs means unknown")
+                if col == 6:
+                    item.setToolTip("; ".join(point.contractors) if point.contractors else "No contractor recorded")
+                if col == 8:
                     item.setToolTip(point.depth_reason)
                 self.section_depth_table.setItem(row_index, col, item)
 

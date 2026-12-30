@@ -1,6 +1,6 @@
 """Section-first daily depth aggregation preserves unknowns and ambiguity."""
 from dataclasses import replace
-from datetime import date
+from datetime import date, time
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,7 +15,7 @@ from core.analysis_evidence import (
     filter_section_daily_points,
     section_daily_progress,
 )
-from core.database import Base, Company, DailyReport, Project, Section, Well, Wellbore
+from core.database import Base, Company, DailyReport, Project, Section, TimeLog24H, Well, Wellbore
 
 
 def _session_with_reports():
@@ -127,5 +127,33 @@ def test_unknown_bucket_filter_and_csv_keep_nulls_blank_and_escape_formulas(tmp_
         assert "Unknown / unassigned section" in text or "=SUM" in text
         assert "0.0" in text
         assert ",,,missing,not recorded" in text  # missing depth is an empty cell
+    finally:
+        session.close()
+
+
+def test_status_npt_and_contractor_filters_do_not_infer_absence():
+    session, well_id, _orig_id, _sidetrack_id, _sec_a_id, _sec_b_id = _session_with_reports()
+    try:
+        first = session.query(DailyReport).filter_by(report_number=1).one()
+        second = session.query(DailyReport).filter_by(report_number=2).one()
+        first.status = "Approved"
+        second.status = "Submitted"
+        session.add_all([
+            TimeLog24H(report_id=first.id, time_from=time(0), time_to=time(1), duration=1,
+                       is_npt=True, contractor="Rig Contractor"),
+            TimeLog24H(report_id=second.id, time_from=time(1), time_to=time(2), duration=1,
+                       is_npt=False, contractor="Mud Company"),
+        ])
+        session.commit()
+        points = section_daily_progress(session, well_id)
+        npt_rows = filter_section_daily_points(
+            points, report_status="Approved", npt_state="yes", contractor="rig contractor")
+        assert len(npt_rows) == 1
+        assert npt_rows[0].contractors == ("Rig Contractor",)
+        productive_rows = filter_section_daily_points(points, npt_state="no", contractor="Mud Company")
+        assert len(productive_rows) == 1
+        # No time-log rows are unknown, not proof of productive/no-NPT time.
+        unknown_rows = [point for point in points if point.section_id is None]
+        assert unknown_rows and all(point.npt_state == "unknown" for point in unknown_rows)
     finally:
         session.close()

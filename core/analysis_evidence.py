@@ -782,7 +782,7 @@ def filter_range(rows: Iterable[Observation], start: Optional[date], end: Option
 SECTION_DAILY_EXPORT_COLUMNS = (
     "date", "section_id", "section_name", "wellbore_id", "cumulative_depth_m",
     "depth_state", "depth_reason", "daily_gain_m", "gain_state", "gain_reason",
-    "report_id", "report_count",
+    "report_id", "report_count", "report_status", "npt_state", "contractors",
 )
 
 
@@ -802,6 +802,9 @@ def export_section_daily_csv(path, points: Iterable[SectionDailyPoint], metadata
             row["section_name"] = _safe_text(point.section_name)
             row["depth_reason"] = _safe_text(point.depth_reason)
             row["gain_reason"] = _safe_text(point.gain_reason)
+            row["report_status"] = _safe_text(point.report_status)
+            row["npt_state"] = _safe_text(point.npt_state)
+            row["contractors"] = _safe_text("; ".join(point.contractors))
             writer.writerow([row[column] if row[column] is not None else ""
                              for column in SECTION_DAILY_EXPORT_COLUMNS])
     return len(points)
@@ -952,6 +955,9 @@ class SectionDailyPoint:
     report_id: Optional[int]
     wellbore_id: Optional[int]
     report_count: int
+    report_status: str
+    npt_state: str
+    contractors: tuple[str, ...]
 
 
 def section_daily_progress(session, well_id: int, *, section_id: Optional[int] = None,
@@ -965,7 +971,7 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
     only when every source agrees; otherwise the bucket is marked ambiguous.
     """
     from sqlalchemy import and_
-    from core.database import DailyReport, Section
+    from core.database import DailyReport, Section, TimeLog24H
 
     join_condition = and_(Section.id == DailyReport.section_id, Section.well_id == well_id)
     query = (session.query(DailyReport, Section.name, Section.wellbore_id)
@@ -980,9 +986,17 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
     if end is not None:
         query = query.filter(DailyReport.report_date <= end)
 
+    report_rows = query.order_by(DailyReport.report_date, DailyReport.id).all()
+    report_ids = [report.id for report, _name, _bore_id in report_rows]
+    logs_by_report = {}
+    if report_ids:
+        for report_id, is_npt, contractor in session.query(
+                TimeLog24H.report_id, TimeLog24H.is_npt, TimeLog24H.contractor
+        ).filter(TimeLog24H.report_id.in_(report_ids)).all():
+            logs_by_report.setdefault(report_id, []).append((is_npt, contractor))
+
     grouped = {}
-    for report, section_name, section_bore_id in query.order_by(
-            DailyReport.report_date, DailyReport.id).all():
+    for report, section_name, section_bore_id in report_rows:
         # Broken/cross-well section links are not assigned a misleading label.
         resolved_section_id = report.section_id if section_name is not None else None
         label = section_name or "Unknown / unassigned section"
@@ -994,7 +1008,8 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
             "value": value, "state": state, "reason": reason,
             "report_id": report.id, "wellbore_id": report.wellbore_id,
             "section_bore_id": section_bore_id, "bore_conflict": bore_conflict,
-            "section_name": label,
+            "section_name": label, "report_status": report.status,
+            "npt_logs": logs_by_report.get(report.id, []),
         })
 
     depth_rows = []
@@ -1007,6 +1022,15 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
         unique_values = {row["value"] for row in good}
         report_id = rows[0]["report_id"] if len(rows) == 1 else None
         bore_id = next(iter(bore_ids)) if len(bore_ids) == 1 else None
+        statuses = {str(row["report_status"]).strip() for row in rows if row["report_status"]}
+        report_status = next(iter(statuses)) if len(statuses) == 1 else (
+            "Mixed statuses" if len(statuses) > 1 else "Unknown")
+        day_logs = [log for row in rows for log in row["npt_logs"]]
+        npt_flags = [flag for flag, _contractor in day_logs]
+        npt_state = ("yes" if any(flag is True for flag in npt_flags) else
+                     "no" if npt_flags and all(flag is False for flag in npt_flags) else "unknown")
+        contractors = tuple(sorted({str(contractor).strip() for _flag, contractor in day_logs
+                                    if contractor and str(contractor).strip()}, key=str.casefold))
         if bore_conflict:
             state, value, reason = STATE_AMBIGUOUS, None, "report wellbore conflicts with section or same-day reports"
         elif len(rows) == 1:
@@ -1022,6 +1046,7 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
             "depth": value, "state": state, "reason": reason,
             "report_id": report_id if len(rows) == 1 and state != STATE_AMBIGUOUS else None,
             "wellbore_id": bore_id, "report_count": len(rows),
+            "report_status": report_status, "npt_state": npt_state, "contractors": contractors,
         })
 
     by_section = {}
@@ -1048,13 +1073,16 @@ def section_daily_progress(session, well_id: int, *, section_id: Optional[int] =
                 section_id=row["section_id"], section_name=row["section_name"], date=row["date"],
                 cumulative_depth_m=row["depth"], depth_state=row["state"], depth_reason=row["reason"],
                 daily_gain_m=gain, gain_state=gain_state, gain_reason=gain_reason,
-                report_id=row["report_id"], wellbore_id=row["wellbore_id"], report_count=row["report_count"]))
+                report_id=row["report_id"], wellbore_id=row["wellbore_id"], report_count=row["report_count"],
+                report_status=row["report_status"], npt_state=row["npt_state"],
+                contractors=row["contractors"]))
             previous = row
     return sorted(points, key=lambda row: (row.date, row.section_name.casefold(), row.section_id or 0))
 
 
 def filter_section_daily_points(points, *, start=None, end=None, section_id=None,
-                                section_unknown=False, depth_states=None, search=""):
+                                section_unknown=False, depth_states=None, report_status=None,
+                                npt_state=None, contractor=None, search=""):
     """Filter the same typed daily points used by W12's table, chart and export."""
     states = set(depth_states or ())
     text = str(search or "").strip().casefold()
@@ -1070,7 +1098,16 @@ def filter_section_daily_points(points, *, start=None, end=None, section_id=None
             continue
         if states and point.depth_state not in states:
             continue
-        if text and text not in (f"{point.section_name} {point.depth_reason} {point.gain_reason}").casefold():
+        if report_status and point.report_status.casefold() != str(report_status).casefold():
+            continue
+        if npt_state and point.npt_state != npt_state:
+            continue
+        if contractor and str(contractor).casefold() not in {name.casefold() for name in point.contractors}:
+            continue
+        searchable = (f"{point.date} {point.section_name} {point.depth_reason} {point.gain_reason} "
+                      f"{point.report_status} {point.npt_state} {' '.join(point.contractors)} "
+                      f"{point.cumulative_depth_m} {point.daily_gain_m}").casefold()
+        if text and text not in searchable:
             continue
         out.append(point)
     return out
