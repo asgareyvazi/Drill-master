@@ -11,6 +11,7 @@ from core.analysis_evidence import (
     SCOPE_WELL,
     count_scope_reports,
     load_npt_inputs,
+    load_activity_time_logs,
     load_report_rop_rows,
     load_rop_rows,
     milestone_inputs,
@@ -110,6 +111,11 @@ def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
         assert count_scope_reports(session, scope) == 1
         assert count_scope_reports(session, AnalysisScope(well_id=well_id, level=SCOPE_WELL)) == 2
         npt_reports, npt_logs = load_npt_inputs(session, scope)
+        well_logs = load_activity_time_logs(session, well_id)
+        section_logs = load_activity_time_logs(
+            session, well_id, section_id=section_id, report_id=report_id)
+        assert len(section_logs) == 1
+        assert len(well_logs) >= len(section_logs)
         params_rows = load_rop_rows(session, scope)
         header_rop_rows = load_report_rop_rows(session, scope)
 

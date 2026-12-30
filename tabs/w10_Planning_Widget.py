@@ -20,9 +20,6 @@ from core.permissions import require_permission
 from core.text_utils import fmt_num
 from core.cost_semantics import complete_total
 from core.operational_time import summarize_time_logs
-from core.database import (
-    TimeLog24H, DailyReport
-)
 from core.managers import (
     StatusBarManager, TableManager, ExportManager
 )
@@ -853,10 +850,9 @@ class CodeManagementTab(QWidget):
         session = self.db.create_session()
         try:
             # Cumulative whole-well view (matches "Whole-Well Aggregate" label).
-            query = session.query(TimeLog24H).join(
-                DailyReport, TimeLog24H.report_id == DailyReport.id
-            ).filter(DailyReport.well_id == self.current_well_id)
-            logs_24h = query.all()
+            from core.analysis_evidence import load_activity_time_logs
+
+            logs_24h = load_activity_time_logs(session, self.current_well_id)
 
             # ========== تجمیع بر اساس Main Code + Sub Code ==========
             groups, main_groups, sub_groups = {}, {}, {}
@@ -1086,18 +1082,11 @@ class CodeManagementTab(QWidget):
 
         session = self.db.create_session()
         try:
-            from core.database import TimeLog24H, DailyReport
+            from core.analysis_evidence import load_activity_time_logs
 
-            # ساخت کوئری پایه (cumulative whole-well view)
-            query = session.query(TimeLog24H).join(
-                DailyReport, TimeLog24H.report_id == DailyReport.id
-            ).filter(
-                DailyReport.well_id == self.current_well_id
-            )
-
-            # گروه‌بندی و اجرا
+            # Cumulative whole-well view shares the activity-code read contract.
             status_groups = {}
-            for log in query.all():
+            for log in load_activity_time_logs(session, self.current_well_id):
                 status_groups.setdefault(log.status or "Unknown status", []).append(log.duration)
             status_stats = {k: complete_total(v) for k,v in status_groups.items()}
 

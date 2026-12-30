@@ -922,6 +922,20 @@ def count_scope_reports(session, scope: AnalysisScope) -> int:
     return scoped_reports_query(session, scope).count()
 
 
+def load_activity_time_logs(session, well_id: int, *, report_id=None, section_id=None):
+    """Read operational time logs under explicit well/report/section filters."""
+    from core.database import DailyReport, TimeLog24H
+
+    query = session.query(TimeLog24H).join(
+        DailyReport, TimeLog24H.report_id == DailyReport.id
+    ).filter(DailyReport.well_id == well_id)
+    if report_id is not None:
+        query = query.filter(DailyReport.id == report_id)
+    if section_id is not None:
+        query = query.filter(DailyReport.section_id == section_id)
+    return query.order_by(DailyReport.report_date, TimeLog24H.time_from, TimeLog24H.id).all()
+
+
 def section_milestone_rows(session, well_id: int, *, section_id=None, wellbore_id=None) -> list[dict]:
     """Plain section plan/fact rows for Planning and W12 milestone views."""
     from core.actual_vs_plan import section_actual_days
