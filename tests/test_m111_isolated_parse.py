@@ -234,6 +234,7 @@ def test_shutdown_all_leaves_no_orphan():
 class Preview:
     def __init__(self, *args):
         self.confirmed = True
+        self.apply_to_remaining = False
 
     def exec(self):
         return QtWidgets.QDialog.Accepted

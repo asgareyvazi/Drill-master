@@ -142,7 +142,8 @@ class AutoSaveManager:
             disposition = ""
             try:
                 disposition = str(getattr(result, "disposition", "") or "")
-            except Exception:
+            except Exception as exc:
+                log.debug("Unable to inspect autosave disposition: %s", type(exc).__name__)
                 disposition = ""
             if disposition == "CONTEXT_BLOCKED":
                 log.debug("Auto-save skipped for %s: %s", name, result.summary())

@@ -21,6 +21,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 class AutoConfirmPreview:
     def __init__(self, source, extracted, report, parent=None):
         self.confirmed = True
+        self.apply_to_remaining = False
 
     def exec(self):
         return QtWidgets.QDialog.Accepted

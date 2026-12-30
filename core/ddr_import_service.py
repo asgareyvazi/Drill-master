@@ -1559,54 +1559,10 @@ class DDRImportService:
 
     @staticmethod
     def _coerce_report_date_value(value):
-        """Parse a date value to ISO YYYY-MM-DD, or None if ambiguous/unparseable."""
-        import re
-        from datetime import date, datetime
-        if value in (None, ""):
-            return None
-        if isinstance(value, datetime):
-            return value.date().isoformat()
-        if isinstance(value, date):
-            return value.isoformat()
-        s = str(value).strip()
-        if not s:
-            return None
-        # ISO-like
-        m = re.search(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", s)
-        if m:
-            try:
-                return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
-            except ValueError:
-                return None
-        # dd-Mon-yyyy / dd-Month-yyyy (common in DDRs)
-        m = re.search(r"(?<!\d)(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s](20\d{2})(?!\d)", s)
-        if m:
-            months = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-                      "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
-            mo = months.get(m.group(2)[:3].lower())
-            if mo:
-                try:
-                    return date(int(m.group(3)), mo, int(m.group(1))).isoformat()
-                except ValueError:
-                    return None
-        # Common dd/mm/yyyy or dd-mm-yyyy (day-first, unambiguous when day>12)
-        m = re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)", s)
-        if m:
-            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            day = month = None
-            if a > 12 and 1 <= b <= 12:
-                day, month = a, b
-            elif b > 12 and 1 <= a <= 12:
-                day, month = b, a
-            elif a <= 12 and b <= 12:
-                # Ambiguous (e.g. 01/02/2023) - refuse to guess.
-                return None
-            if day and month:
-                try:
-                    return date(y, month, day).isoformat()
-                except ValueError:
-                    return None
-        return None
+        """Compatibility entry point for the shared unambiguous date parser."""
+        from core.import_dates import parse_report_date
+
+        return parse_report_date(value)
 
     @staticmethod
     def _filename_report_date_fallback_value(source_name: str):
@@ -1626,7 +1582,7 @@ class DDRImportService:
                 continue
             try:
                 return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
-            except ValueError:
+            except ValueError:  # silent-ok: an invalid filename date is not evidence; continue to other candidates
                 continue
         return None
 

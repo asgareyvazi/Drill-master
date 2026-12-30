@@ -2296,6 +2296,14 @@ class AnalysisWidget(DrillTabBase):
             report_id=getattr(self, "current_report_id", None),
             level=level)
 
+    def _report_date_unambiguous(self, session, report):
+        """Compatibility reader; the query owner lives in the Qt-free evidence core."""
+        return ev.report_date_unambiguous(session, report.well_id, report.report_date)
+
+    def _unique_legacy_row(self, session, model, well_id, report_date):
+        """Compatibility reader; duplicate legacy rows resolve to unknown in core."""
+        return ev.unique_legacy_row(session, model, well_id, report_date)
+
     def _scope_reports_query(self, session):
         """DailyReports for the selected section, wellbore, or whole well.
 
@@ -3829,6 +3837,24 @@ class AnalysisWidget(DrillTabBase):
         self.update_timer.stop()
         for name, data in list(self.chart_data.items()):
             self.chart_data[name] = None
+        # The section-first monitor was added after the older deselection
+        # reset; clear its filter model and plot before the no-PyQtGraph early
+        # return as well, so a previous well's section/date labels cannot leak.
+        self._section_daily_points = []
+        self._section_daily_visible_points = []
+        if hasattr(self, "section_depth_table"):
+            self.section_depth_table.setRowCount(0)
+        if hasattr(self, "recent_reports_table"):
+            self.recent_reports_table.setRowCount(0)
+        for indicator in getattr(self, "today_indicators", {}).values():
+            indicator.setText("—")
+        if hasattr(self, "section_depth_section"):
+            self._populate_section_daily_filters([])
+        if hasattr(self, "section_depth_plot"):
+            self.section_depth_plot.clear()
+            self.section_depth_plot.setTitle("No well selected", color="#95a5a6")
+        if hasattr(self, "section_depth_state"):
+            self.section_depth_state.setText("Section depth: no well selected")
         self.quality_label.setText("Data Quality: —")
         self.plan_variance_label.setText("Plan vs Actual: —")
         self.intelligence_label.setText("Operations Intelligence: —")

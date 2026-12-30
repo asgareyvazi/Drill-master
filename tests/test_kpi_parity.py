@@ -55,7 +55,7 @@ class _Stub:
         self.current_wellbore_id = None
         self.current_section_id = None
         self.intelligence_service = OperationsIntelligenceService(db)
-        for name in ("_scope_key", "_scope_reports_query",
+        for name in ("_scope_key", "_analysis_scope", "_scope_reports_query",
                      "_scope_params_query", "_canonical_scope_kpis"):
             setattr(self, name,
                     types.MethodType(getattr(AnalysisWidget, name), self))

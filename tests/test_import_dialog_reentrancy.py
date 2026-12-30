@@ -226,6 +226,7 @@ def test_preview_cancel_persists_nothing(dialog, monkeypatch, tmp_path, confirme
     class Preview:
         def __init__(self, *args):
             self.confirmed = confirmed
+            self.apply_to_remaining = False
 
         def exec(self):
             return module.QDialog.Accepted if confirmed else module.QDialog.Rejected

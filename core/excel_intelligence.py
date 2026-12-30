@@ -2019,48 +2019,11 @@ class ExcelIntelligence:
 
     def _scan_workbook_for_report_date(self):
         """Find a single unambiguous report-date cell by scanning label/value pairs."""
-        from datetime import date, datetime
         import re as _re
+        from core.import_dates import parse_report_date
 
-        def _parse_date_value(v):
-            if v in (None, ""):
-                return None
-            if isinstance(v, datetime):
-                return v.date().isoformat()
-            if isinstance(v, date):
-                return v.isoformat()
-            s = str(v).strip()
-            if not s:
-                return None
-            m = _re.search(r"(?<!\d)(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)", s)
-            if m:
-                try:
-                    return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
-                except ValueError:
-                    return None
-            m = _re.search(r"(?<!\d)(\d{1,2})[-\s]([A-Za-z]{3,9})[-\s](20\d{2})(?!\d)", s)
-            if m:
-                months = {"jan":1,"feb":2,"mar":3,"apr":4,"may":5,"jun":6,"jul":7,"aug":8,"sep":9,"oct":10,"nov":11,"dec":12}
-                mo = months.get(m.group(2)[:3].lower())
-                if mo:
-                    try:
-                        return date(int(m.group(3)), mo, int(m.group(1))).isoformat()
-                    except ValueError:
-                        return None
-            m = _re.search(r"(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)", s)
-            if m:
-                a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                day = month = None
-                if a > 12 and 1 <= b <= 12:
-                    day, month = a, b
-                elif b > 12 and 1 <= a <= 12:
-                    day, month = b, a
-                if day and month:
-                    try:
-                        return date(y, month, day).isoformat()
-                    except ValueError:
-                        return None
-            return None
+        def _parse_date_value(value):
+            return parse_report_date(value)
 
         def _norm_label(v):
             return _re.sub(r"[^a-z0-9]+", " ", str(v or "").lower()).strip()

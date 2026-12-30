@@ -57,7 +57,7 @@ def collect_npt_entries(rows, *, include_non_npt: bool = False):
             continue
         try:
             hours = optional_number(getattr(log, "duration", None), "duration")
-        except EngineeringError:
+        except EngineeringError:  # silent-ok: invalid duration remains unknown; this row is excluded from numeric totals
             hours = None
         if hours is not None and hours < 0:
             hours = None

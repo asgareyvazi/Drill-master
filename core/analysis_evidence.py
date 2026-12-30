@@ -1185,6 +1185,24 @@ def recent_report_rows(session, scope: AnalysisScope, *, limit: int = 10) -> lis
     return rows
 
 
+def report_date_unambiguous(session, well_id: int, report_date) -> bool:
+    """Whether one report in the whole well owns this date."""
+    from core.database import DailyReport
+
+    return session.query(DailyReport.id).filter(
+        DailyReport.well_id == well_id,
+        DailyReport.report_date == report_date).count() == 1
+
+
+def unique_legacy_row(session, model, well_id: int, report_date):
+    """Return one unlinked legacy child row, but never choose among duplicates."""
+    rows = session.query(model).filter(
+        model.well_id == well_id,
+        model.report_date == report_date,
+        model.report_id.is_(None)).limit(2).all()
+    return rows[0] if len(rows) == 1 else None
+
+
 def today_report_data(session, scope: AnalysisScope) -> Optional[dict]:
     """Read one unambiguous latest/selected report and its owned daily-card facts.
 
@@ -1220,16 +1238,9 @@ def today_report_data(session, scope: AnalysisScope) -> Optional[dict]:
         # The historic fallback is intentionally well+date-wide: if reports
         # collide across bores/sections, selected scope cannot establish which
         # orphan belongs to this report.
-        report_count = session.query(DailyReport.id).filter(
-            DailyReport.well_id == scope.well_id,
-            DailyReport.report_date == report.report_date).count()
-        if report_count != 1:
+        if not report_date_unambiguous(session, scope.well_id, report.report_date):
             return None
-        legacy = session.query(model).filter(
-            model.well_id == scope.well_id,
-            model.report_date == report.report_date,
-            model.report_id.is_(None)).limit(2).all()
-        return legacy[0] if len(legacy) == 1 else None
+        return unique_legacy_row(session, model, scope.well_id, report.report_date)
 
     drilling = owned_child(DrillingParameters)
     mud = owned_child(MudReport)
