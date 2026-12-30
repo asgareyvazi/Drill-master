@@ -922,6 +922,23 @@ def count_scope_reports(session, scope: AnalysisScope) -> int:
     return scoped_reports_query(session, scope).count()
 
 
+def section_milestone_rows(session, well_id: int, *, section_id=None, wellbore_id=None) -> list[dict]:
+    """Plain section plan/fact rows for Planning and W12 milestone views."""
+    from core.actual_vs_plan import section_actual_days
+    from core.database import Section
+
+    query = session.query(Section).filter(Section.well_id == well_id)
+    if section_id is not None:
+        query = query.filter(Section.id == section_id)
+    elif wellbore_id:
+        query = query.filter(Section.wellbore_id == wellbore_id)
+    rows = query.order_by(Section.depth_from).all()
+    return [{"section_id": row.id, "name": row.name, "depth_from": row.depth_from,
+             "depth_to": row.depth_to, "fact_days": section_actual_days(session, row.id),
+             "plan_days": row.planned_days}
+            for row in rows]
+
+
 def milestone_inputs(session, scope: AnalysisScope):
     """Plain section-plan or report-depth inputs for the W12 milestone view.
 

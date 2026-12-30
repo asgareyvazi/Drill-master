@@ -138,3 +138,4 @@
 ## W10 NPT reader continuation
 - `NPTReportTab.get_npt_data` now delegates to `core.npt_metrics.load_npt_filter_summary`; the W12 `load_scope_npt_summary` reuses the same core query/aggregation helper. Report/section filters remain explicit and preserve the existing output contract. New in-memory SQLAlchemy test covers both filters.
 - Focused set: **33 passed**; Ruff, compilation, exception-scan ceiling, and diff-check pass. No schema migration. Remaining W10 ORM reads/writes have not been decomposed; this increment is partial and awaits exact-SHA CI after push.
+- Milestone read follow-on: `core.analysis_evidence.section_milestone_rows` now supplies plain section plan/fact rows; W10 no longer directly queries `Section` or calls the actual-days helper. Test verifies deterministic section filter precedence over stale bore ID. Focused regression run: **30 passed**; Ruff and compilation pass. Still no Qt visual acceptance and incomplete decomposition of Planning.

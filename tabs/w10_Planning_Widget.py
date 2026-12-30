@@ -20,9 +20,8 @@ from core.permissions import require_permission
 from core.text_utils import fmt_num
 from core.cost_semantics import complete_total
 from core.operational_time import summarize_time_logs
-from core.actual_vs_plan import section_actual_days
 from core.database import (
-    TimeLog24H, DailyReport, Section
+    TimeLog24H, DailyReport
 )
 from core.managers import (
     StatusBarManager, TableManager, ExportManager
@@ -1270,26 +1269,18 @@ class MilestonesTab(QWidget):
 
         session = self.db.create_session()
         try:
-            sections = session.query(Section).filter(
-                Section.well_id == self.current_well_id
-            ).order_by(Section.depth_from).all()
+            from core.analysis_evidence import section_milestone_rows
 
+            sections = section_milestone_rows(session, self.current_well_id)
             if not sections:
                 self._show_no_data()
                 return
 
-            section_names = []
-            fact_days = []
-            plan_days = []
-            depth_from_list = []
-            depth_to_list = []
-
-            for section in sections:
-                section_names.append(section.name)
-                depth_from_list.append(section.depth_from)
-                depth_to_list.append(section.depth_to)
-                fact_days.append(section_actual_days(session, section.id))
-                plan_days.append(section.planned_days)
+            section_names = [row["name"] for row in sections]
+            fact_days = [row["fact_days"] for row in sections]
+            plan_days = [row["plan_days"] for row in sections]
+            depth_from_list = [row["depth_from"] for row in sections]
+            depth_to_list = [row["depth_to"] for row in sections]
 
             self._draw_chart(
                 section_names, fact_days, plan_days

@@ -14,6 +14,7 @@ from core.analysis_evidence import (
     load_report_rop_rows,
     load_rop_rows,
     milestone_inputs,
+    section_milestone_rows,
     scoped_params_query,
     scoped_reports_query,
 )
@@ -119,6 +120,13 @@ def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
         assert [row["rop"] for row in params_rows] == [50]
         assert [row["report_id"] for row in header_rop_rows] == [report_id]
         assert [row["rop"] for row in header_rop_rows] == [22]
+        planning_rows = section_milestone_rows(session, well_id)
+        selected_rows = section_milestone_rows(
+            session, well_id, section_id=section_id, wellbore_id=orig_id)
+        assert section_id in [row["section_id"] for row in planning_rows]
+        assert selected_rows == [next(row for row in planning_rows if row["section_id"] == section_id)]
+        assert selected_rows[0]["fact_days"] == 2 / 24
+        assert selected_rows[0]["plan_days"] == 3
         milestones = milestone_inputs(session, scope)
         assert milestones[0] == "sections"
         assert milestones[1] == ["Selected section"]
