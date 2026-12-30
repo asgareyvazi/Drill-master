@@ -917,6 +917,11 @@ def load_rop_rows(session, scope: AnalysisScope) -> list:
     return rows
 
 
+def count_scope_reports(session, scope: AnalysisScope) -> int:
+    """Count daily reports through the shared section-first scope query."""
+    return scoped_reports_query(session, scope).count()
+
+
 def milestone_inputs(session, scope: AnalysisScope):
     """Plain section-plan or report-depth inputs for the W12 milestone view.
 
@@ -1178,6 +1183,77 @@ def recent_report_rows(session, scope: AnalysisScope, *, limit: int = 10) -> lis
         rows.append((report.report_date, report.rig_day, report.depth_2400,
                      activity[0] if activity and activity[0] else "—"))
     return rows
+
+
+def today_report_data(session, scope: AnalysisScope) -> Optional[dict]:
+    """Read one unambiguous latest/selected report and its owned daily-card facts.
+
+    Child records attach through ``report_id``. The legacy well/date fallback
+    is accepted only when the date identifies one report in the whole well and
+    one unlinked child row; ambiguity stays unknown instead of choosing a row.
+    """
+    from sqlalchemy import func
+    from core.database import DailyReport, DrillingParameters, MudReport, TimeLog24H
+    from core.operational_time import summarize_time_logs
+
+    reports = scoped_reports_query(session, scope)
+    if scope.section_id is not None:
+        reports = reports.filter(DailyReport.section_id == scope.section_id)
+    if scope.report_id is not None:
+        candidates = reports.filter(DailyReport.id == scope.report_id).limit(2).all()
+    else:
+        latest = reports.with_entities(func.max(DailyReport.report_date)).scalar()
+        candidates = reports.filter(DailyReport.report_date == latest).limit(2).all()
+    report = candidates[0] if len(candidates) == 1 else None
+    if report is None:
+        return None
+
+    time_rows = session.query(TimeLog24H).filter(TimeLog24H.report_id == report.id).all()
+    time_metrics = summarize_time_logs(time_rows)
+
+    def owned_child(model):
+        rows = session.query(model).filter(model.report_id == report.id).limit(2).all()
+        if len(rows) == 1:
+            return rows[0]
+        if rows:
+            return None
+        # The historic fallback is intentionally well+date-wide: if reports
+        # collide across bores/sections, selected scope cannot establish which
+        # orphan belongs to this report.
+        report_count = session.query(DailyReport.id).filter(
+            DailyReport.well_id == scope.well_id,
+            DailyReport.report_date == report.report_date).count()
+        if report_count != 1:
+            return None
+        legacy = session.query(model).filter(
+            model.well_id == scope.well_id,
+            model.report_date == report.report_date,
+            model.report_id.is_(None)).limit(2).all()
+        return legacy[0] if len(legacy) == 1 else None
+
+    drilling = owned_child(DrillingParameters)
+    mud = owned_child(MudReport)
+
+    def midpoint(low, high):
+        return (low + high) / 2 if low is not None and high is not None else None
+
+    return {
+        "depth": report.depth_2400,
+        "rop": drilling.avg_rop if drilling else None,
+        "hours": time_metrics["total_hours"],
+        "rig_day": report.rig_day,
+        "npt_hours": time_metrics["npt_hours"],
+        "mw_in": report.mud_weight_in,
+        "mw_out": report.mud_weight_out,
+        "mw_header_pcf": report.mw_pcf,
+        "mw_sample_pcf": mud.mw if mud else None,
+        "mud_weight": mud.mw if mud else None,
+        "main_activity": None,
+        "wob": midpoint(drilling.wob_min, drilling.wob_max) if drilling else None,
+        "rpm": midpoint(drilling.rpm_min, drilling.rpm_max) if drilling else None,
+        "torque": midpoint(drilling.torque_min, drilling.torque_max) if drilling else None,
+        "pressure": midpoint(drilling.pump_pressure_min, drilling.pump_pressure_max) if drilling else None,
+    }
 
 
 def load_depth_observations(session, scope: AnalysisScope) -> list:

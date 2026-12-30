@@ -5,7 +5,6 @@ PySide6 Version – Fully refactored with SelectionManager integration
 import os
 import html as html_lib
 from datetime import datetime
-from sqlalchemy import func
 from core.text_utils import fmt_num
 import logging
 logger = logging.getLogger(__name__)
@@ -92,10 +91,7 @@ except ImportError:
 
 
 from tabs.analysis_views import ChartImageView, RowsTableView
-from core.database import (
-    DailyReport, TimeLog24H,
-    DrillingParameters, MudReport,
-)
+from core.database import DailyReport, DrillingParameters
 from core.base_tab import DrillTabBase
 from core.data_quality import DataQualityService
 from core.operations_intelligence import OperationsIntelligenceService
@@ -496,7 +492,10 @@ def _npt_forecast_inputs(page, session):
 
 def _cost_inputs(page, session):
     well_id = page.current_well_id
-    total_days = session.query(DailyReport).filter_by(well_id=well_id).count()
+    # Cost card continues to display the whole-well canonical rollup even when
+    # a section/bore filter is selected elsewhere on W12.
+    whole_well = ev.AnalysisScope(well_id=well_id, level=ev.SCOPE_WELL)
+    total_days = ev.count_scope_reports(session, whole_well)
     kpis = _service(page).analyze_well(well_id).get("kpis", {})
     if kpis.get("error"):
         raise RuntimeError(f"canonical cost read failed: {kpis['error']}")
@@ -2297,34 +2296,6 @@ class AnalysisWidget(DrillTabBase):
             report_id=getattr(self, "current_report_id", None),
             level=level)
 
-    def _report_date_unambiguous(self, session, report):
-        """True when (well_id, report_date) maps to exactly ONE DailyReport.
-
-        Used to gate the legacy well+date fallback for child rows that predate
-        report_id linkage. When more than one report shares the well and date
-        (the multi-bore case), a well+date lookup cannot prove which bore a
-        child row belongs to, so the fallback must be refused (UNKNOWN) rather
-        than risk pulling another bore's row.
-        """
-        return session.query(DailyReport.id).filter(
-            DailyReport.well_id == report.well_id,
-            DailyReport.report_date == report.report_date).count() == 1
-
-    def _unique_legacy_row(self, session, model, well_id, report_date):
-        """Return the single legacy child row for (well_id, report_date), or
-        None when there are zero OR MORE THAN ONE.
-
-        The legacy well+date fallback only proves ownership when it maps to a
-        single row. Two rows sharing the (well, date) make a bare ``.first()``
-        nondeterministic and would silently hide one of them, so the ambiguous
-        case must resolve to UNKNOWN (None), never a guessed row.
-        """
-        rows = session.query(model).filter(
-            model.well_id == well_id,
-            model.report_date == report_date,
-            model.report_id.is_(None)).limit(2).all()
-        return rows[0] if len(rows) == 1 else None
-
     def _scope_reports_query(self, session):
         """DailyReports for the selected section, wellbore, or whole well.
 
@@ -2431,74 +2402,9 @@ class AnalysisWidget(DrillTabBase):
         }
 
     def get_today_data(self, session):
-        well_id = self.current_well_id
-        if not well_id:
+        if not self.current_well_id:
             return None
-        query = self._scope_reports_query(session)
-        # Daily cards are report-level, unlike the bore-wide KPI/chart rollups.
-        section_id = getattr(self, "current_section_id", None)
-        if section_id is not None:
-            query = query.filter(DailyReport.section_id == section_id)
-        selected = getattr(self, "current_report_id", None)
-        if selected is not None:
-            candidates = query.filter(DailyReport.id == selected).all()
-        else:
-            latest_date = query.with_entities(func.max(DailyReport.report_date)).scalar()
-            candidates = query.filter(DailyReport.report_date == latest_date).limit(2).all()
-        report = candidates[0] if len(candidates) == 1 else None
-        if not report:
-            return None
-        from core.operational_time import summarize_time_logs
-        time_metrics = summarize_time_logs(session.query(TimeLog24H).filter_by(report_id=report.id).all())
-        hours, npt_hours = time_metrics["total_hours"], time_metrics["npt_hours"]
-        # Bind parameters/mud to THIS report via report_id (the report is
-        # already scope-selected). A well+date fallback is ONLY used when it is
-        # provably unambiguous — i.e. this (well, date) maps to a single report
-        # (legacy single-bore data whose child rows predate report_id linkage).
-        # In a multi-bore day two reports share the date, so the fallback cannot
-        # prove ownership and would leak another bore's row: then stay UNKNOWN.
-        # The fallback is also refused when MORE THAN ONE legacy child row shares
-        # the (well, date): a bare .first() there is nondeterministic and would
-        # silently hide the other row(s). Ambiguity -> UNKNOWN, not a guess.
-        rows = session.query(DrillingParameters).filter(
-            DrillingParameters.report_id == report.id).limit(2).all()
-        dr = rows[0] if len(rows) == 1 else None
-        if not rows and self._report_date_unambiguous(session, report):
-            dr = self._unique_legacy_row(
-                session, DrillingParameters, well_id, report.report_date)
-        rows = session.query(MudReport).filter(
-            MudReport.report_id == report.id).limit(2).all()
-        mud = rows[0] if len(rows) == 1 else None
-        if not rows and self._report_date_unambiguous(session, report):
-            mud = self._unique_legacy_row(
-                session, MudReport, well_id, report.report_date)
-
-        def _mid(lo, hi):
-            # Midpoint only when BOTH bounds are known; otherwise unknown (None),
-            # never a half-fabricated value from a single bound treated as 0.
-            if lo is None or hi is None:
-                return None
-            return (lo + hi) / 2
-
-        # Unknown physical measurements stay None (rendered "—"), never 0. An
-        # explicit reported 0 (e.g. depth_2400 == 0) is preserved as a fact.
-        return {
-            'depth': report.depth_2400,
-            'rop': dr.avg_rop if dr else None,
-            'hours': hours,
-            'rig_day': report.rig_day,
-            'npt_hours': npt_hours,
-            'mw_in': report.mud_weight_in,
-            'mw_out': report.mud_weight_out,
-            'mw_header_pcf': report.mw_pcf,
-            'mw_sample_pcf': mud.mw if mud else None,
-            'mud_weight': mud.mw if mud else None,
-            'main_activity': None,  # no authoritative activity classification on this header
-            'wob': _mid(dr.wob_min, dr.wob_max) if dr else None,
-            'rpm': _mid(dr.rpm_min, dr.rpm_max) if dr else None,
-            'torque': _mid(dr.torque_min, dr.torque_max) if dr else None,
-            'pressure': _mid(dr.pump_pressure_min, dr.pump_pressure_max) if dr else None
-        }
+        return ev.today_report_data(session, self._analysis_scope())
 
     def get_performance_data(self, session):
         well_id = self.current_well_id
@@ -3567,16 +3473,12 @@ class AnalysisWidget(DrillTabBase):
         try:
             if isinstance(session, list):
                 # M51: (date, depth, bore) rows already read by _read_milestones.
-                reports = [types.SimpleNamespace(report_date=d, depth_2400=depth, wellbore_id=bore)
-                           for d, depth, bore in session]
+                rows = session
             else:
-                reports = session.query(
-                    DailyReport.report_date,
-                    DailyReport.depth_2400,
-                    DailyReport.wellbore_id
-                ).filter(
-                    DailyReport.well_id == self.current_well_id
-                ).order_by(DailyReport.report_date).all()
+                loaded = ev.milestone_inputs(session, self._analysis_scope())
+                rows = loaded[1] if loaded and loaded[0] == "reports" else []
+            reports = [types.SimpleNamespace(report_date=d, depth_2400=depth, wellbore_id=bore)
+                       for d, depth, bore in rows]
             
             # Milestone bands every ~500 m or ~30 days (core.analysis_payloads, shared
             # with the snapshot worker's preparation).

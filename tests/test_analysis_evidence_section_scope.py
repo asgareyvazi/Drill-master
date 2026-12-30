@@ -9,6 +9,7 @@ from core.analysis_evidence import (
     AnalysisScope,
     SCOPE_SECTION,
     SCOPE_WELL,
+    count_scope_reports,
     load_npt_inputs,
     load_report_rop_rows,
     load_rop_rows,
@@ -105,6 +106,8 @@ def test_section_scope_overrides_stale_wellbore_for_reports_params_and_npt():
 
         reports = scoped_reports_query(session, scope).all()
         params = scoped_params_query(session, scope).all()
+        assert count_scope_reports(session, scope) == 1
+        assert count_scope_reports(session, AnalysisScope(well_id=well_id, level=SCOPE_WELL)) == 2
         npt_reports, npt_logs = load_npt_inputs(session, scope)
         params_rows = load_rop_rows(session, scope)
         header_rop_rows = load_report_rop_rows(session, scope)
